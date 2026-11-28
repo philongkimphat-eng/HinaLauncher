@@ -1,1 +1,294 @@
+import glob
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import urllib.request
+import zipfile
 
+OUT_TAR = "app/src/main/assets/jre8/jre8-arm64.tar.xz"
+LWJGL_DIR = "app/src/main/assets/lwjgl3"
+JNI_DIR = "app/src/main/jniLibs/arm64-v8a"
+GEN_BRIDGE = "app/src/main/cpp/generated_bridge.c"
+TOKEN = os.environ.get("GITHUB_TOKEN", "")
+APK_REPOS = [
+    "PojavLauncherTeam/PojavLauncher",
+    "FCL-Team/FoldCraftLauncher",
+    "MovTery/ZalithLauncher",
+]
+KEEP_SO = ("libgl4es", "liblwjgl", "libopenal", "libjemalloc", "libc++_shared", "libtinyfd", "libstb")
+SKIP_SO = ("libpojavexec", "libhina", "libexithook", "libawt", "libxawt", "libfreetype")
+OWN_POJAV = {
+    "pojavInit", "pojavInitOpenGL", "pojavInitContexts", "pojavCreateContext",
+    "pojavCreateContextV2", "pojavMakeCurrent", "pojavSwapBuffers",
+    "pojavSwapInterval", "pojavDestroyContext", "pojavTerminate",
+    "pojavGetCurrentContext", "pojavSetWindowHint", "pojavPumpEvents",
+}
+
+
+def http_req(url):
+    headers = {"User-Agent": "HinaLauncher-CI", "Accept": "application/vnd.github+json"}
+    if TOKEN:
+        headers["Authorization"] = f"Bearer {TOKEN}"
+    return urllib.request.Request(url, headers=headers)
+
+
+def api_json(url):
+    with urllib.request.urlopen(http_req(url), timeout=30) as r:
+        return json.loads(r.read().decode("utf-8"))
+
+
+def download(url, dst):
+    with urllib.request.urlopen(http_req(url), timeout=120) as r, open(dst, "wb") as f:
+        shutil.copyfileobj(r, f)
+
+
+def is_arm64_elf(path):
+    try:
+        with open(path, "rb") as f:
+            h = f.read(20)
+        return len(h) == 20 and h[:4] == b"\x7fELF" and h[4] == 2 and int.from_bytes(h[18:20], "little") == 183
+    except OSError:
+        return False
+
+
+def find_unpack200():
+    p = shutil.which("unpack200")
+    if p:
+        return p
+    cands = sorted(glob.glob("/usr/lib/jvm/*/bin/unpack200"))
+    if cands:
+        return cands[0]
+    subprocess.run(["sudo", "apt-get", "update", "-qq"], check=False)
+    subprocess.run(["sudo", "apt-get", "install", "-y", "-qq", "openjdk-8-jre-headless"], check=False)
+    cands = sorted(glob.glob("/usr/lib/jvm/*/bin/unpack200"))
+    return shutil.which("unpack200") or (cands[0] if cands else None)
+
+
+def unpack_jre(tar_paths):
+    with tempfile.TemporaryDirectory() as work:
+        for tp in tar_paths:
+            if subprocess.run(["tar", "-xJf", tp, "-C", work], capture_output=True).returncode != 0:
+                return False
+        packs = [os.path.join(r, fn) for r, _, fs in os.walk(work) for fn in fs if fn.endswith(".pack")]
+        if packs:
+            u200 = find_unpack200()
+            if not u200:
+                return False
+            for pf in packs:
+                jf = pf[:-5] if pf.endswith(".jar.pack") else pf[:-5] + ".jar"
+                subprocess.run([u200, "-r", pf, jf], check=True)
+        has_jvm, has_rt = False, False
+        for r, _, fs in os.walk(work):
+            for fn in fs:
+                fp = os.path.join(r, fn)
+                if fn == "libjvm.so" and is_arm64_elf(fp):
+                    has_jvm = True
+                elif fn == "rt.jar":
+                    has_rt = True
+        if not (has_jvm and has_rt):
+            return False
+        os.makedirs(os.path.dirname(OUT_TAR), exist_ok=True)
+        env = os.environ.copy()
+        env["XZ_OPT"] = "-2"
+        subprocess.run(["tar", "-cJf", OUT_TAR, "-C", work, "."], check=True, env=env)
+        print(f"[OK] JRE8 ARM64 bundled ({os.path.getsize(OUT_TAR) / 1048576:.1f} MB)")
+        return True
+
+
+def jni_escape(s):
+    return s.replace("_", "_1").replace("/", "_").replace(";", "_2").replace("[", "_3")
+
+
+def parse_args(desc):
+    out, i = [], 0
+    while i < len(desc):
+        c = desc[i]
+        if c == "[":
+            j = i + 1
+            while j < len(desc) and desc[j] == "[":
+                j += 1
+            if j < len(desc) and desc[j] == "L":
+                j = desc.index(";", j)
+            out.append("jobject")
+            i = j + 1
+        elif c == "L":
+            j = desc.index(";", i)
+            t = desc[i:j + 1]
+            out.append("jstring" if t == "Ljava/lang/String;" else "jobject")
+            i = j + 1
+        else:
+            out.append({
+                "Z": "jboolean", "B": "jbyte", "C": "jchar", "S": "jshort",
+                "I": "jint", "J": "jlong", "F": "jfloat", "D": "jdouble",
+            }.get(c, "jobject"))
+            i += 1
+    return out
+
+
+def ret_type_and_body(ret_desc, mname):
+    if ret_desc == "V":
+        return "void", ""
+    if ret_desc == "Z":
+        val = "JNI_FALSE" if "grab" in mname.lower() else "JNI_TRUE"
+        return "jboolean", f"return {val};"
+    if ret_desc == "Ljava/nio/ByteBuffer;":
+        return "jobject", "return (*env)->NewDirectByteBuffer(env, g_stub_buf, sizeof(g_stub_buf));"
+    if ret_desc == "Ljava/nio/FloatBuffer;":
+        return "jobject", (
+            "jobject bb = (*env)->NewDirectByteBuffer(env, g_stub_buf, sizeof(g_stub_buf)); "
+            "jclass c = (*env)->GetObjectClass(env, bb); "
+            "jmethodID m = (*env)->GetMethodID(env, c, \"asFloatBuffer\", \"()Ljava/nio/FloatBuffer;\"); "
+            "return (*env)->CallObjectMethod(env, bb, m);"
+        )
+    if ret_desc == "Ljava/lang/String;":
+        return "jstring", "return (*env)->NewStringUTF(env, \"\");"
+    if ret_desc.startswith(("L", "[")):
+        return "jobject", "return NULL;"
+    ct = {
+        "B": "jbyte", "C": "jchar", "S": "jshort", "I": "jint",
+        "J": "jlong", "F": "jfloat", "D": "jdouble",
+    }.get(ret_desc, "jint")
+    return ct, "return 0;"
+
+
+def generate_bridge_c(jar_path):
+    lines = [
+        "#include <jni.h>",
+        "#include <stdint.h>",
+        "static unsigned char g_stub_buf[4096];",
+    ]
+    extra_pojav = set()
+    for cls in ("org.lwjgl.glfw.CallbackBridge", "org.lwjgl.glfw.GLFW"):
+        res = subprocess.run(["javap", "-p", "-s", "-cp", jar_path, cls], capture_output=True, text=True)
+        if res.returncode != 0:
+            continue
+        raw = res.stdout.splitlines()
+        methods = []
+        for idx, ln in enumerate(raw):
+            if " native " not in ln or "(" not in ln:
+                continue
+            m = re.search(r"\b([A-Za-z0-9_$]+)\s*\(", ln)
+            if not m:
+                continue
+            desc = ""
+            if idx + 1 < len(raw) and "descriptor:" in raw[idx + 1]:
+                desc = raw[idx + 1].split("descriptor:", 1)[1].strip()
+            if desc.startswith("(") and ")" in desc:
+                methods.append((m.group(1), desc, " static " in ln))
+        counts = {}
+        for nm, _, _ in methods:
+            counts[nm] = counts.get(nm, 0) + 1
+        cls_jni = jni_escape(cls.replace(".", "/"))
+        for nm, desc, is_stat in methods:
+            arg_desc, ret_desc = desc[1:].split(")", 1)
+            sym = f"Java_{cls_jni}_{jni_escape(nm)}"
+            if counts[nm] > 1:
+                sym += f"__{jni_escape(arg_desc)}"
+            c_ret, body = ret_type_and_body(ret_desc, nm)
+            c_args = ["JNIEnv *env", "jclass cls" if is_stat else "jobject thiz"]
+            for ai, at in enumerate(parse_args(arg_desc)):
+                c_args.append(f"{at} a{ai}")
+            lines.append(f"JNIEXPORT {c_ret} JNICALL {sym}({', '.join(c_args)}) {{ {body} }}")
+        v = subprocess.run(["javap", "-v", "-cp", jar_path, cls], capture_output=True, text=True)
+        for sym in re.findall(r"\b(pojav[A-Za-z0-9_]+)\b", v.stdout):
+            if sym not in OWN_POJAV:
+                extra_pojav.add(sym)
+    for sym in sorted(extra_pojav):
+        lines.append(f"__attribute__((visibility(\"default\"))) intptr_t {sym}(void) {{ return 1; }}")
+    os.makedirs(os.path.dirname(GEN_BRIDGE), exist_ok=True)
+    with open(GEN_BRIDGE, "w", encoding="utf-8") as f:
+        f.write("\n".join(lines) + "\n")
+    print(f"[OK] Generated {GEN_BRIDGE} ({len(lines) - 3} JNI/pojav bridge functions)")
+
+
+def extract_graphics(zf):
+    os.makedirs(LWJGL_DIR, exist_ok=True)
+    os.makedirs(JNI_DIR, exist_ok=True)
+    jars, sos = [], []
+    for info in zf.infolist():
+        n = info.filename
+        base = os.path.basename(n)
+        if n.startswith("assets/") and "lwjgl" in n.lower() and base.endswith(".jar"):
+            dst = os.path.join(LWJGL_DIR, base)
+            with zf.open(n) as src, open(dst, "wb") as out:
+                shutil.copyfileobj(src, out)
+            jars.append(base)
+        elif n.startswith("lib/arm64-v8a/") and base.endswith(".so"):
+            if any(base.startswith(p) for p in KEEP_SO) and not any(base.startswith(s) for s in SKIP_SO):
+                dst = os.path.join(JNI_DIR, base)
+                with zf.open(n) as src, open(dst, "wb") as out:
+                    shutil.copyfileobj(src, out)
+                sos.append(base)
+    print(f"[OK] LWJGL jars ({len(jars)}): {', '.join(sorted(jars))}")
+    print(f"[OK] Graphics .so ({len(sos)}): {', '.join(sorted(sos))}")
+    glfw_jar = os.path.join(LWJGL_DIR, "lwjgl-glfw-classes.jar")
+    if not os.path.exists(glfw_jar) or not any(s.startswith("libgl4es") for s in sos):
+        return False
+    generate_bridge_c(glfw_jar)
+    return True
+
+
+def try_apk_repo(repo):
+    print(f"[INFO] Checking {repo}...")
+    try:
+        rels = api_json(f"https://api.github.com/repos/{repo}/releases?per_page=8")
+    except Exception as e:
+        print(f"[WARN] {repo}: {e}")
+        return False
+    for rel in rels:
+        apks = []
+        for a in rel.get("assets", []):
+            name = a["name"].lower()
+            if not name.endswith(".apk") or any(b in name for b in ("x86", "armeabi", "arm32")):
+                continue
+            apks.append((0 if "arm64" in name else 1, a["name"], a["browser_download_url"]))
+        apks.sort()
+        for _, name, url in apks[:2]:
+            print(f"[INFO] Inspecting {name}...")
+            with tempfile.TemporaryDirectory() as td:
+                apk_path = os.path.join(td, "ref.apk")
+                try:
+                    download(url, apk_path)
+                    with zipfile.ZipFile(apk_path) as zf:
+                        groups = {}
+                        for info in zf.infolist():
+                            n = info.filename
+                            if n.startswith("assets/") and n.endswith(".tar.xz"):
+                                groups.setdefault(os.path.dirname(n), []).append(n)
+                        jre_ok = False
+                        for folder, items in sorted(groups.items()):
+                            if any(b in folder.lower() for b in ("17", "21", "jre-new", "jre_new")):
+                                continue
+                            uni = [x for x in items if os.path.basename(x) == "universal.tar.xz"]
+                            arm = [x for x in items if os.path.basename(x) in ("bin-arm64.tar.xz", "bin-aarch64.tar.xz")]
+                            if uni and arm:
+                                u_out, a_out = os.path.join(td, "u.tar.xz"), os.path.join(td, "a.tar.xz")
+                                with zf.open(uni[0]) as s, open(u_out, "wb") as d:
+                                    shutil.copyfileobj(s, d)
+                                with zf.open(arm[0]) as s, open(a_out, "wb") as d:
+                                    shutil.copyfileobj(s, d)
+                                if unpack_jre([u_out, a_out]):
+                                    jre_ok = True
+                                    break
+                        if jre_ok and extract_graphics(zf):
+                            return True
+                except Exception as e:
+                    print(f"[WARN] {name}: {e}")
+    return False
+
+
+def main():
+    for repo in APK_REPOS:
+        if try_apk_repo(repo):
+            return
+    print("[ERROR] Could not bundle JRE8 + GL4ES + LWJGL!")
+    sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()
+      
