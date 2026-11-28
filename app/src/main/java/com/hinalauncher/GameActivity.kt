@@ -1,1 +1,321 @@
+package com.hinalauncher
 
+import android.app.AlertDialog
+import android.graphics.Color
+import android.graphics.Typeface
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.view.Gravity
+import android.view.Surface
+import android.view.SurfaceHolder
+import android.view.SurfaceView
+import android.view.View
+import android.view.ViewGroup
+import android.view.WindowManager
+import android.widget.Button
+import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import androidx.appcompat.app.AppCompatActivity
+import org.json.JSONObject
+import java.io.File
+import java.io.FileOutputStream
+import java.util.UUID
+import kotlin.system.exitProcess
+
+internal object GameBridge {
+    init {
+        System.loadLibrary("pojavexec")
+    }
+
+    @JvmStatic external fun nativeSetSurface(surface: Surface?, width: Int, height: Int)
+    @JvmStatic external fun nativeClearSurface()
+    @JvmStatic external fun nativeSendCursorPos(x: Double, y: Double)
+    @JvmStatic external fun nativeSendMouseButton(button: Int, down: Boolean)
+    @JvmStatic external fun nativeSendKey(key: Int, scancode: Int, down: Boolean)
+    @JvmStatic external fun nativeSendChar(codepoint: Int)
+    @JvmStatic external fun nativeSendScroll(dx: Double, dy: Double)
+    @JvmStatic external fun nativeIsGrabbing(): Boolean
+    @JvmStatic external fun launchJvm(
+        jreHome: String, archDir: String, jliPath: String, jvmPath: String,
+        nativeDir: String, gl4esPath: String, openalPath: String,
+        gameDir: String, tmpDir: String, logPath: String, args: Array<String>
+    ): Int
+}
+
+class GameActivity : AppCompatActivity(), SurfaceHolder.Callback {
+
+    private var started = false
+    private var logOverlayVisible = true
+    private val uiHandler = Handler(Looper.getMainLooper())
+
+    private lateinit var touchControls: TouchControlsView
+    private lateinit var logOverlay: ScrollView
+    private lateinit var logText: TextView
+    private lateinit var toggleLogBtn: Button
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        enableImmersiveMode()
+
+        val root = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
+
+        val surfaceView = SurfaceView(this).apply {
+            holder.addCallback(this@GameActivity)
+        }
+        root.addView(surfaceView, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
+        ))
+
+        touchControls = TouchControlsView(this)
+        root.addView(touchControls, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
+        ))
+
+        logText = TextView(this).apply {
+            text = "Đang khởi tạo bề mặt đồ họa GL4ES + Cảm ứng đa điểm...\n"
+            textSize = 10.5f
+            typeface = Typeface.MONOSPACE
+            setTextColor(Color.parseColor("#E2E8F0"))
+        }
+        logOverlay = ScrollView(this).apply {
+            background = roundedBg("#B305080F", 10f, "#8038BDF8")
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+            addView(logText)
+        }
+        root.addView(logOverlay, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
+        ).apply { setMargins(dp(12), dp(46), dp(12), dp(12)) })
+
+        val topBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.END or Gravity.CENTER_VERTICAL
+            setPadding(dp(10), dp(6), dp(10), dp(6))
+        }
+        lateinit var hideBtn: Button
+        hideBtn = makeHudBtn("ẨN NÚT", "#9914532D") {
+            val shown = touchControls.toggleButtons()
+            hideBtn.text = if (shown) "ẨN NÚT" else "HIỆN NÚT"
+        }
+        topBar.addView(hideBtn)
+        topBar.addView(makeHudBtn("KB", "#99334155") { showKeyboardDialog() })
+        toggleLogBtn = makeHudBtn("ẨN LOG", "#991E3A5F") { setLogVisible(!logOverlayVisible) }
+        topBar.addView(toggleLogBtn)
+        topBar.addView(makeHudBtn("THOÁT", "#B3991B1B") { shutdownGame() })
+
+        root.addView(topBar, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+            Gravity.TOP or Gravity.END
+        ))
+
+        setContentView(root)
+    }
+
+    private fun showKeyboardDialog() {
+        val input = EditText(this).apply {
+            hint = "Nhập chữ (tên thế giới, chat...)"
+            isSingleLine = true
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Gửi chữ vào Minecraft")
+            .setView(input)
+            .setPositiveButton("GỬI") { _, _ ->
+                val txt = input.text.toString()
+                for (ch in txt) GameBridge.nativeSendChar(ch.code)
+                enableImmersiveMode()
+            }
+            .setNeutralButton("ENTER") { _, _ ->
+                tapKey(257); enableImmersiveMode()
+            }
+            .setNegativeButton("XÓA (BKSP)") { _, _ ->
+                tapKey(259); enableImmersiveMode()
+            }
+            .setOnDismissListener { enableImmersiveMode() }
+            .show()
+    }
+
+    private fun tapKey(glfwKey: Int) {
+        GameBridge.nativeSendKey(glfwKey, 0, true)
+        uiHandler.postDelayed({ GameBridge.nativeSendKey(glfwKey, 0, false) }, 60L)
+    }
+
+    private fun makeHudBtn(label: String, bgHex: String, onClick: () -> Unit) = Button(this).apply {
+        text = label; textSize = 10.5f; setTextColor(Color.WHITE)
+        setTypeface(null, Typeface.BOLD)
+        background = roundedBg(bgHex, 8f, "#4DFFFFFF"); backgroundTintList = null
+        setPadding(dp(8), 0, dp(8), 0)
+        layoutParams = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, dp(28)
+        ).apply { marginStart = dp(5) }
+        setOnClickListener { onClick() }
+    }
+
+    private fun setLogVisible(show: Boolean) {
+        logOverlayVisible = show
+        logOverlay.visibility = if (show) View.VISIBLE else View.GONE
+        toggleLogBtn.text = if (show) "ẨN LOG" else "LOG"
+    }
+
+    override fun surfaceCreated(holder: SurfaceHolder) {}
+
+    override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
+        touchControls.setGameSize(width, height)
+        GameBridge.nativeSetSurface(holder.surface, width, height)
+        if (!started && width > 0 && height > 0) {
+            started = true
+            startMinecraft(width, height)
+        }
+    }
+
+    override fun surfaceDestroyed(holder: SurfaceHolder) {
+        GameBridge.nativeClearSurface()
+    }
+
+    private fun startMinecraft(width: Int, height: Int) {
+        val versionId = intent.getStringExtra("version_id") ?: "1.8.8"
+        val player = intent.getStringExtra("player") ?: "Steve"
+        val ramMb = intent.getIntExtra("ram_mb", 1024)
+        val logFile = File(filesDir, "jvm_latest.log")
+        logFile.writeText("")
+
+        Thread { tailLogLoop(logFile) }.start()
+
+        Thread(null, {
+            fun append(s: String) = logFile.appendText("$s\n")
+            try {
+                val jre = RuntimeManager.findJreInfo(File(filesDir, "runtimes/jre8"))
+                    ?: throw IllegalStateException("Chưa có OpenJDK 8 ARM64!")
+
+                val lwjglJars = ensureLwjglJars()
+                if (lwjglJars.isEmpty()) throw IllegalStateException("APK thiếu assets/lwjgl3/*.jar!")
+
+                val nativeDir = File(applicationInfo.nativeLibraryDir)
+                val gl4es = nativeDir.listFiles { f -> f.name.startsWith("libgl4es") && f.name.endsWith(".so") }
+                    ?.firstOrNull() ?: throw IllegalStateException("APK thiếu libgl4es*.so!")
+                val openal = nativeDir.listFiles { f -> f.name.startsWith("libopenal") && f.name.endsWith(".so") }
+                    ?.firstOrNull()
+
+                val verDir = File(filesDir, "versions/$versionId")
+                val vanillaCp = File(verDir, "classpath.txt").readLines()
+                    .filter { it.isNotBlank() }
+                    .filterNot { path ->
+                        val n = File(path).name.lowercase()
+                        (n.startsWith("lwjgl-") && !n.startsWith("lwjgl_util")) || n.startsWith("lwjgl-platform")
+                    }
+
+                val cp = (lwjglJars.map { it.absolutePath } + vanillaCp).joinToString(File.pathSeparator)
+                val root = JSONObject(File(verDir, "$versionId.json").readText())
+                val mainClass = root.optString("mainClass", "net.minecraft.client.main.Main")
+                val assetIndex = root.optJSONObject("assetIndex")?.optString("id", "legacy") ?: "legacy"
+
+                val gameDir = File(filesDir, "minecraft").apply { mkdirs() }
+                val assetsDir = File(filesDir, "assets").apply { mkdirs() }
+                val tmpDir = File(cacheDir, "jvm_tmp").apply { mkdirs() }
+                val uuid = UUID.nameUUIDFromBytes("OfflinePlayer:$player".toByteArray(Charsets.UTF_8)).toString()
+
+                append("[GAME] Màn hình: ${width}x${height} | Renderer: ${gl4es.name} | LWJGL jars: ${lwjglJars.size}")
+
+                val args = arrayOf(
+                    "java",
+                    "-Xms256m", "-Xmx${ramMb}m",
+                    "-XX:+IgnoreUnrecognizedVMOptions",
+                    "-XX:-UseCompressedOops",
+                    "-XX:-UseBlockZeroing",
+                    "-XX:-UseAES", "-XX:-UseSHA", "-XX:-UseCRC32", "-XX:-UseLSE",
+                    "-XX:ReservedCodeCacheSize=64m",
+                    "-Djava.home=${jre.jreHome}",
+                    "-Djava.io.tmpdir=${tmpDir.absolutePath}",
+                    "-Duser.home=${gameDir.absolutePath}",
+                    "-Duser.language=en",
+                    "-Djava.awt.headless=true",
+                    "-Djava.library.path=${nativeDir.absolutePath}:${jre.archDir}",
+                    "-Dorg.lwjgl.librarypath=${nativeDir.absolutePath}",
+                    "-Dorg.lwjgl.opengl.libname=${gl4es.name}",
+                    "-Dorg.lwjgl.openal.libname=${openal?.name ?: "libopenal.so"}",
+                    "-Dorg.lwjgl.system.allocator=system",
+                    "-Dglfwstub.windowWidth=$width",
+                    "-Dglfwstub.windowHeight=$height",
+                    "-Dglfwstub.initEgl=true",
+                    "-cp", cp,
+                    mainClass,
+                    "--username", player,
+                    "--version", versionId,
+                    "--gameDir", gameDir.absolutePath,
+                    "--assetsDir", assetsDir.absolutePath,
+                    "--assetIndex", assetIndex,
+                    "--uuid", uuid,
+                    "--accessToken", "0",
+                    "--userProperties", "{}",
+                    "--userType", "legacy",
+                    "--width", width.toString(),
+                    "--height", height.toString()
+                )
+
+                GameBridge.launchJvm(
+                    jre.jreHome, jre.archDir, jre.jliPath, jre.jvmPath,
+                    nativeDir.absolutePath, gl4es.absolutePath, openal?.absolutePath ?: "",
+                    gameDir.absolutePath, tmpDir.absolutePath, logFile.absolutePath, args
+                )
+            } catch (t: Throwable) {
+                append("[GAME-ERR] ${t.javaClass.simpleName}: ${t.message}")
+            }
+        }, "HinaGameJvm", 4L * 1024L * 1024L).start()
+    }
+
+    private fun ensureLwjglJars(): List<File> {
+        val dir = File(filesDir, "runtimes/lwjgl3").apply { mkdirs() }
+        val names = assets.list("lwjgl3")?.filter { it.endsWith(".jar") }?.sorted() ?: emptyList()
+        val out = mutableListOf<File>()
+        for (name in names) {
+            val f = File(dir, name)
+            if (!f.exists() || f.length() == 0L) {
+                assets.open("lwjgl3/$name").use { inp ->
+                    FileOutputStream(f).use { fos -> inp.copyTo(fos) }
+                }
+            }
+            out.add(f)
+        }
+        return out.sortedBy { if (it.name == "lwjgl-glfw-classes.jar") 0 else 1 }
+    }
+
+    private fun tailLogLoop(logFile: File) {
+        var lastLen = -1L
+        var autoHidden = false
+        while (!isFinishing) {
+            Thread.sleep(250)
+            if (!logFile.exists()) continue
+            val len = logFile.length()
+            if (len != lastLen) {
+                lastLen = len
+                val text = logFile.readLines().takeLast(80).joinToString("\n")
+                val sawFrame = !autoHidden && text.contains("FIRST_FRAME")
+                if (sawFrame) autoHidden = true
+                runOnUiThread {
+                    logText.text = text
+                    logOverlay.post { logOverlay.fullScroll(ScrollView.FOCUS_DOWN) }
+                    if (sawFrame) setLogVisible(false)
+                }
+            }
+        }
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() {
+        tapKey(256)
+    }
+
+    private fun shutdownGame() {
+        GameBridge.nativeClearSurface()
+        finish()
+        exitProcess(0)
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) enableImmersiveMode()
+    }
+}
