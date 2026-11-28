@@ -502,7 +502,7 @@ class TouchControlsView(context: Context) : View(context) {
         r.set(cx - half, cy - half, cx + half, cy + half)
     }
 
-    private fun toGameX(x: Float) = x.toDouble() * gameW / width.coerceAtLea
+    private fun toGameX(x: Float) = x.toDouble() * gameW / width.coerceAtLeast(1)
     private fun toGameY(y: Float) = y.toDouble() * gameH / height.coerceAtLeast(1)
     private fun dpF(v: Float) = v * resources.displayMetrics.density
 
