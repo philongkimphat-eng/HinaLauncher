@@ -106,7 +106,7 @@ class GameActivity : AppCompatActivity(), SurfaceHolder.Callback {
             hideBtn.text = if (shown) "ẨN NÚT" else "HIỆN NÚT"
         }
         topBar.addView(hideBtn)
-        topBar.addView(makeHudBtn("KB", "#99334155") { showKeyboardDialog() })
+        topBar.addView(makeHudBtn("F3", "#99334155") { tapKey(292) })
         toggleLogBtn = makeHudBtn("ẨN LOG", "#991E3A5F") { setLogVisible(!logOverlayVisible) }
         topBar.addView(toggleLogBtn)
         topBar.addView(makeHudBtn("THOÁT", "#B3991B1B") { shutdownGame() })
