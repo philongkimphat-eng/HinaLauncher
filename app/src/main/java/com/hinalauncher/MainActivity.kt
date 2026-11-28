@@ -259,7 +259,7 @@ class MainActivity : AppCompatActivity() {
                 GradientDrawable.Orientation.LEFT_RIGHT,
                 intArrayOf(Color.TRANSPARENT, Color.parseColor("#994ADE80"))
             )
-            layoutParams = LinearLayout.LayoutParams(dp(170), dp(1.5f)).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(170), dp(2)).apply {
                 topMargin = dp(3); bottomMargin = dp(3)
             }
         }
