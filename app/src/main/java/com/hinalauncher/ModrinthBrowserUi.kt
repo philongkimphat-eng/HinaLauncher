@@ -453,7 +453,7 @@ internal object ModrinthBrowserUi {
             footerStatus.text = "Túi ${prof.label}: Đang đeo $activeCount / ${files.size} mod • Thư mục tách biệt"
 
             val bagTools = LinearLayout(ctx).apply {
-                orientation = LinearLayot.HORIZONTAL
+                orientation = LinearLayout.HORIZONTAL
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
                 ).apply { bottomMargin = px(ctx, 8) }
