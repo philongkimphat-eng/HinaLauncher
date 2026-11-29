@@ -321,8 +321,7 @@ class GameActivity : AppCompatActivity(), SurfaceHolder.Callback {
                     append("[FABRIC] Đang khởi động Fabric Loader 1.20.1 + OpenJDK 17...")
                 }
 
-                val javaBin = File(jre.jreHome, "bin/java")
-                val argv0 = if (javaBin.exists()) javaBin.absolutePath else "java"
+                val argv0 = "java"
 
                 val argsList = mutableListOf(
                     argv0,
