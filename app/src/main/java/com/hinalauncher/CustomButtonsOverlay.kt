@@ -86,16 +86,19 @@ internal class CustomButtonsManager(
     }
 
     fun setViewportSize(w: Int, h: Int) {
-        if (w <= 0 || h <= 0) return
-        if (w == viewW && h == viewH && playViews.size == buttons.size) return
-        viewW = w
-        viewH = h
+    if (w <= 0 || h <= 0) return
+    if (w == viewW && h == viewH) return
+    viewW = w
+    viewH = h
+    root.post {
         if (isEditing) {
             rebuildEditViews()
         } else {
             rebuildPlayViews()
         }
     }
+}
+    
 
     fun setPlayButtonsVisible(visible: Boolean) {
         playButtonsVisible = visible
