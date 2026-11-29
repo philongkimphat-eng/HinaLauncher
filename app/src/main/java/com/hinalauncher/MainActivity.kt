@@ -1429,7 +1429,71 @@ class MainActivity : AppCompatActivity() {
             }
         }.start()
     }
+    
+    private fun startPrepareAndLaunch(versionId: String, player: String, ramMb: Int) {
+        isBusy = true
+        setPlayEnabled(false)
+        progressCard.visibility = View.VISIBLE
+        progressBar.progress = 0
+        statusText.text = "Đang chuẩn bị ${shortVerLabel(versionId)}..."
 
+        Thread {
+            try {
+                if (versionId == ForgeInstaller.FORGE_VERSION_ID) {
+                    if (!ForgeInstaller.isInstalled(filesDir)) {
+                        val vanilla1122 = allVersions.firstOrNull { it.id == ForgeInstaller.FORGE_MC_VERSION }
+                            ?: throw IllegalStateException("Chưa có thông tin Minecraft 1.12.2 từ Mojang!")
+                        ForgeInstaller.installForge1122(
+                            filesDir, vanilla1122, player, ramMb,
+                            onStatus = { msg -> runOnUiThread { statusText.text = msg } },
+                            onProgress = { pct -> runOnUiThread { progressBar.progress = pct / 4 } }
+                        )
+                    } else {
+                        runOnUiThread { progressBar.progress = 25 }
+                    }
+                } else {
+                    val ver = allVersions.firstOrNull { it.id == versionId }
+                        ?: throw IllegalStateException("Không tìm thấy phiên bản $versionId!")
+                    GamePrep.prepareAll(
+                        filesDir, ver, player, ramMb,
+                        onStatus = { msg -> runOnUiThread { statusText.text = msg } },
+                        onProgress = { pct -> runOnUiThread { progressBar.progress = pct / 4 } }
+                    )
+                }
+
+                RuntimeManager.ensureJre8(
+                    assets, filesDir,
+                    onStatus = { msg -> runOnUiThread { statusText.text = msg } },
+                    onProgress = { pct -> runOnUiThread { progressBar.progress = 25 + (pct * 15) / 100 } }
+                )
+                AssetDownloader.ensureAssets(
+                    filesDir, versionId,
+                    onStatus = { msg -> runOnUiThread { statusText.text = msg } },
+                    onProgress = { pct -> runOnUiThread { progressBar.progress = 40 + (pct * 60) / 100 } }
+                )
+                SkinAndWorldManager.ensureSkinPackSynced(filesDir)
+
+                runOnUiThread {
+                    statusText.text = "Đang mở ${shortVerLabel(versionId)}..."
+                    finishRun(hideProgress = true)
+                    musicPlayer.onPause()
+                    startActivity(Intent(this@MainActivity, GameActivity::class.java).apply {
+                        putExtra("version_id", versionId)
+                        putExtra("player", player)
+                        putExtra("ram_mb", ramMb)
+                    })
+                }
+            } catch (e: Exception) {
+                HinaLogger.log("ERR", "Thất bại: ${e.message}")
+                runOnUiThread {
+                    statusText.text = "Lỗi: ${e.message}"
+                    finishRun(hideProgress = false)
+                    showConsoleDialog(this@MainActivity)
+                }
+            }
+        }.start()
+    }
+    
     private fun finishRun(hideProgress: Boolean) {
         isBusy = false
         setPlayEnabled(true)
