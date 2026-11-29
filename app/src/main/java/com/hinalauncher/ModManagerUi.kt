@@ -1,1 +1,324 @@
+package com.hinalauncher
 
+import android.app.AlertDialog
+import android.content.Context
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.ColorDrawable
+import android.graphics.drawable.GradientDrawable
+import android.net.Uri
+import android.provider.OpenableColumns
+import android.view.Gravity
+import android.view.ViewGroup
+import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import java.io.File
+import java.io.FileOutputStream
+import java.util.Locale
+
+internal object ModManagerUi {
+
+    fun modsDir(filesDir: File) = File(filesDir, "minecraft/mods").apply { mkdirs() }
+    fun packsDir(filesDir: File) = File(filesDir, "minecraft/resourcepacks").apply { mkdirs() }
+    fun savesDir(filesDir: File) = File(filesDir, "minecraft/saves").apply { mkdirs() }
+
+    fun countActiveMods(filesDir: File): Int {
+        return modsDir(filesDir).listFiles()?.count { it.isFile && it.name.endsWith(".jar", true) } ?: 0
+    }
+
+    fun countTotalMods(filesDir: File): Int {
+        return modsDir(filesDir).listFiles()?.count {
+            it.isFile && (it.name.endsWith(".jar", true) || it.name.endsWith(".jar.disabled", true))
+        } ?: 0
+    }
+
+    fun countResourcePacks(filesDir: File): Int {
+        return packsDir(filesDir).listFiles()?.count {
+            it.name.endsWith(".zip", true) || it.isDirectory
+        } ?: 0
+    }
+
+    fun countWorlds(filesDir: File): Int {
+        return savesDir(filesDir).listFiles()?.count { it.isDirectory } ?: 0
+    }
+
+    fun importFileFromUri(
+        context: Context,
+        uri: Uri,
+        targetDir: File,
+        requiredExt: String,
+        fallbackPrefix: String
+    ): File {
+        targetDir.mkdirs()
+        var name = queryFileName(context, uri) ?: "${fallbackPrefix}_${System.currentTimeMillis()}$requiredExt"
+        name = name.replace(Regex("[\\\\/:*?\"<>|]"), "_")
+        if (!name.lowercase(Locale.US).endsWith(requiredExt.lowercase(Locale.US))) {
+            throw IllegalArgumentException("Tệp phải có đuôi $requiredExt (đã chọn: $name)")
+        }
+        val dest = File(targetDir, name)
+        context.contentResolver.openInputStream(uri)?.use { inp ->
+            FileOutputStream(dest).use { out -> inp.copyTo(out) }
+        } ?: throw IllegalStateException("Không đọc được tệp từ bộ nhớ máy.")
+        return dest
+    }
+
+    private fun queryFileName(context: Context, uri: Uri): String? {
+        return try {
+            context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst()) c.getString(0) else null
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    fun showModsDialog(
+        ctx: Context,
+        filesDir: File,
+        isForgeInstalled: Boolean,
+        onPickMod: () -> Unit,
+        onForgeAction: () -> Unit,
+        onChanged: () -> Unit
+    ) {
+        lateinit var dialog: AlertDialog
+        val listBox = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
+        val countLabel = makeLabel(ctx, "", 11.5f, "#94A3B8")
+
+        fun rebuildList() {
+            listBox.removeAllViews()
+            val files = modsDir(filesDir).listFiles()
+                ?.filter { it.isFile && (it.name.endsWith(".jar", true) || it.name.endsWith(".jar.disabled", true)) }
+                ?.sortedBy { it.name.lowercase(Locale.US) }
+                ?: emptyList()
+
+            val enabledCount = files.count { it.name.endsWith(".jar", true) }
+            val forgeTag = if (isForgeInstalled) "Forge 1.12.2: Đã cài" else "Forge 1.12.2: Chưa cài"
+            countLabel.text = "Đang bật: $enabledCount / ${files.size} mod  •  $forgeTag"
+
+            if (files.isEmpty()) {
+                listBox.addView(makeLabel(
+                    ctx,
+                    "Chưa có tệp mod (.jar) nào.\n\n1. Bấm \"CÀI FORGE 1.12.2\" bên trên để cài lõi mod 1.12.2.\n2. Bấm \"+ THÊM MOD (.JAR)\" để chọn mod 1.12.2 từ điện thoại.\n3. Khuyên chỉnh RAM lên 1536 - 2048 MB trong Cài đặt & RAM trước khi vào game.",
+                    12f,
+                    "#CBD5E1"
+                ).apply { setPadding(px(ctx, 4), px(ctx, 10), px(ctx, 4), px(ctx, 10)) })
+                return
+            }
+
+            for (f in files) {
+                val isEnabled = f.name.endsWith(".jar", true)
+                val displayName = f.name.removeSuffix(".disabled")
+                val kb = (f.length() / 1024L).coerceAtLeast(1L)
+
+                val row = LinearLayout(ctx).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    background = boxBg(ctx, if (isEnabled) "#CC0F291E" else "#B3171E2C", 10f, if (isEnabled) "#804ADE80" else "#5564748B")
+                    setPadding(px(ctx, 10), px(ctx, 8), px(ctx, 8), px(ctx, 8))
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply { bottomMargin = px(ctx, 6) }
+                }
+
+                val infoCol = LinearLayout(ctx).apply {
+                    orientation = LinearLayout.VERTICAL
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                    addView(makeLabel(ctx, displayName, 12.5f, if (isEnabled) "#FFFFFF" else "#94A3B8", true).apply { maxLines = 1 })
+                    addView(makeLabel(ctx, if (isEnabled) "● Đang bật • $kb KB" else "○ Đã tắt • $kb KB", 10.5f, if (isEnabled) "#86EFAC" else "#94A3B8"))
+                }
+                row.addView(infoCol)
+
+                row.addView(smallBtn(ctx, if (isEnabled) "TẮT" else "BẬT", if (isEnabled) "#334155" else "#166534") {
+                    val target = if (isEnabled) File(f.parentFile, "${f.name}.disabled") else File(f.parentFile, displayName)
+                    if (f.renameTo(target)) {
+                        rebuildList()
+                        onChanged()
+                    }
+                })
+                row.addView(smallBtn(ctx, "XÓA", "#991B1B") {
+                    if (f.delete()) {
+                        rebuildList()
+                        onChanged()
+                    }
+                })
+                listBox.addView(row)
+            }
+        }
+
+        val forgeBtnText = if (isForgeInstalled) "DÙNG FORGE 1.12.2 ✓" else "CÀI FORGE 1.12.2"
+        val forgeBtnFill = if (isForgeInstalled) "#0F4C5C" else "#1E3A5F"
+        val forgeBtnStroke = if (isForgeInstalled) "#4ADE80" else "#60A5FA"
+
+        val root = dialogShell(ctx, "KHO MOD • FORGE 1.12.2", "#4ADE80").apply {
+            addView(countLabel.apply { setPadding(0, px(ctx, 2), 0, px(ctx, 8)) })
+
+            val actions = LinearLayout(ctx).apply {
+                orientation = LinearLayout.HORIZONTAL
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = px(ctx, 10) }
+                addView(actionBtn(ctx, "+ THÊM MOD (.JAR)", "#2E7D32", "#66BB6A") {
+                    dialog.dismiss()
+                    onPickMod()
+                }.apply {
+                    layoutParams = LinearLayout.LayoutParams(0, px(ctx, 38), 1f).apply { marginEnd = px(ctx, 6) }
+                })
+                addView(actionBtn(ctx, forgeBtnText, forgeBtnFill, forgeBtnStroke) {
+                    dialog.dismiss()
+                    onForgeAction()
+                }.apply {
+                    layoutParams = LinearLayout.LayoutParams(0, px(ctx, 38), 1f)
+                })
+            }
+            addView(actions)
+
+            val scroll = ScrollView(ctx).apply {
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, px(ctx, 175))
+                addView(listBox)
+            }
+            addView(scroll)
+
+            addView(actionBtn(ctx, "ĐÓNG", "#334155", "#94A3B8") { dialog.dismiss() }.apply {
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, px(ctx, 36))
+                    .apply { topMargin = px(ctx, 10) }
+            })
+        }
+
+        rebuildList()
+        dialog = showStyledDialog(ctx, root)
+    }
+
+    fun showPacksAndWorldsDialog(
+        ctx: Context,
+        filesDir: File,
+        onPickPack: () -> Unit,
+        onChanged: () -> Unit
+    ) {
+        lateinit var dialog: AlertDialog
+        val listBox = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
+
+        fun rebuild() {
+            listBox.removeAllViews()
+            val packs = packsDir(filesDir).listFiles()?.sortedBy { it.name.lowercase(Locale.US) } ?: emptyList()
+            val worlds = savesDir(filesDir).listFiles()?.filter { it.isDirectory }?.sortedBy { it.name.lowercase(Locale.US) } ?: emptyList()
+
+            listBox.addView(makeLabel(ctx, "GÓI TÀI NGUYÊN / TEXTURE PACK (${packs.size})", 11f, "#86EFAC", true).apply {
+                setPadding(0, 0, 0, px(ctx, 6))
+            })
+            if (packs.isEmpty()) {
+                listBox.addView(makeLabel(ctx, "Chưa có Resource Pack (.zip) nào. Nhập vào đây rồi bật trong Options của Minecraft.", 11.5f, "#94A3B8").apply {
+                    setPadding(0, 0, 0, px(ctx, 10))
+                })
+            } else {
+                for (p in packs) {
+                    val row = LinearLayout(ctx).apply {
+                        orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+                        background = boxBg(ctx, "#B3131C2B", 8f, "#5564748B")
+                        setPadding(px(ctx, 10), px(ctx, 6), px(ctx, 8), px(ctx, 6))
+                        layoutParams = LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+                        ).apply { bottomMargin = px(ctx, 5) }
+                        addView(makeLabel(ctx, p.name, 12f, "#FFFFFF").apply {
+                            maxLines = 1
+                            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                        })
+                        addView(smallBtn(ctx, "XÓA", "#991B1B") {
+                            p.deleteRecursively()
+                            rebuild()
+                            onChanged()
+                        })
+                    }
+                    listBox.addView(row)
+                }
+            }
+
+            listBox.addView(makeLabel(ctx, "THẾ GIỚI ĐÃ LƯU (${worlds.size})", 11f, "#38BDF8", true).apply {
+                setPadding(0, px(ctx, 8), 0, px(ctx, 6))
+            })
+            if (worlds.isEmpty()) {
+                listBox.addView(makeLabel(ctx, "Chưa có thế giới nào trong minecraft/saves.", 11.5f, "#94A3B8"))
+            } else {
+                for (w in worlds) {
+                    listBox.addView(makeLabel(ctx, "• ${w.name}", 12f, "#E2E8F0").apply {
+                        setPadding(px(ctx, 6), px(ctx, 2), 0, px(ctx, 2))
+                    })
+                }
+            }
+        }
+
+        val root = dialogShell(ctx, "TÀI NGUYÊN & THẾ GIỚI", "#38BDF8").apply {
+            addView(actionBtn(ctx, "+ NHẬP RESOURCE PACK (.ZIP)", "#0369A1", "#38BDF8") {
+                dialog.dismiss()
+                onPickPack()
+            }.apply {
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, px(ctx, 38))
+                    .apply { bottomMargin = px(ctx, 10) }
+            })
+            addView(ScrollView(ctx).apply {
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, px(ctx, 175))
+                addView(listBox)
+            })
+            addView(actionBtn(ctx, "ĐÓNG", "#334155", "#94A3B8") { dialog.dismiss() }.apply {
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, px(ctx, 36))
+                    .apply { topMargin = px(ctx, 10) }
+            })
+        }
+
+        rebuild()
+        dialog = showStyledDialog(ctx, root)
+    }
+
+    fun dialogShell(ctx: Context, title: String, accentHex: String) = LinearLayout(ctx).apply {
+        orientation = LinearLayout.VERTICAL
+        background = boxBg(ctx, "#F20B1220", 16f, accentHex)
+        setPadding(px(ctx, 16), px(ctx, 14), px(ctx, 16), px(ctx, 14))
+        addView(makeLabel(ctx, title, 14f, accentHex, true).apply {
+            letterSpacing = 0.08f
+            setPadding(0, 0, 0, px(ctx, 8))
+        })
+    }
+
+    fun showStyledDialog(ctx: Context, content: LinearLayout): AlertDialog {
+        return AlertDialog.Builder(ctx).setView(content).create().apply {
+            window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+            show()
+        }
+    }
+
+    fun makeLabel(ctx: Context, text: String, sp: Float, hex: String, bold: Boolean = false) = TextView(ctx).apply {
+        this.text = text
+        textSize = sp
+        setTextColor(Color.parseColor(hex))
+        if (bold) setTypeface(null, Typeface.BOLD)
+    }
+
+    fun boxBg(ctx: Context, fillHex: String, radiusDp: Float, strokeHex: String) = GradientDrawable().apply {
+        setColor(Color.parseColor(fillHex))
+        cornerRadius = radiusDp * ctx.resources.displayMetrics.density
+        setStroke((1.2f * ctx.resources.displayMetrics.density).toInt().coerceAtLeast(1), Color.parseColor(strokeHex))
+    }
+
+    fun actionBtn(ctx: Context, label: String, fillHex: String, strokeHex: String, onClick: () -> Unit) = Button(ctx).apply {
+        text = label; textSize = 11.5f; setTextColor(Color.WHITE)
+        setTypeface(null, Typeface.BOLD)
+        background = boxBg(ctx, fillHex, 10f, strokeHex)
+        backgroundTintList = null
+        setPadding(px(ctx, 10), 0, px(ctx, 10), 0)
+        setOnClickListener { onClick() }
+    }
+
+    private fun smallBtn(ctx: Context, label: String, fillHex: String, onClick: () -> Unit) = Button(ctx).apply {
+        text = label; textSize = 10.5f; setTextColor(Color.WHITE)
+        setTypeface(null, Typeface.BOLD)
+        background = boxBg(ctx, fillHex, 8f, "#66FFFFFF")
+        backgroundTintList = null
+        setPadding(px(ctx, 8), 0, px(ctx, 8), 0)
+        layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, px(ctx, 30))
+            .apply { marginStart = px(ctx, 5) }
+        setOnClickListener { onClick() }
+    }
+
+    private fun px(ctx: Context, dp: Int) = (dp * ctx.resources.displayMetrics.density).toInt()
+}
