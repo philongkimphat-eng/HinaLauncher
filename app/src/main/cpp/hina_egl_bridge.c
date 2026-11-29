@@ -285,8 +285,10 @@ __attribute__((visibility("default"))) void *pojavCreateContext(void *contextSrc
     if (!pojavInitOpenGL()) return NULL;
     pthread_mutex_lock(&g_egl_lock);
     EGLContext share = contextSrc ? (EGLContext)contextSrc : EGL_NO_CONTEXT;
+    const char *modernEnv = getenv("HINA_MODERN_GL");
     const char *esEnv = getenv("LIBGL_ES");
-    int useEs3 = (esEnv && esEnv[0] == '3');
+    int useEs3 = (modernEnv && modernEnv[0] == '1') || (esEnv && esEnv[0] == '3');
+    
     EGLContext ctx = EGL_NO_CONTEXT;
     if (useEs3) {
         const EGLint ctxAttribs3[] = { EGL_CONTEXT_CLIENT_VERSION, 3, EGL_NONE };
