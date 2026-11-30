@@ -10,6 +10,7 @@ import java.io.*
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.Locale
+import java.util.zip.ZipFile
 
 internal data class JreInfo(
     val jreHome: String,
@@ -24,6 +25,13 @@ internal object RuntimeManager {
     private const val FALLBACK_JRE17_URL =
         "https://github.com/PojavLauncherTeam/android-openjdk-build-multiarch/releases/download/jre17-ec28559/jre17-arm64-20210825-release.tar.xz"
 
+    private val JRE_REPOS = listOf(
+        "MojoLauncher/android-openjdk-build-multiarch",
+        "FCL-Team/Android-OpenJDK-Build",
+        "ZalithLauncher/Android-OpenJDK-Build",
+        "PojavLauncherTeam/android-openjdk-build-multiarch"
+    )
+
     fun requiredJavaMajor(filesDir: File, versionId: String): Int {
         val jf = File(filesDir, "versions/$versionId/$versionId.json")
         if (jf.exists()) {
@@ -36,6 +44,7 @@ internal object RuntimeManager {
         }
         return when {
             versionId == FabricInstaller.FABRIC_VERSION_ID -> 17
+            GamePrep.is26Series(versionId) -> 25
             versionId.startsWith("1.21") -> 21
             versionId.startsWith("1.20") || versionId.startsWith("1.19") ||
                 versionId.startsWith("1.18") || versionId.startsWith("1.17") -> 17
@@ -43,13 +52,24 @@ internal object RuntimeManager {
         }
     }
 
+    fun jreSlotForMajor(major: Int): Int = when {
+        major >= 25 -> 25
+        major >= 21 -> 21
+        major >= 17 -> 17
+        else -> 8
+    }
+
+    fun jreDirForMajor(filesDir: File, major: Int): File =
+        File(filesDir, "runtimes/jre${jreSlotForMajor(major)}")
+
+    private fun markerNameForSlot(slot: Int): String =
+        if (slot == 17) JRE17_MARKER else ".jre${slot}_ready_v1"
+
     fun hasJreForVersion(filesDir: File, versionId: String): Boolean {
-        return if (requiredJavaMajor(filesDir, versionId) >= 17) {
-            val root = File(filesDir, "runtimes/jre17")
-            findJreInfo(root) != null && File(root, JRE17_MARKER).exists()
-        } else {
-            findJreInfo(File(filesDir, "runtimes/jre8")) != null
-        }
+        val slot = jreSlotForMajor(requiredJavaMajor(filesDir, versionId))
+        val root = File(filesDir, "runtimes/jre$slot")
+        if (slot == 8) return findJreInfo(root) != null
+        return findJreInfo(root) != null && File(root, markerNameForSlot(slot)).exists()
     }
 
     fun ensureJreForVersion(
@@ -59,10 +79,10 @@ internal object RuntimeManager {
         onStatus: (String) -> Unit,
         onProgress: (Int) -> Unit
     ): JreInfo {
-        return if (requiredJavaMajor(filesDir, versionId) >= 17) {
-            ensureJre17(filesDir, onStatus, onProgress)
-        } else {
-            ensureJre8(assets, filesDir, onStatus, onProgress)
+        val slot = jreSlotForMajor(requiredJavaMajor(filesDir, versionId))
+        return when (slot) {
+            8 -> ensureJre8(assets, filesDir, onStatus, onProgress)
+            else -> ensureModernJre(assets, filesDir, slot, onStatus, onProgress)
         }
     }
 
@@ -139,117 +159,201 @@ internal object RuntimeManager {
         filesDir: File,
         onStatus: (String) -> Unit,
         onProgress: (Int) -> Unit
+    ): JreInfo = ensureModernJre(null, filesDir, 17, onStatus, onProgress)
+
+    fun ensureModernJre(
+        assets: AssetManager?,
+        filesDir: File,
+        slot: Int,
+        onStatus: (String) -> Unit,
+        onProgress: (Int) -> Unit
     ): JreInfo {
-        val jreRoot = File(filesDir, "runtimes/jre17")
-        val marker = File(jreRoot, JRE17_MARKER)
+        val tag = "JRE$slot"
+        val jreRoot = File(filesDir, "runtimes/jre$slot")
+        val marker = File(jreRoot, markerNameForSlot(slot))
         if (marker.exists()) {
             findJreInfo(jreRoot)?.let {
-                HinaLogger.log("JRE17", "Dùng sẵn OpenJDK 17 ARM64 mới! Home=${it.jreHome}")
+                HinaLogger.log(tag, "Dùng sẵn OpenJDK $slot ARM64! Home=${it.jreHome}")
                 onProgress(100)
                 return it
             }
         }
 
-        val cacheDir = File(filesDir, "cache").apply { mkdirs() }
-        File(cacheDir, "jre17-arm64.tar.xz").delete()
-        val archiveFile = File(cacheDir, "jre17-arm64-v2.tar.xz")
+        // 1. Uu tien goi tich hop san trong APK (assets/jre25/ hoac assets/jre21/) neu co
+        val bundled = assets?.list("jre$slot")
+            ?.filter { it.endsWith(".tar.xz", true) }
+            ?.sorted()
+            ?: emptyList()
+        if (bundled.isNotEmpty() && assets != null) {
+            if (jreRoot.exists()) jreRoot.deleteRecursively()
+            jreRoot.mkdirs()
+            onStatus("Đang giải nén OpenJDK $slot ARM64 tích hợp sẵn...")
+            var totalFiles = 0
+            for (name in bundled) {
+                assets.open("jre$slot/$name").use { raw ->
+                    totalFiles += extractTarXz(raw, jreRoot) { n ->
+                        if (n % 25 == 0) {
+                            onProgress(minOf(92, (n * 92) / 350))
+                            onStatus("Đang giải nén OpenJDK $slot ($n tệp)...")
+                        }
+                    }
+                }
+            }
+            return finalizeModernJre(tag, slot, jreRoot, marker, totalFiles, onProgress)
+        }
 
-        if (!archiveFile.exists() || archiveFile.length() < 10_000_000L) {
-            onStatus("Đang tìm bản OpenJDK 17 ARM64 mới nhất...")
-            HinaLogger.log("JRE17", "Đang tra cứu OpenJDK 17 ARM64 mới nhất từ GitHub...")
-            val urls = buildJre17Urls()
-            val chosenUrl = downloadJreArchive(urls, archiveFile) { pct, doneMb, totalMb ->
+        // 2. Kiem tra goi luu san trong cache hoac tai tu GitHub Releases
+        val cacheDir = File(filesDir, "cache").apply { mkdirs() }
+        var localArchive = findLocalCachedArchive(cacheDir, slot)
+
+        if (localArchive == null) {
+            onStatus("Đang tìm bản OpenJDK $slot ARM64 trên GitHub...")
+            HinaLogger.log(tag, "Đang tra cứu OpenJDK $slot ARM64 từ các kho build Android...")
+            val urls = buildModernJreUrls(slot)
+            if (urls.isEmpty()) {
+                throw IllegalStateException(
+                    "Không tìm thấy link tải tự động OpenJDK $slot ARM64 (có thể bị giới hạn GitHub API). " +
+                        "Bạn có thể chép tệp jre$slot-arm64.tar.xz vào thư mục cache hoặc đóng gói qua CI."
+                )
+            }
+            val tmpDest = File(cacheDir, "jre${slot}-arm64-dl.pkg")
+            val chosenUrl = downloadJreArchive(urls, tmpDest, slot) { pct, doneMb, totalMb ->
                 val txt = if (totalMb > 0.0) {
-                    String.format(Locale.US, "Đang tải Java 17 mới: %d%% (%.1f/%.1f MB)", pct, doneMb, totalMb)
+                    String.format(Locale.US, "Đang tải Java %d: %d%% (%.1f/%.1f MB)", slot, pct, doneMb, totalMb)
                 } else {
-                    String.format(Locale.US, "Đang tải Java 17 mới: %.1f MB...", doneMb)
+                    String.format(Locale.US, "Đang tải Java %d: %.1f MB...", slot, doneMb)
                 }
                 onStatus(txt)
                 onProgress((pct * 60) / 100)
             }
-            HinaLogger.log("JRE17", "Đã tải gói: ${chosenUrl.substringAfterLast('/')}")
+            val finalExt = if (chosenUrl.lowercase(Locale.US).endsWith(".zip")) ".zip" else ".tar.xz"
+            val namedFile = File(cacheDir, "jre${slot}-arm64-v1$finalExt")
+            if (namedFile.exists()) namedFile.delete()
+            if (!tmpDest.renameTo(namedFile)) {
+                tmpDest.copyTo(namedFile, overwrite = true)
+                tmpDest.delete()
+            }
+            localArchive = namedFile
+            HinaLogger.log(tag, "Đã tải gói: ${chosenUrl.substringAfterLast('/')}")
         }
 
         if (jreRoot.exists()) jreRoot.deleteRecursively()
         jreRoot.mkdirs()
 
-        onStatus("Đang giải nén OpenJDK 17 ARM64...")
+        onStatus("Đang giải nén OpenJDK $slot ARM64...")
         onProgress(62)
-        var totalFiles = 0
-        FileInputStream(archiveFile).use { fis ->
-            totalFiles = extractTarXz(fis, jreRoot) { n ->
-                if (n % 20 == 0) {
-                    val pct = 62 + minOf(32, (n * 32) / 300)
-                    onProgress(pct)
-                    onStatus("Đang giải nén OpenJDK 17 ($n tệp)...")
-                }
+        val totalFiles = extractArchiveAuto(localArchive, jreRoot) { n ->
+            if (n % 20 == 0) {
+                val pct = 62 + minOf(32, (n * 32) / 350)
+                onProgress(pct)
+                onStatus("Đang giải nén OpenJDK $slot ($n tệp)...")
             }
         }
 
+        val info = finalizeModernJre(tag, slot, jreRoot, marker, totalFiles, onProgress)
+        localArchive.delete()
+        return info
+    }
+
+    private fun finalizeModernJre(
+        tag: String,
+        slot: Int,
+        jreRoot: File,
+        marker: File,
+        totalFiles: Int,
+        onProgress: (Int) -> Unit
+    ): JreInfo {
         onProgress(96)
         fixPermissions(jreRoot)
         val info = findJreInfo(jreRoot)
-            ?: throw IllegalStateException("Giải nén Java 17 ($totalFiles tệp) nhưng không thấy libjvm.so!")
-        marker.writeText("v2")
-        archiveFile.delete()
-        HinaLogger.log("JRE17", "Cài xong OpenJDK 17 ARM64 ($totalFiles tệp)! Home: ${info.jreHome}")
+            ?: throw IllegalStateException("Giải nén Java $slot ($totalFiles tệp) nhưng không thấy libjvm.so!")
+        marker.writeText("jre${slot}_ok")
+        HinaLogger.log(tag, "Cài xong OpenJDK $slot ARM64 ($totalFiles tệp)! Home: ${info.jreHome}")
         onProgress(100)
         return info
     }
 
-    private fun buildJre17Urls(): List<String> {
-        val newest = LinkedHashSet<String>()
-        val older = LinkedHashSet<String>()
-        try {
-            val conn = URL("https://api.github.com/repos/PojavLauncherTeam/android-openjdk-build-multiarch/releases?per_page=50")
-                .openConnection() as HttpURLConnection
-            conn.setRequestProperty("User-Agent", "HinaLauncher/3.0")
-            conn.connectTimeout = 10000
-            conn.readTimeout = 15000
-            if (conn.responseCode in 200..299) {
-                val arr = JSONArray(conn.inputStream.bufferedReader().use { it.readText() })
-                for (i in 0 until arr.length()) {
-                    val rel = arr.getJSONObject(i)
-                    val title = rel.optString("name", "").lowercase(Locale.US)
-                    val tag = rel.optString("tag_name", "").lowercase(Locale.US)
-                    if (title.contains("ios") || tag.contains("ios")) continue
-                    val assets = rel.optJSONArray("assets") ?: continue
-                    for (j in 0 until assets.length()) {
-                        val a = assets.getJSONObject(j)
-                        val name = a.optString("name", "").lowercase(Locale.US)
-                        val isJre17 = name.contains("jre17") || name.contains("jdk17")
-                        val isArm64 = name.contains("arm64") || name.contains("aarch64")
-                        val bad = name.contains("ios") || name.contains("mac") || name.contains("osx") || name.contains("debug")
-                        if (isJre17 && isArm64 && name.endsWith(".tar.xz") && !bad) {
+    private fun findLocalCachedArchive(cacheDir: File, slot: Int): File? {
+        val files = cacheDir.listFiles() ?: return null
+        return files.firstOrNull { f ->
+            val n = f.name.lowercase(Locale.US)
+            f.isFile && f.length() >= 10_000_000L &&
+                (n.contains("jre$slot") || n.contains("jdk$slot") || n.contains("jre-$slot")) &&
+                (n.endsWith(".tar.xz") || n.endsWith(".zip"))
+        }
+    }
+
+    private fun buildModernJreUrls(slot: Int): List<String> {
+        val preferredTar = LinkedHashSet<String>()
+        val fallbackZip = LinkedHashSet<String>()
+
+        for (repo in JRE_REPOS) {
+            try {
+                val conn = URL("https://api.github.com/repos/$repo/releases?per_page=30")
+                    .openConnection() as HttpURLConnection
+                conn.setRequestProperty("User-Agent", "HinaLauncher/3.1")
+                conn.connectTimeout = 10000
+                conn.readTimeout = 15000
+                if (conn.responseCode in 200..299) {
+                    val arr = JSONArray(conn.inputStream.bufferedReader().use { it.readText() })
+                    for (i in 0 until arr.length()) {
+                        val rel = arr.getJSONObject(i)
+                        val title = rel.optString("name", "").lowercase(Locale.US)
+                        val tag = rel.optString("tag_name", "").lowercase(Locale.US)
+                        if (title.contains("ios") || tag.contains("ios")) continue
+                        val assets = rel.optJSONArray("assets") ?: continue
+                        for (j in 0 until assets.length()) {
+                            val a = assets.getJSONObject(j)
+                            val name = a.optString("name", "").lowercase(Locale.US)
                             val dl = a.optString("browser_download_url", "")
-                            if (dl.isNotBlank()) {
-                                if (name.contains("2021")) older.add(dl) else newest.add(dl)
+                            if (dl.isBlank()) continue
+
+                            val matchesVer = name.contains("jre$slot") ||
+                                name.contains("jdk$slot") ||
+                                name.contains("jre-$slot") ||
+                                name.contains("jdk-$slot") ||
+                                name.contains("java$slot") ||
+                                name.contains("java-$slot") ||
+                                (tag.contains("$slot") && (name.contains("arm64") || name.contains("aarch64")))
+                            val bad = name.contains("ios") || name.contains("mac") || name.contains("osx") ||
+                                name.contains("debug") || name.contains("x86") ||
+                                name.contains("arm32") || name.contains("armeabi") ||
+                                name.contains("win") || name.endsWith(".sha256")
+                            if (!matchesVer || bad) continue
+
+                            val isArm64 = name.contains("arm64") || name.contains("aarch64")
+                            if (isArm64 && name.endsWith(".tar.xz")) {
+                                preferredTar.add(dl)
+                            } else if (name.endsWith(".zip") && (isArm64 || name.contains("pojav") || name.contains("jre"))) {
+                                fallbackZip.add(dl)
                             }
                         }
                     }
                 }
+                conn.disconnect()
+            } catch (e: Exception) {
+                HinaLogger.log("JRE$slot", "Bỏ qua nguồn $repo: ${e.message}")
             }
-            conn.disconnect()
-        } catch (e: Exception) {
-            HinaLogger.log("JRE17", "Không tra cứu được danh sách release mới: ${e.message}")
         }
-        val result = LinkedHashSet<String>()
-        result.addAll(newest)
-        result.addAll(older)
-        result.add(FALLBACK_JRE17_URL)
-        return result.toList()
+
+        val out = LinkedHashSet<String>()
+        out.addAll(preferredTar)
+        out.addAll(fallbackZip)
+        if (slot == 17) out.add(FALLBACK_JRE17_URL)
+        return out.toList()
     }
 
     private fun downloadJreArchive(
         urls: List<String>,
         dest: File,
+        slot: Int,
         onProg: (pct: Int, doneMb: Double, totalMb: Double) -> Unit
     ): String {
         var lastErr: Exception? = null
         for (urlStr in urls) {
             val tmp = File(dest.parentFile, "${dest.name}.tmp")
             val conn = URL(urlStr).openConnection() as HttpURLConnection
-            conn.setRequestProperty("User-Agent", "HinaLauncher/3.0")
+            conn.setRequestProperty("User-Agent", "HinaLauncher/3.1")
             conn.instanceFollowRedirects = true
             conn.connectTimeout = 20000
             conn.readTimeout = 60000
@@ -275,7 +379,7 @@ internal object RuntimeManager {
                         }
                     }
                 }
-                if (done < 10_000_000L) throw IOException("Gói Java 17 tải về không đầy đủ ($done bytes)")
+                if (done < 10_000_000L) throw IOException("Gói Java $slot tải về không đầy đủ ($done bytes)")
                 if (dest.exists()) dest.delete()
                 if (!tmp.renameTo(dest)) {
                     tmp.copyTo(dest, overwrite = true)
@@ -289,7 +393,64 @@ internal object RuntimeManager {
                 conn.disconnect()
             }
         }
-        throw lastErr ?: IOException("Không tải được OpenJDK 17 ARM64!")
+        throw lastErr ?: IOException("Không tải được OpenJDK $slot ARM64!")
+    }
+
+    private fun extractArchiveAuto(archive: File, destDir: File, onItem: (Int) -> Unit): Int {
+        if (!archive.name.endsWith(".zip", true)) {
+            FileInputStream(archive).use { fis ->
+                return extractTarXz(fis, destDir, onItem)
+            }
+        }
+
+        // Ho tro goi .zip kieu Pojav/Mojo (chua universal.tar.xz + bin-arm64.tar.xz) hoac zip truc tiep
+        var count = 0
+        ZipFile(archive).use { zf ->
+            val entries = zf.entries().toList()
+            val nestedTars = entries.filter { e ->
+                val base = e.name.substringAfterLast('/').lowercase(Locale.US)
+                !e.isDirectory && base.endsWith(".tar.xz") && (
+                    base == "universal.tar.xz" ||
+                        base.contains("arm64") ||
+                        base.contains("aarch64")
+                    )
+            }
+            if (nestedTars.isNotEmpty()) {
+                for (te in nestedTars) {
+                    zf.getInputStream(te).use { raw ->
+                        count += extractTarXz(raw, destDir) { c -> onItem(count + c) }
+                    }
+                }
+                return count
+            }
+
+            val destCanon = destDir.canonicalPath
+            val buf = ByteArray(16384)
+            for (e in entries) {
+                val clean = e.name.trimStart('/').removePrefix("./")
+                if (clean.isEmpty() || clean == ".") continue
+                val out = File(destDir, clean)
+                val canon = out.canonicalPath
+                if (canon != destCanon && !canon.startsWith(destCanon + File.separator)) continue
+                if (e.isDirectory) {
+                    out.mkdirs()
+                } else {
+                    out.parentFile?.mkdirs()
+                    zf.getInputStream(e).use { inp ->
+                        FileOutputStream(out).use { fos ->
+                            while (true) {
+                                val r = inp.read(buf)
+                                if (r == -1) break
+                                fos.write(buf, 0, r)
+                            }
+                        }
+                    }
+                    count++
+                    onItem(count)
+                }
+            }
+        }
+        return count
     }
 
     private fun extractTarXz(stream: InputStream, destDir: File, onItem: (Int) -> Unit): Int {
@@ -358,5 +519,7 @@ internal object RuntimeManager {
                 try { Os.chmod(f.absolutePath, 0x1ED) } catch (_: Exception) { f.setExecutable(true, false) }
             }
         }
+    }
+}
     }
 }
