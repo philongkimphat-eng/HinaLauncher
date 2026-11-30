@@ -513,5 +513,11 @@ internal object RuntimeManager {
         return count
     }
 
+    private fun fixPermissions(root: File) {
+        root.walkTopDown().forEach { f ->
+            if (f.isFile && (f.name.endsWith(".so") || f.parentFile?.name == "bin")) {
+                try { Os.chmod(f.absolutePath, 0x1ED) } catch (_: Exception) { f.setExecutable(true, false) }
+            }
+        }
     }
 }
