@@ -11,8 +11,19 @@
 #include <string.h>
 #include <time.h>
 
+#ifndef EGL_OPENGL_ES3_BIT
+#define EGL_OPENGL_ES3_BIT 0x00000040
+#endif
+#ifndef EGL_CONTEXT_MAJOR_VERSION
+#define EGL_CONTEXT_MAJOR_VERSION 0x3098
+#endif
+#ifndef EGL_CONTEXT_MINOR_VERSION
+#define EGL_CONTEXT_MINOR_VERSION 0x30FB
+#endif
+
 extern void hina_log_line(const char *msg);
 extern void *hina_get_jvm_dl(void);
+extern void *hina_get_gl_dl(void);
 
 typedef jint (*JNI_GetCreatedJavaVMs_fn)(JavaVM **, jsize, jsize *);
 
@@ -33,6 +44,11 @@ static EGLConfig g_config = NULL;
 static EGLSurface g_surface = EGL_NO_SURFACE;
 static int g_first_make_current = 0;
 static int g_frame_count = 0;
+
+static int want_gles3(void) {
+    const char *esEnv = getenv("LIBGL_ES");
+    return (esEnv && esEnv[0] >= '3') ? 1 : 0;
+}
 
 /* ===== Dong bo kich thuoc cua so vao CallbackBridge / GLFW ben trong JVM ===== */
 void hina_sync_glfw_window_size(JNIEnv *env) {
@@ -193,7 +209,9 @@ int hina_get_error(const char **pdesc) {
 
 int hina_get_window_attrib(int attrib) {
     const char *glEnv = getenv("LIBGL_GL");
-    int isGl3 = (glEnv && glEnv[0] == '3');
+    int glVer = (glEnv && glEnv[0] != '\0') ? atoi(glEnv) : 21;
+    int glMajor = glVer >= 10 ? (glVer / 10) : 2;
+    int glMinor = glVer >= 10 ? (glVer % 10) : 1;
     switch (attrib) {
         case 0x00020001: return 1;          /* GLFW_FOCUSED */
         case 0x00020002: return 0;          /* GLFW_ICONIFIED = FALSE */
@@ -203,14 +221,19 @@ int hina_get_window_attrib(int attrib) {
         case 0x00020008: return 0;          /* GLFW_MAXIMIZED */
         case 0x0002000B: return 1;          /* GLFW_HOVERED */
         case 0x00022001: return 0x00030001; /* GLFW_CLIENT_API = OPENGL */
-        case 0x00022002: return isGl3 ? 3 : 2;
-        case 0x00022003: return isGl3 ? 2 : 1;
+        case 0x00022002: return glMajor;
+        case 0x00022003: return glMinor;
         default: return 0;
     }
 }
 
 void *hina_get_proc_address(const char *name) {
     if (!name || name[0] == '\0') return NULL;
+    void *glDl = hina_get_gl_dl();
+    if (glDl) {
+        void *sym = dlsym(glDl, name);
+        if (sym) return sym;
+    }
     void *sym = dlsym(RTLD_DEFAULT, name);
     if (sym) return sym;
     return (void *)eglGetProcAddress(name);
@@ -419,20 +442,39 @@ static int ensure_egl_surface_locked(void) {
         EGLint maj = 0, min = 0;
         if (!eglInitialize(g_display, &maj, &min)) return 0;
 
-        const EGLint cfg24[] = {
-            EGL_SURFACE_TYPE, EGL_WINDOW_BIT, EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT,
-            EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8, EGL_ALPHA_SIZE, 8,
-            EGL_DEPTH_SIZE, 24, EGL_NONE
-        };
-        const EGLint cfg16[] = {
-            EGL_SURFACE_TYPE, EGL_WINDOW_BIT, EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT,
-            EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8, EGL_ALPHA_SIZE, 8,
-            EGL_DEPTH_SIZE, 16, EGL_NONE
-        };
         EGLint num = 0;
-        eglChooseConfig(g_display, cfg24, &g_config, 1, &num);
+        if (want_gles3()) {
+            const EGLint cfg3_ds[] = {
+                EGL_SURFACE_TYPE, EGL_WINDOW_BIT,
+                EGL_RENDERABLE_TYPE, EGL_OPENGL_ES3_BIT,
+                EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8, EGL_ALPHA_SIZE, 8,
+                EGL_DEPTH_SIZE, 24, EGL_STENCIL_SIZE, 8, EGL_NONE
+            };
+            const EGLint cfg3_d[] = {
+                EGL_SURFACE_TYPE, EGL_WINDOW_BIT,
+                EGL_RENDERABLE_TYPE, EGL_OPENGL_ES3_BIT,
+                EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8, EGL_ALPHA_SIZE, 8,
+                EGL_DEPTH_SIZE, 24, EGL_NONE
+            };
+            eglChooseConfig(g_display, cfg3_ds, &g_config, 1, &num);
+            if (num == 0) eglChooseConfig(g_display, cfg3_d, &g_config, 1, &num);
+        }
+
         if (num == 0) {
-            eglChooseConfig(g_display, cfg16, &g_config, 1, &num);
+            const EGLint cfg24[] = {
+                EGL_SURFACE_TYPE, EGL_WINDOW_BIT, EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT,
+                EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8, EGL_ALPHA_SIZE, 8,
+                EGL_DEPTH_SIZE, 24, EGL_NONE
+            };
+            const EGLint cfg16[] = {
+                EGL_SURFACE_TYPE, EGL_WINDOW_BIT, EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT,
+                EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8, EGL_ALPHA_SIZE, 8,
+                EGL_DEPTH_SIZE, 16, EGL_NONE
+            };
+            eglChooseConfig(g_display, cfg24, &g_config, 1, &num);
+            if (num == 0) {
+                eglChooseConfig(g_display, cfg16, &g_config, 1, &num);
+            }
         }
         if (num == 0 || !g_config) return 0;
     }
@@ -468,8 +510,35 @@ __attribute__((visibility("default"))) void *pojavCreateContext(void *contextSrc
     hina_sync_glfw_from_c();
     pthread_mutex_lock(&g_egl_lock);
     EGLContext share = contextSrc ? (EGLContext)contextSrc : EGL_NO_CONTEXT;
-    const EGLint ctxAttribs2[] = { EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE };
-    EGLContext ctx = eglCreateContext(g_display, g_config, share, ctxAttribs2);
+    EGLContext ctx = EGL_NO_CONTEXT;
+
+    if (want_gles3()) {
+        const EGLint a32[] = { EGL_CONTEXT_MAJOR_VERSION, 3, EGL_CONTEXT_MINOR_VERSION, 2, EGL_NONE };
+        const EGLint a31[] = { EGL_CONTEXT_MAJOR_VERSION, 3, EGL_CONTEXT_MINOR_VERSION, 1, EGL_NONE };
+        const EGLint a30[] = { EGL_CONTEXT_CLIENT_VERSION, 3, EGL_NONE };
+        ctx = eglCreateContext(g_display, g_config, share, a32);
+        if (ctx != EGL_NO_CONTEXT) {
+            hina_log_line("[EGL] Da tao ngu canh OpenGL ES 3.2 (MobileGlues)");
+        } else {
+            ctx = eglCreateContext(g_display, g_config, share, a31);
+            if (ctx != EGL_NO_CONTEXT) {
+                hina_log_line("[EGL] Da tao ngu canh OpenGL ES 3.1");
+            } else {
+                ctx = eglCreateContext(g_display, g_config, share, a30);
+                if (ctx != EGL_NO_CONTEXT) {
+                    hina_log_line("[EGL] Da tao ngu canh OpenGL ES 3.0");
+                }
+            }
+        }
+    }
+
+    if (ctx == EGL_NO_CONTEXT) {
+        const EGLint ctxAttribs2[] = { EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE };
+        ctx = eglCreateContext(g_display, g_config, share, ctxAttribs2);
+        if (ctx != EGL_NO_CONTEXT) {
+            hina_log_line("[EGL] Da tao ngu canh OpenGL ES 2.0");
+        }
+    }
     pthread_mutex_unlock(&g_egl_lock);
     return ctx == EGL_NO_CONTEXT ? NULL : (void *)ctx;
 }
