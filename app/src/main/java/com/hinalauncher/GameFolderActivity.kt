@@ -7,6 +7,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
@@ -44,11 +45,31 @@ class GameFolderActivity : AppCompatActivity() {
         const val EXTRA_GAME_DIR = "extra_game_dir"
         private const val REQ_IMPORT_FILES = 7101
         private const val REQ_IMPORT_ZIP = 7102
+
         private val EDITABLE_EXTS = setOf(
             "json", "txt", "toml", "cfg", "properties", "lua", "mcmeta", "yml", "yaml", "ini", "log"
         )
-        private val IMAGE_EXTS = setOf("png", "jpg", "jpeg", "webp", "bmp", "gif")
-        private val MODEL_EXTS = setOf("bbmodel", "cpmmodel", "obj", "gltf", "glb")
+        // 3★ Tím: Mod, Modpack, Model 3D, Schematic, Map core
+        private val PURPLE_EXTS = setOf(
+            "jar", "mrpack", "bbmodel", "cpmmodel", "obj", "gltf", "glb", "litematic", "schem", "schematic"
+        )
+        // 2★ Vàng: Gói nén, Script, Cấu hình JSON, Ảnh, Âm thanh
+        private val GOLD_EXTS = setOf(
+            "zip", "rar", "7z", "lua", "json", "mcmeta",
+            "png", "jpg", "jpeg", "webp", "bmp", "gif",
+            "ogg", "mp3", "wav"
+        )
+    }
+
+    private enum class ItemRarity(
+        val iconKey: String,
+        val tileBg: String,
+        val tileBorder: String
+    ) {
+        FOLDER("folder", "#F8FBFF", "#BAE6FD"),
+        PURPLE("file_purple", "#FAF5FF", "#D8B4FE"),
+        GOLD("file_gold", "#FFFBEB", "#FCD34D"),
+        BLUE("file_blue", "#FFFFFF", "#E2E8F0")
     }
 
     private lateinit var gameRoots: List<File>
@@ -104,7 +125,6 @@ class GameFolderActivity : AppCompatActivity() {
         }
         currentDir = rootDir
 
-        // Nen mo sang kieu Blue Archive bao ngoai cua so
         val desktopBackdrop = FrameLayout(this).apply {
             background = GradientDrawable(
                 GradientDrawable.Orientation.TL_BR,
@@ -117,7 +137,6 @@ class GameFolderActivity : AppCompatActivity() {
             setPadding(px(12), px(8), px(12), px(8))
         }
 
-        // Khung cua so chinh (Window Frame)
         val windowFrame = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = cardBg("#FAFCFF", 14f, "#7DD3FC", 1.6f)
@@ -151,9 +170,8 @@ class GameFolderActivity : AppCompatActivity() {
             setPadding(px(12), px(7), px(10), px(7))
         }
 
-        bar.addView(ImageView(this).apply {
-            setImageBitmap(getOrCreateIcon("folder_full"))
-            layoutParams = LinearLayout.LayoutParams(px(20), px(20)).apply { marginEnd = px(8) }
+        bar.addView(makeIconView(getOrCreateIcon("folder"), 22).apply {
+            (layoutParams as LinearLayout.LayoutParams).marginEnd = px(8)
         })
 
         bar.addView(TextView(this).apply {
@@ -181,7 +199,6 @@ class GameFolderActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(0, 1, 1f)
         })
 
-        // Cham trang tri cua so + nut dong do
         bar.addView(makeTitleDot("#38BDF8"))
         bar.addView(makeTitleDot("#FDE047"))
         bar.addView(TextView(this).apply {
@@ -224,7 +241,6 @@ class GameFolderActivity : AppCompatActivity() {
         row.addView(upBtn)
         row.addView(refreshBtn)
 
-        // Khung thanh duong dan kieu Windows: Hina:\Fabric 1.20.1\figura\avatars
         val addressBox = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -233,9 +249,8 @@ class GameFolderActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(0, px(30), 1f).apply { marginStart = px(6) }
         }
 
-        addressBox.addView(ImageView(this).apply {
-            setImageBitmap(getOrCreateIcon("folder_full"))
-            layoutParams = LinearLayout.LayoutParams(px(16), px(16)).apply { marginEnd = px(6) }
+        addressBox.addView(makeIconView(getOrCreateIcon("folder"), 18).apply {
+            (layoutParams as LinearLayout.LayoutParams).marginEnd = px(6)
         })
 
         addressRow = LinearLayout(this).apply {
@@ -299,7 +314,7 @@ class GameFolderActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(0, 1, 1f)
         })
 
-        viewModeBtn = makeToolbarBtn("☰ Chi tiết", "#EFF6FF", "#0369A1", "#7DD3FC") {
+        viewModeBtn = makeToolbarBtn("⊞ Lưới", "#EFF6FF", "#0369A1", "#7DD3FC") {
             isGridView = !isGridView
             updateViewModeButton()
             refreshContent()
@@ -322,7 +337,6 @@ class GameFolderActivity : AppCompatActivity() {
             )
         }
 
-        // Cot trai: O phien ban + Truy cap nhanh
         val sidebarContent = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(px(8), px(8), px(8), px(8))
@@ -364,13 +378,11 @@ class GameFolderActivity : AppCompatActivity() {
         }
         split.addView(sidebarScroll)
 
-        // Duong chia doc giua sidebar va vung tep
         split.addView(View(this).apply {
             setBackgroundColor(Color.parseColor("#CBD5E1"))
             layoutParams = LinearLayout.LayoutParams(px(1), ViewGroup.LayoutParams.MATCH_PARENT)
         })
 
-        // Khung phai: Vung hien thi thu muc / tep
         contentContainer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(px(10), px(8), px(10), px(10))
@@ -500,7 +512,6 @@ class GameFolderActivity : AppCompatActivity() {
     private fun rebuildAddressBar() {
         addressRow.removeAllViews()
 
-        // O dia goc "Hina:\"
         addressRow.addView(TextView(this).apply {
             text = "Hina:\\"
             textSize = 11.5f
@@ -513,7 +524,6 @@ class GameFolderActivity : AppCompatActivity() {
         val rel = currentDir.absolutePath.removePrefix(rootDir.absolutePath).trimStart('/')
         val segments = if (rel.isEmpty()) emptyList() else rel.split('/').filter { it.isNotEmpty() }
 
-        // Nut goc cua phien ban dang mo
         val isAtRoot = segments.isEmpty()
         addressRow.addView(makeAddressSegment(friendlyRootName(rootDir), isAtRoot) {
             navigateTo(rootDir)
@@ -552,6 +562,8 @@ class GameFolderActivity : AppCompatActivity() {
     }
 
     private fun rebuildSidebar() {
+        val folderBmp = getOrCreateIcon("folder")
+
         sidebarInstances.removeAllViews()
         for (dir in gameRoots) {
             val active = dir.absolutePath == rootDir.absolutePath
@@ -571,9 +583,8 @@ class GameFolderActivity : AppCompatActivity() {
                 ).apply { bottomMargin = px(4) }
                 setOnClickListener { switchInstance(dir) }
             }
-            item.addView(ImageView(this).apply {
-                setImageBitmap(getOrCreateIcon("drive"))
-                layoutParams = LinearLayout.LayoutParams(px(16), px(16)).apply { marginEnd = px(6) }
+            item.addView(makeIconView(folderBmp, 18).apply {
+                (layoutParams as LinearLayout.LayoutParams).marginEnd = px(6)
             })
             item.addView(TextView(this).apply {
                 text = friendlyRootName(dir)
@@ -616,9 +627,8 @@ class GameFolderActivity : AppCompatActivity() {
                     layoutParams = LinearLayout.LayoutParams(px(3), px(13)).apply { marginEnd = px(5) }
                 })
             }
-            row.addView(ImageView(this).apply {
-                setImageBitmap(getOrCreateIcon("folder_full"))
-                layoutParams = LinearLayout.LayoutParams(px(15), px(15)).apply { marginEnd = px(6) }
+            row.addView(makeIconView(folderBmp, 17).apply {
+                (layoutParams as LinearLayout.LayoutParams).marginEnd = px(6)
             })
             row.addView(TextView(this).apply {
                 text = label
@@ -652,9 +662,9 @@ class GameFolderActivity : AppCompatActivity() {
                     ViewGroup.LayoutParams.WRAP_CONTENT
                 ).apply { topMargin = px(12) }
             }
-            emptyBox.addView(ImageView(this).apply {
-                setImageBitmap(getOrCreateIcon("folder_empty"))
-                layoutParams = LinearLayout.LayoutParams(px(48), px(48)).apply { bottomMargin = px(8) }
+            emptyBox.addView(makeIconView(getOrCreateIcon("folder"), 52).apply {
+                alpha = 0.7f
+                (layoutParams as LinearLayout.LayoutParams).bottomMargin = px(8)
             })
             emptyBox.addView(TextView(this).apply {
                 text = "Thư mục này đang trống"
@@ -718,13 +728,9 @@ class GameFolderActivity : AppCompatActivity() {
 
     private fun makeGridTile(file: File): View {
         val isDir = file.isDirectory
+        val rarity = rarityFor(file)
         val tile = FrameLayout(this).apply {
-            background = cardBg(
-                if (isDir) "#F8FBFF" else "#FFFFFF",
-                10f,
-                if (isDir) "#BAE6FD" else "#E2E8F0",
-                1.1f
-            )
+            background = cardBg(rarity.tileBg, 10f, rarity.tileBorder, 1.2f)
             setPadding(px(6), px(8), px(6), px(7))
             setOnClickListener {
                 if (isDir) navigateTo(file) else onFileTapped(file)
@@ -744,9 +750,8 @@ class GameFolderActivity : AppCompatActivity() {
             )
         }
 
-        inner.addView(ImageView(this).apply {
-            setImageBitmap(iconForFile(file))
-            layoutParams = LinearLayout.LayoutParams(px(42), px(42)).apply {
+        inner.addView(makeIconView(getOrCreateIcon(rarity.iconKey), 48).apply {
+            (layoutParams as LinearLayout.LayoutParams).apply {
                 topMargin = px(2)
                 bottomMargin = px(5)
             }
@@ -759,7 +764,7 @@ class GameFolderActivity : AppCompatActivity() {
             maxLines = 2
             minLines = 2
             ellipsize = TextUtils.TruncateAt.END
-            setTypeface(null, if (isDir) Typeface.BOLD else Typeface.NORMAL)
+            setTypeface(null, if (isDir || rarity == ItemRarity.PURPLE) Typeface.BOLD else Typeface.NORMAL)
             setTextColor(Color.parseColor("#0F172A"))
         })
 
@@ -778,7 +783,6 @@ class GameFolderActivity : AppCompatActivity() {
 
         tile.addView(inner)
 
-        // Nut 3 cham goc tren phai de doi ten / xoa nhanh
         val moreBtn = TextView(this).apply {
             text = "⋮"
             textSize = 13f
@@ -797,7 +801,6 @@ class GameFolderActivity : AppCompatActivity() {
     }
 
     private fun renderListItems(items: List<File>) {
-        // Hang tieu de cot kieu Windows Details
         val head = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -841,10 +844,11 @@ class GameFolderActivity : AppCompatActivity() {
 
     private fun makeDetailRow(file: File): View {
         val isDir = file.isDirectory
+        val rarity = rarityFor(file)
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            background = cardBg(if (isDir) "#F8FBFF" else "#FFFFFF", 8f, "#E2E8F0", 1f)
+            background = cardBg(rarity.tileBg, 8f, rarity.tileBorder, 1f)
             setPadding(px(10), px(7), px(8), px(7))
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -860,14 +864,13 @@ class GameFolderActivity : AppCompatActivity() {
                 if (isDir) navigateTo(file) else onFileTapped(file)
             }
         }
-        leftClick.addView(ImageView(this).apply {
-            setImageBitmap(iconForFile(file))
-            layoutParams = LinearLayout.LayoutParams(px(26), px(26)).apply { marginEnd = px(8) }
+        leftClick.addView(makeIconView(getOrCreateIcon(rarity.iconKey), 28).apply {
+            (layoutParams as LinearLayout.LayoutParams).marginEnd = px(8)
         })
         leftClick.addView(TextView(this).apply {
             text = file.name
             textSize = 12f
-            setTypeface(null, if (isDir) Typeface.BOLD else Typeface.NORMAL)
+            setTypeface(null, if (isDir || rarity == ItemRarity.PURPLE) Typeface.BOLD else Typeface.NORMAL)
             setTextColor(Color.parseColor("#0F172A"))
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
@@ -1336,155 +1339,122 @@ class GameFolderActivity : AppCompatActivity() {
     }
 
     // =========================================================================
-    // BỘ ICON TỰ VẼ PHONG CÁCH CỬA SỔ BLUE ARCHIVE
+    // 4 ICON GACHA BLUE ARCHIVE: folder, file_purple, file_gold, file_blue
     // =========================================================================
-    private fun iconForFile(file: File): Bitmap {
-        if (file.isDirectory) {
-            val hasChildren = (file.list()?.isNotEmpty() == true)
-            return getOrCreateIcon(if (hasChildren) "folder_full" else "folder_empty")
-        }
+    private fun rarityFor(file: File): ItemRarity {
+        if (file.isDirectory) return ItemRarity.FOLDER
+        val nameLower = file.name.lowercase(Locale.US)
+        if (nameLower == "level.dat") return ItemRarity.PURPLE
+        if (nameLower.endsWith(".jar.disabled")) return ItemRarity.BLUE
         val ext = file.extension.lowercase(Locale.US)
         return when {
-            ext == "zip" || ext == "rar" || ext == "7z" || ext == "mrpack" -> getOrCreateIcon("zip")
-            ext == "jar" || file.name.endsWith(".jar.disabled", true) -> getOrCreateIcon("jar")
-            ext in IMAGE_EXTS -> getOrCreateIcon("img")
-            ext in MODEL_EXTS -> getOrCreateIcon("model")
-            ext == "lua" -> getOrCreateIcon("lua")
-            ext in EDITABLE_EXTS -> getOrCreateIcon("code")
-            else -> getOrCreateIcon("file")
+            ext in PURPLE_EXTS -> ItemRarity.PURPLE
+            ext in GOLD_EXTS -> ItemRarity.GOLD
+            else -> ItemRarity.BLUE
         }
     }
 
     private fun getOrCreateIcon(key: String): Bitmap {
         iconCache[key]?.let { return it }
+
+        val custom = loadExplorerAssetBitmap(key)
+        if (custom != null) {
+            iconCache[key] = custom
+            return custom
+        }
+
         val bmp = when (key) {
-            "folder_full" -> drawFolderIcon(hasPaper = true)
-            "folder_empty" -> drawFolderIcon(hasPaper = false)
-            "drive" -> drawDriveIcon()
-            "zip" -> drawDocIcon("#F59E0B", "#FEF3C7", "ZIP")
-            "jar" -> drawDocIcon("#10B981", "#D1FAE5", "JAR")
-            "img" -> drawDocIcon("#8B5CF6", "#EDE9FE", "IMG")
-            "model" -> drawDocIcon("#0284C7", "#E0F2FE", "3D")
-            "lua" -> drawDocIcon("#2563EB", "#DBEAFE", "LUA")
-            "code" -> drawDocIcon("#0EA5E9", "#E0F2FE", "CFG")
-            else -> drawDocIcon("#64748B", "#F1F5F9", "")
+            "folder" -> drawEnvelopeFallback()
+            "file_purple" -> drawGachaSlipFallback("#A855F7", "#F3E8FF", "★★★")
+            "file_gold" -> drawGachaSlipFallback("#F59E0B", "#FEF3C7", "★★")
+            else -> drawGachaSlipFallback("#38BDF8", "#E0F2FE", "★")
         }
         iconCache[key] = bmp
         return bmp
     }
 
-    private fun drawFolderIcon(hasPaper: Boolean): Bitmap {
+    private fun loadExplorerAssetBitmap(baseName: String): Bitmap? {
+        val exts = arrayOf("png", "webp", "jpg", "jpeg")
+        for (ext in exts) {
+            val path = "explorer_icons/$baseName.$ext"
+            try {
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                assets.open(path).use { BitmapFactory.decodeStream(it, null, bounds) }
+                if (bounds.outWidth <= 0 || bounds.outHeight <= 0) continue
+
+                var sample = 1
+                while (bounds.outWidth / sample > 220 || bounds.outHeight / sample > 220) {
+                    sample *= 2
+                }
+                val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+                assets.open(path).use { inp ->
+                    val bmp = BitmapFactory.decodeStream(inp, null, opts)
+                    if (bmp != null) return bmp
+                }
+            } catch (_: Exception) {}
+        }
+        return null
+    }
+
+    private fun makeIconView(bmp: Bitmap, sizeDp: Int): ImageView = ImageView(this).apply {
+        setImageBitmap(bmp)
+        scaleType = ImageView.ScaleType.FIT_CENTER
+        adjustViewBounds = true
+        layoutParams = LinearLayout.LayoutParams(px(sizeDp), px(sizeDp))
+    }
+
+    private fun drawEnvelopeFallback(): Bitmap {
         val s = 96
         val bmp = Bitmap.createBitmap(s, s, Bitmap.Config.ARGB_8888)
         val c = Canvas(bmp)
         val p = Paint(Paint.ANTI_ALIAS_FLAG)
 
-        // Nap sau thu muc (xanh dam)
-        p.color = Color.parseColor("#0284C7")
-        val backPath = Path().apply {
-            moveTo(10f, 24f)
-            lineTo(38f, 24f)
-            lineTo(46f, 33f)
-            lineTo(86f, 33f)
-            lineTo(86f, 76f)
-            lineTo(10f, 76f)
-            close()
-        }
-        c.drawRoundRect(RectF(10f, 22f, 44f, 40f), 8f, 8f, p)
-        c.drawPath(backPath, p)
-        c.drawRoundRect(RectF(10f, 32f, 86f, 80f), 10f, 10f, p)
-
-        // To giay trang lo ra neu thu muc co tep ben trong
-        if (hasPaper) {
-            p.color = Color.WHITE
-            c.drawRoundRect(RectF(18f, 30f, 78f, 54f), 5f, 5f, p)
-        }
-
-        // Mat truoc thu muc (xanh da troi Blue Archive)
-        p.color = Color.parseColor("#38BDF8")
-        c.drawRoundRect(RectF(10f, 38f, 86f, 82f), 10f, 10f, p)
-
-        // Vien sang tren cung
-        p.color = Color.parseColor("#BAE6FD")
-        c.drawRoundRect(RectF(14f, 41f, 82f, 46f), 3f, 3f, p)
-
-        // Chi tiet vang nho o goc
-        p.color = Color.parseColor("#FDE047")
-        c.drawRoundRect(RectF(66f, 68f, 78f, 74f), 3f, 3f, p)
-
-        return bmp
-    }
-
-    private fun drawDriveIcon(): Bitmap {
-        val s = 64
-        val bmp = Bitmap.createBitmap(s, s, Bitmap.Config.ARGB_8888)
-        val c = Canvas(bmp)
-        val p = Paint(Paint.ANTI_ALIAS_FLAG)
-
-        p.color = Color.parseColor("#38BDF8")
-        c.drawRoundRect(RectF(6f, 16f, 58f, 48f), 8f, 8f, p)
         p.color = Color.parseColor("#E0F2FE")
-        c.drawRoundRect(RectF(10f, 20f, 54f, 36f), 4f, 4f, p)
-        p.color = Color.parseColor("#0284C7")
-        c.drawRect(12f, 40f, 34f, 44f, p)
-        p.color = Color.parseColor("#FDE047")
-        c.drawCircle(48f, 42f, 3.5f, p)
-        return bmp
-    }
+        c.drawRoundRect(RectF(8f, 20f, 88f, 78f), 10f, 10f, p)
 
-    private fun drawDocIcon(accentHex: String, softHex: String, badge: String): Bitmap {
-        val s = 96
-        val bmp = Bitmap.createBitmap(s, s, Bitmap.Config.ARGB_8888)
-        val c = Canvas(bmp)
-        val p = Paint(Paint.ANTI_ALIAS_FLAG)
-
-        // Than trang giay
-        val docPath = Path().apply {
-            moveTo(20f, 10f)
-            lineTo(60f, 10f)
-            lineTo(78f, 28f)
-            lineTo(78f, 86f)
-            lineTo(20f, 86f)
-            close()
-        }
-        p.color = Color.parseColor(softHex)
-        c.drawPath(docPath, p)
-
+        p.color = Color.parseColor("#38BDF8")
         p.style = Paint.Style.STROKE
         p.strokeWidth = 3f
-        p.color = Color.parseColor(accentHex)
-        c.drawPath(docPath, p)
+        c.drawRoundRect(RectF(8f, 20f, 88f, 78f), 10f, 10f, p)
 
-        // Nep gap goc tren phai
+        val flap = Path().apply {
+            moveTo(10f, 22f)
+            lineTo(48f, 54f)
+            lineTo(86f, 22f)
+        }
+        c.drawPath(flap, p)
+
         p.style = Paint.Style.FILL
-        val foldPath = Path().apply {
-            moveTo(60f, 10f)
-            lineTo(60f, 28f)
-            lineTo(78f, 28f)
-            close()
-        }
+        p.color = Color.parseColor("#0284C7")
+        c.drawCircle(48f, 54f, 8f, p)
+        return bmp
+    }
+
+    private fun drawGachaSlipFallback(accentHex: String, softHex: String, stars: String): Bitmap {
+        val s = 96
+        val bmp = Bitmap.createBitmap(s, s, Bitmap.Config.ARGB_8888)
+        val c = Canvas(bmp)
+        val p = Paint(Paint.ANTI_ALIAS_FLAG)
+
+        p.color = Color.parseColor(softHex)
+        c.drawRoundRect(RectF(18f, 10f, 78f, 86f), 10f, 10f, p)
+
+        p.style = Paint.Style.STROKE
+        p.strokeWidth = 3.5f
         p.color = Color.parseColor(accentHex)
-        c.drawPath(foldPath, p)
+        c.drawRoundRect(RectF(18f, 10f, 78f, 86f), 10f, 10f, p)
 
-        // Cac dong trang tri
-        p.color = Color.parseColor("#94A3B8")
-        c.drawRoundRect(RectF(28f, 34f, 66f, 39f), 2f, 2f, p)
-        c.drawRoundRect(RectF(28f, 45f, 58f, 50f), 2f, 2f, p)
+        p.style = Paint.Style.FILL
+        c.drawRoundRect(RectF(18f, 10f, 78f, 30f), 8f, 8f, p)
 
-        // Nhan loai tep (ZIP / JAR / IMG / 3D...)
-        if (badge.isNotEmpty()) {
-            p.color = Color.parseColor(accentHex)
-            c.drawRoundRect(RectF(14f, 56f, 72f, 80f), 7f, 7f, p)
-            val tp = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = Color.WHITE
-                textAlign = Paint.Align.CENTER
-                textSize = 18f
-                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-            }
-            val ty = 68f - (tp.descent() + tp.ascent()) / 2f
-            c.drawText(badge, 43f, ty, tp)
+        val tp = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor(accentHex)
+            textAlign = Paint.Align.CENTER
+            textSize = 18f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
         }
-
+        val ty = 62f - (tp.descent() + tp.ascent()) / 2f
+        c.drawText(stars, 48f, ty, tp)
         return bmp
     }
 
