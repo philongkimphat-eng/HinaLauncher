@@ -1,6 +1,7 @@
 package com.hinalauncher
 
 import android.app.AlertDialog
+import android.content.Context
 import android.graphics.Color
 import android.graphics.Typeface
 import android.os.Bundle
@@ -235,9 +236,10 @@ class GameActivity : AppCompatActivity(), SurfaceHolder.Callback {
             fun append(s: String) = logFile.appendText("$s\n")
             try {
                 val javaMajor = RuntimeManager.requiredJavaMajor(filesDir, versionId)
-                val jreDir = File(filesDir, if (javaMajor >= 17) "runtimes/jre17" else "runtimes/jre8")
+                val jreSlot = RuntimeManager.jreSlotForMajor(javaMajor)
+                val jreDir = RuntimeManager.jreDirForMajor(filesDir, javaMajor)
                 val jre = RuntimeManager.findJreInfo(jreDir)
-                    ?: throw IllegalStateException("Chưa có OpenJDK $javaMajor ARM64 trong bộ nhớ!")
+                    ?: throw IllegalStateException("Chưa có OpenJDK $jreSlot ARM64 trong bộ nhớ!")
 
                 val lwjglJars = ensureLwjglJars()
                 if (lwjglJars.isEmpty()) throw IllegalStateException("APK thiếu assets/lwjgl3/*.jar!")
@@ -245,9 +247,32 @@ class GameActivity : AppCompatActivity(), SurfaceHolder.Callback {
                 val nativeDir = File(applicationInfo.nativeLibraryDir)
                 val allSos = nativeDir.listFiles { f -> f.name.endsWith(".so") } ?: emptyArray()
                 val gl4es = allSos.firstOrNull { it.name.lowercase().startsWith("libgl4es") }
-                    ?: throw IllegalStateException("APK thiếu libgl4es*.so!")
+                val mobileGlues = allSos.firstOrNull { it.name.lowercase().contains("mobileglues") }
+
+                val prefs = getSharedPreferences("hina_prefs", Context.MODE_PRIVATE)
+                val rendererPref = prefs.getString("renderer_mode", "auto") ?: "auto"
+                val preferMg = when (rendererPref) {
+                    "mobileglues" -> true
+                    "gl4es" -> false
+                    else -> javaMajor >= 21 || GamePrep.is26Series(versionId)
+                }
+                val chosenGl = when {
+                    preferMg && mobileGlues != null -> mobileGlues
+                    gl4es != null -> gl4es
+                    mobileGlues != null -> mobileGlues
+                    else -> throw IllegalStateException("APK thiếu thư viện đồ họa (libgl4es / libmobileglues)!")
+                }
+                val usingMg = chosenGl.name.lowercase().contains("mobileglues")
+
                 val hasJnaSo = File(nativeDir, "libjnidispatch.so").exists()
-                append("[GAME] Renderer: ${gl4es.name} (${if (javaMajor >= 17) "GL 3.2" else "GL 2.1"}) | JNA: ${if (hasJnaSo) "OK" else "MISSING"}")
+                val hasFtSo = File(nativeDir, "liblwjgl_freetype.so").exists()
+                val hasSdlSo = allSos.any { it.name.equals("libSDL3.so", ignoreCase = true) }
+                val glModeTag = when {
+                    usingMg -> "MobileGlues GLES3 / GL 4.0"
+                    javaMajor >= 17 -> "GL4ES GL 3.2"
+                    else -> "GL4ES GL 2.1"
+                }
+                append("[GAME] Renderer: ${chosenGl.name} ($glModeTag) | JNA=${if (hasJnaSo) "OK" else "NO"} | FT=${if (hasFtSo) "OK" else "NO"} | SDL3=${if (hasSdlSo) "OK" else "NO"}")
 
                 val openal = allSos.firstOrNull { it.name.lowercase().startsWith("libopenal") }
 
@@ -256,7 +281,10 @@ class GameActivity : AppCompatActivity(), SurfaceHolder.Callback {
                     .filter { it.isNotBlank() }
                     .filterNot { path ->
                         val n = File(path).name.lowercase()
-                        (n.startsWith("lwjgl-") && !n.startsWith("lwjgl_util")) ||
+                        val keepExtraLwjgl = n.startsWith("lwjgl_util") ||
+                            n.startsWith("lwjgl-freetype") ||
+                            n.startsWith("lwjgl-sdl")
+                        (n.startsWith("lwjgl-") && !keepExtraLwjgl) ||
                             n.startsWith("lwjgl-platform") ||
                             n.contains("-natives-")
                     }
@@ -297,7 +325,7 @@ class GameActivity : AppCompatActivity(), SurfaceHolder.Callback {
                     }
                 }
 
-                append("[GAME] Phiên bản: $versionId | Java $javaMajor | Main: $mainClass")
+                append("[GAME] Phiên bản: $versionId | Java $jreSlot (req $javaMajor) | Main: $mainClass")
                 append("[GAME] Màn hình: ${width}x${height} | RAM: ${ramMb}MB | Dir: ${gameDir.name}")
 
                 val argsList = mutableListOf(
@@ -319,6 +347,9 @@ class GameActivity : AppCompatActivity(), SurfaceHolder.Callback {
                             "-Dsodium.checks.issue2561=false"
                         )
                     )
+                    if (javaMajor >= 21) {
+                        argsList.add("--enable-native-access=ALL-UNNAMED")
+                    }
                     if (isFabric) {
                         argsList.add("-DFabricMcEmu= net.minecraft.client.main.Main ")
                     }
@@ -354,7 +385,7 @@ class GameActivity : AppCompatActivity(), SurfaceHolder.Callback {
                         "-Dpojav.path.minecraft=${gameDir.absolutePath}",
                         "-Dpojav.path.private.account=${gameDir.absolutePath}",
                         "-Dorg.lwjgl.librarypath=${nativeDir.absolutePath}",
-                        "-Dorg.lwjgl.opengl.libname=${gl4es.name}",
+                        "-Dorg.lwjgl.opengl.libname=${chosenGl.name}",
                         "-Dorg.lwjgl.openal.libname=${openal?.name ?: "libopenal.so"}",
                         "-Dorg.lwjgl.system.allocator=system",
                         "-Dglfwstub.windowWidth=$width",
@@ -386,7 +417,7 @@ class GameActivity : AppCompatActivity(), SurfaceHolder.Callback {
 
                 GameBridge.launchJvm(
                     jre.jreHome, jre.archDir, jre.jliPath, jre.jvmPath,
-                    nativeDir.absolutePath, gl4es.absolutePath, openal?.absolutePath ?: "",
+                    nativeDir.absolutePath, chosenGl.absolutePath, openal?.absolutePath ?: "",
                     gameDir.absolutePath, tmpDir.absolutePath, logFile.absolutePath,
                     argsList.toTypedArray()
                 )
