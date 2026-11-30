@@ -20,9 +20,16 @@ APK_REPOS = [
     "FCL-Team/FoldCraftLauncher",
     "MovTery/ZalithLauncher",
 ]
+MODERN_EXTRA_REPOS = [
+    "MobileGL-Dev/MobileGlues-release",
+    "MovTery/ZalithLauncher2",
+    "MovTery/ZalithLauncher",
+    "FCL-Team/FoldCraftLauncher",
+    "MojoLauncher/MojoLauncher",
+]
 KEEP_SO = (
-    "libgl4es", "liblwjgl", "libopenal", "libjemalloc",
-    "libc++_shared", "libtinyfd", "libstb", "libjnidispatch",
+    "libgl4es", "libmobileglues", "liblwjgl", "libopenal", "libjemalloc",
+    "libc++_shared", "libtinyfd", "libstb", "libjnidispatch", "libsdl3",
 )
 SKIP_SO = ("libpojavexec", "libhina", "libexithook", "libawt", "libxawt", "libfreetype")
 OWN_POJAV = {
@@ -473,6 +480,123 @@ def fetch_jna_android():
     return os.path.exists(dst) and is_arm64_elf(dst)
 
 
+def save_verified_arm64_so(zf, member_name, dst_name):
+    dst = os.path.join(JNI_DIR, dst_name)
+    tmp = dst + ".tmp"
+    with zf.open(member_name) as src, open(tmp, "wb") as out:
+        shutil.copyfileobj(src, out)
+    if is_arm64_elf(tmp):
+        os.replace(tmp, dst)
+        print(f"[OK] Bundled modern native {dst_name} ({os.path.getsize(dst) / 1024:.0f} KB)")
+        return True
+    try:
+        os.remove(tmp)
+    except OSError:
+        pass
+    return False
+
+
+def scan_archive_for_modern_libs(archive_path, want_mg, want_ft, want_sdl):
+    got_mg = not want_mg
+    got_ft = not want_ft
+    got_sdl = not want_sdl
+    try:
+        with zipfile.ZipFile(archive_path) as zf:
+            entries = sorted(
+                zf.infolist(),
+                key=lambda i: 0 if ("arm64-v8a" in i.filename.lower() or "aarch64" in i.filename.lower()) else 1,
+            )
+            for info in entries:
+                n = info.filename
+                low_n = n.lower()
+                if info.is_dir() or not low_n.endswith(".so"):
+                    continue
+                if any(bad in low_n for bad in ("x86", "armeabi", "arm32", "mips")):
+                    continue
+                base = os.path.basename(low_n)
+                if not got_mg and "mobileglues" in base:
+                    if save_verified_arm64_so(zf, n, "libmobileglues.so"):
+                        got_mg = True
+                elif not got_ft and base == "liblwjgl_freetype.so":
+                    if save_verified_arm64_so(zf, n, "liblwjgl_freetype.so"):
+                        got_ft = True
+                elif not got_sdl and base == "libsdl3.so":
+                    if save_verified_arm64_so(zf, n, "libSDL3.so"):
+                        got_sdl = True
+                if got_mg and got_ft and got_sdl:
+                    break
+    except Exception as e:
+        print(f"[WARN] Could not inspect archive {os.path.basename(archive_path)}: {e}")
+    return got_mg, got_ft, got_sdl
+
+
+def fetch_modern_extras():
+    os.makedirs(JNI_DIR, exist_ok=True)
+    has_mg = os.path.exists(os.path.join(JNI_DIR, "libmobileglues.so"))
+    has_ft = os.path.exists(os.path.join(JNI_DIR, "liblwjgl_freetype.so"))
+    has_sdl = os.path.exists(os.path.join(JNI_DIR, "libSDL3.so"))
+
+    if has_mg and has_ft and has_sdl:
+        return
+
+    for repo in MODERN_EXTRA_REPOS:
+        if has_mg and has_ft and has_sdl:
+            break
+        print(f"[INFO] Checking modern libs in {repo}...")
+        try:
+            rels = api_json(f"https://api.github.com/repos/{repo}/releases?per_page=5")
+        except Exception as e:
+            print(f"[WARN] {repo}: {e}")
+            continue
+
+        for rel in rels[:3]:
+            if has_mg and has_ft and has_sdl:
+                break
+            cands = []
+            for a in rel.get("assets", []):
+                name = a["name"].lower()
+                if any(b in name for b in ("x86", "armeabi", "arm32", "debug", "ios")):
+                    continue
+                if name.endswith(".so") and "mobileglues" in name and not has_mg:
+                    cands.append((0, a["name"], a["browser_download_url"], "so"))
+                elif name.endswith((".apk", ".zip")):
+                    prio = 1 if ("arm64" in name or "aarch64" in name) else 2
+                    cands.append((prio, a["name"], a["browser_download_url"], "zip"))
+            cands.sort()
+
+            for _, aname, url, kind in cands[:2]:
+                if has_mg and has_ft and has_sdl:
+                    break
+                with tempfile.TemporaryDirectory() as td:
+                    dl_path = os.path.join(td, aname)
+                    try:
+                        print(f"[INFO] Fetching {aname} from {repo}...")
+                        download(url, dl_path)
+                        if kind == "so":
+                            if is_arm64_elf(dl_path):
+                                dst = os.path.join(JNI_DIR, "libmobileglues.so")
+                                shutil.copyfile(dl_path, dst)
+                                has_mg = True
+                                print(f"[OK] Bundled libmobileglues.so ({os.path.getsize(dst) / 1024:.0f} KB)")
+                        else:
+                            g_mg, g_ft, g_sdl = scan_archive_for_modern_libs(
+                                dl_path,
+                                want_mg=not has_mg,
+                                want_ft=not has_ft,
+                                want_sdl=not has_sdl,
+                            )
+                            has_mg = has_mg or g_mg
+                            has_ft = has_ft or g_ft
+                            has_sdl = has_sdl or g_sdl
+                    except Exception as e:
+                        print(f"[WARN] Failed {aname}: {e}")
+
+    final_sos = sorted(f for f in os.listdir(JNI_DIR) if f.endswith(".so"))
+    print(f"[INFO] Final arm64-v8a libs ({len(final_sos)}): {', '.join(final_sos)}")
+    if not has_mg:
+        print("[WARN] libmobileglues.so was not found; falling back to GL4ES only.")
+
+
 def extract_graphics(zf):
     os.makedirs(LWJGL_DIR, exist_ok=True)
     os.makedirs(JNI_DIR, exist_ok=True)
@@ -531,7 +655,7 @@ def try_apk_repo(repo):
                                 groups.setdefault(os.path.dirname(n), []).append(n)
                         jre_ok = False
                         for folder, items in sorted(groups.items()):
-                            if any(b in folder.lower() for b in ("17", "21", "jre-new", "jre_new")):
+                            if any(b in folder.lower() for b in ("17", "21", "25", "jre-new", "jre_new")):
                                 continue
                             uni = [x for x in items if os.path.basename(x) == "universal.tar.xz"]
                             arm = [x for x in items if os.path.basename(x) in ("bin-arm64.tar.xz", "bin-aarch64.tar.xz")]
@@ -554,6 +678,7 @@ def try_apk_repo(repo):
 def main():
     for repo in APK_REPOS:
         if try_apk_repo(repo):
+            fetch_modern_extras()
             return
     print("[ERROR] Could not bundle JRE8 + GL4ES + LWJGL!")
     sys.exit(1)
