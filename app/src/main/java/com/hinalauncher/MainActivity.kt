@@ -457,7 +457,7 @@ class MainActivity : AppCompatActivity() {
         leftSidebar.addView(playBox)
 
         val menuScroll = ScrollView(this).apply {
-            layoutParams = LinearLayout.LayoutParams(LinearLayout.MATCH_PARENT, 0, 1f)
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f)
             isVerticalScrollBarEnabled = false
         }
         val menuCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
