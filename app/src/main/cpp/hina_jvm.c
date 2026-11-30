@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
+#include <ctype.h>
 #include <unistd.h>
 #include <fcntl.h>
 #include <stdint.h>
@@ -25,9 +26,62 @@ typedef int (*JLI_Launch_func)(
 
 static int g_log_fd = -1;
 static void *g_jvm_dl = NULL;
+static void *g_gl_dl = NULL;
 
 void *hina_get_jvm_dl(void) {
     return g_jvm_dl;
+}
+
+void *hina_get_gl_dl(void) {
+    return g_gl_dl;
+}
+
+static int contains_icase(const char *hay, const char *needle) {
+    if (!hay || !needle || !needle[0]) return 0;
+    size_t nlen = strlen(needle);
+    for (const char *p = hay; *p; p++) {
+        size_t i = 0;
+        while (i < nlen && p[i] && tolower((unsigned char)p[i]) == tolower((unsigned char)needle[i])) {
+            i++;
+        }
+        if (i == nlen) return 1;
+    }
+    return 0;
+}
+
+static int detect_java_major(const char *realJre) {
+    char relPath[1024];
+    snprintf(relPath, sizeof(relPath), "%s/release", realJre);
+    FILE *fp = fopen(relPath, "r");
+    if (fp) {
+        char line[256];
+        while (fgets(line, sizeof(line), fp)) {
+            if (strncmp(line, "JAVA_VERSION=", 13) == 0) {
+                const char *p = line + 13;
+                while (*p == '"' || *p == ' ') p++;
+                int first = atoi(p);
+                if (first == 1) {
+                    const char *dot = strchr(p, '.');
+                    int sec = dot ? atoi(dot + 1) : 8;
+                    fclose(fp);
+                    return sec > 0 ? sec : 8;
+                }
+                if (first >= 9) {
+                    fclose(fp);
+                    return first;
+                }
+            }
+        }
+        fclose(fp);
+    }
+
+    if (contains_icase(realJre, "jre25") || contains_icase(realJre, "jdk25")) return 25;
+    if (contains_icase(realJre, "jre21") || contains_icase(realJre, "jdk21")) return 21;
+    if (contains_icase(realJre, "jre17") || contains_icase(realJre, "jdk17")) return 17;
+
+    char modPath[1024];
+    snprintf(modPath, sizeof(modPath), "%s/lib/modules", realJre);
+    return (access(modPath, R_OK) == 0) ? 17 : 8;
 }
 
 static void write_raw(const char *s) {
@@ -118,9 +172,10 @@ void hina_log_line(const char *msg) {
     }
 }
 
-static void preload_abs(const char *path, const char *label) {
-    if (!path || path[0] == '\0') return;
-    if (dlopen(path, RTLD_GLOBAL | RTLD_NOW)) {
+static void *preload_abs(const char *path, const char *label) {
+    if (!path || path[0] == '\0') return NULL;
+    void *h = dlopen(path, RTLD_GLOBAL | RTLD_NOW);
+    if (h) {
         char msg[512];
         snprintf(msg, sizeof(msg), "[GL] Nap thanh cong: %s", label);
         hina_log_line(msg);
@@ -129,6 +184,7 @@ static void preload_abs(const char *path, const char *label) {
         snprintf(msg, sizeof(msg), "[GL-WARN] Loi nap %s: %s", label, dlerror());
         hina_log_line(msg);
     }
+    return h;
 }
 
 static void preload_so(const char *dir, const char *sub) {
@@ -141,7 +197,7 @@ JNIEXPORT jint JNICALL Java_com_hinalauncher_GameBridge_launchJvm(
     JNIEnv *env, jclass clazz,
     jstring jJreHome, jstring jArchDir,
     jstring jJliPath, jstring jJvmPath,
-    jstring jNativeDir, jstring jGl4esPath, jstring jOpenalPath,
+    jstring jNativeDir, jstring jGlLibPath, jstring jOpenalPath,
     jstring jGameDir, jstring jTmpDir,
     jstring jLogPath, jobjectArray jArgs
 ) {
@@ -151,7 +207,7 @@ JNIEXPORT jint JNICALL Java_com_hinalauncher_GameBridge_launchJvm(
     const char *jliPath    = (*env)->GetStringUTFChars(env, jJliPath, NULL);
     const char *jvmPath    = (*env)->GetStringUTFChars(env, jJvmPath, NULL);
     const char *nativeDir  = (*env)->GetStringUTFChars(env, jNativeDir, NULL);
-    const char *gl4esPath  = (*env)->GetStringUTFChars(env, jGl4esPath, NULL);
+    const char *glLibPath  = (*env)->GetStringUTFChars(env, jGlLibPath, NULL);
     const char *openalPath = (*env)->GetStringUTFChars(env, jOpenalPath, NULL);
     const char *gameDir    = (*env)->GetStringUTFChars(env, jGameDir, NULL);
     const char *tmpDir     = (*env)->GetStringUTFChars(env, jTmpDir, NULL);
@@ -165,16 +221,16 @@ JNIEXPORT jint JNICALL Java_com_hinalauncher_GameBridge_launchJvm(
         setvbuf(stderr, NULL, _IONBF, 0);
     }
 
-    hina_log_line("[JNI] Da vao cau noi Hina Graphic Engine 3.7!");
+    hina_log_line("[JNI] Da vao cau noi Hina Graphic Engine 4.0!");
 
     char realJreBuf[PATH_MAX];
     const char *realJre = realpath(jreHome, realJreBuf) ? realJreBuf : jreHome;
     char realArchBuf[PATH_MAX];
     const char *realArch = realpath(archDir, realArchBuf) ? realArchBuf : archDir;
 
-    char modPath[1024];
-    snprintf(modPath, sizeof(modPath), "%s/lib/modules", realJre);
-    int is_java17 = (access(modPath, R_OK) == 0) ? 1 : 0;
+    int java_major = detect_java_major(realJre);
+    int is_modern_java = (java_major >= 17) ? 1 : 0;
+    int is_mobileglues = contains_icase(glLibPath, "mobileglues");
 
     unsetenv("CLASSPATH");
     unsetenv("_JAVA_LAUNCHER_DEBUG");
@@ -182,25 +238,36 @@ JNIEXPORT jint JNICALL Java_com_hinalauncher_GameBridge_launchJvm(
     setenv("HOME", gameDir, 1);
     setenv("TMPDIR", tmpDir, 1);
     setenv("POJAV_ENVIRON", "1", 1);
-    setenv("POJAV_RENDERER", "opengles2", 1);
     setenv("POJAV_NATIVEDIR", nativeDir, 1);
     setenv("DRIVER_PATH", nativeDir, 1);
-    setenv("LIBGL_ES", "2", 1);
-    setenv("LIBGL_MIPMAP", "3", 1);
-    setenv("LIBGL_NORMALIZE", "1", 1);
     setenv("LIBGL_VSYNC", "0", 1);
     setenv("LIBGL_NOERROR", "1", 1);
-    setenv("LIBGL_NOINTOVLHACK", "1", 1);
 
-    if (is_java17) {
-        setenv("LIBGL_GL", "32", 1);
-        setenv("LIBGL_SHADERCONVERTER", "1", 1);
-        setenv("force_glsl_extensions_warn", "true", 1);
-        setenv("allow_higher_compat_version", "true", 1);
-        setenv("allow_glsl_extension_directive_midshader", "true", 1);
+    if (is_mobileglues) {
+        setenv("POJAV_RENDERER", "opengles3_mobileglues", 1);
+        setenv("LIBGL_ES", "3", 1);
+        setenv("LIBGL_GL", "40", 1);
+        setenv("MG_DIR_PATH", gameDir, 1);
+    } else {
+        setenv("POJAV_RENDERER", "opengles2", 1);
+        setenv("LIBGL_ES", "2", 1);
+        setenv("LIBGL_MIPMAP", "3", 1);
+        setenv("LIBGL_NORMALIZE", "1", 1);
+        setenv("LIBGL_NOINTOVLHACK", "1", 1);
+        if (is_modern_java) {
+            setenv("LIBGL_GL", "32", 1);
+            setenv("LIBGL_SHADERCONVERTER", "1", 1);
+            setenv("force_glsl_extensions_warn", "true", 1);
+            setenv("allow_higher_compat_version", "true", 1);
+            setenv("allow_glsl_extension_directive_midshader", "true", 1);
+        } else {
+            setenv("LIBGL_GL", "21", 1);
+        }
+    }
+
+    if (is_modern_java) {
         unsetenv("LD_LIBRARY_PATH");
     } else {
-        setenv("LIBGL_GL", "21", 1);
         const char *oldLd = getenv("LD_LIBRARY_PATH");
         char ldBuf[4096];
         snprintf(ldBuf, sizeof(ldBuf), "%s/server:%s:%s/jli:%s/client:%s:%s",
@@ -215,7 +282,10 @@ JNIEXPORT jint JNICALL Java_com_hinalauncher_GameBridge_launchJvm(
     dlopen(selfSo, RTLD_GLOBAL | RTLD_LAZY);
     preload_so(nativeDir, "libc++_shared.so");
 
-    preload_abs(gl4esPath, is_java17 ? "Holy-GL4ES-GL32" : "GL4ES-GL21");
+    const char *glLabel = is_mobileglues
+        ? "MobileGlues-GLES3"
+        : (is_modern_java ? "Holy-GL4ES-GL32" : "GL4ES-GL21");
+    g_gl_dl = preload_abs(glLibPath, glLabel);
     preload_abs(openalPath, "OpenAL");
 
     g_jvm_dl = dlopen(jvmPath, RTLD_GLOBAL | RTLD_LAZY);
@@ -232,7 +302,7 @@ JNIEXPORT jint JNICALL Java_com_hinalauncher_GameBridge_launchJvm(
     preload_so(realArch, "libnet.so");
     preload_so(realArch, "libnio.so");
     preload_so(realArch, "libzip.so");
-    if (is_java17) {
+    if (is_modern_java) {
         preload_so(realArch, "libawt.so");
         preload_so(realArch, "libawt_headless.so");
         preload_so(realArch, "libmanagement.so");
@@ -271,16 +341,25 @@ JNIEXPORT jint JNICALL Java_com_hinalauncher_GameBridge_launchJvm(
     sigaction(SIGSYS, &sa, NULL);
     sigaction(SIGSEGV, &sa, NULL);
 
-    hina_log_line(is_java17
-        ? "[JNI] Khoi chay Minecraft voi OpenJDK 17 + Holy GL4ES (OpenGL 3.2)..."
-        : "[JNI] Khoi chay Minecraft voi OpenJDK 8 + GL4ES...");
+    char startMsg[192];
+    snprintf(startMsg, sizeof(startMsg), "[JNI] Khoi chay Minecraft voi OpenJDK %d + %s...", java_major, glLabel);
+    hina_log_line(startMsg);
     if (g_log_fd >= 0) fsync(g_log_fd);
+
+    char fullVer[32];
+    char dotVer[16];
+    if (java_major <= 8) {
+        snprintf(fullVer, sizeof(fullVer), "1.8.0-hina");
+        snprintf(dotVer, sizeof(dotVer), "1.8");
+    } else {
+        snprintf(fullVer, sizeof(fullVer), "%d.0-hina", java_major);
+        snprintf(dotVer, sizeof(dotVer), "%d", java_major);
+    }
 
     int rc = jli_launch(
         (int)argc, argv,
         0, NULL, 0, NULL,
-        is_java17 ? "17.0-hina" : "1.8.0-hina",
-        is_java17 ? "17" : "1.8",
+        fullVer, dotVer,
         "java", "java",
         JNI_FALSE, JNI_FALSE, JNI_FALSE, 0
     );
