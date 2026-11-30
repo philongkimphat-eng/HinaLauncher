@@ -126,9 +126,16 @@ internal data class PrepSummary(
 
 internal object GamePrep {
     private data class LibItem(val name: String, val path: String, val url: String, val size: Long)
+    private val YEAR_DROP_REGEX = Regex("^2[6-9]\\.")
+
+    fun is26Series(versionId: String): Boolean {
+        return YEAR_DROP_REGEX.containsMatchIn(versionId) ||
+            versionId.contains("-26.", ignoreCase = true)
+    }
 
     fun isModernProfile(versionId: String): Boolean {
         return versionId == FabricInstaller.FABRIC_VERSION_ID ||
+            is26Series(versionId) ||
             versionId.startsWith("1.21") ||
             versionId.startsWith("1.20") ||
             versionId.startsWith("1.19") ||
@@ -137,7 +144,12 @@ internal object GamePrep {
     }
 
     fun gameDirFor(filesDir: File, versionId: String): File {
-        val folder = if (isModernProfile(versionId)) "minecraft_fabric_1201" else "minecraft"
+        val folder = when {
+            is26Series(versionId) -> "minecraft_26"
+            versionId.startsWith("1.21") -> "minecraft_121"
+            isModernProfile(versionId) -> "minecraft_fabric_1201"
+            else -> "minecraft"
+        }
         return File(filesDir, folder).apply { mkdirs() }
     }
 
@@ -188,9 +200,11 @@ internal object GamePrep {
         val libsArray = root.optJSONArray("libraries") ?: JSONArray()
         val tasks = mutableListOf<LibItem>()
         var skipped = 0
+        var usesSdl3 = false
         for (i in 0 until libsArray.length()) {
             val lib = libsArray.getJSONObject(i)
             val name = lib.optString("name", "unknown")
+            if (name.contains("lwjgl-sdl", ignoreCase = true)) usesSdl3 = true
             if (!isAllowedOnLinux(lib.optJSONArray("rules"))) { skipped++; continue }
             val art = lib.optJSONObject("downloads")?.optJSONObject("artifact")
             if (art == null) {
@@ -204,7 +218,11 @@ internal object GamePrep {
             }
             tasks.add(LibItem(name, artPath, art.getString("url"), art.optLong("size", 0L)))
         }
-        HinaLogger.log("LIBS", "Cần ${tasks.size} thư viện Java (đã lọc bỏ $skipped tệp OS khác/native PC)")
+        HinaLogger.log(
+            "LIBS",
+            "Cần ${tasks.size} thư viện Java (lọc bỏ $skipped tệp OS khác/native PC)" +
+                if (usesSdl3) " | Backend: SDL3" else ""
+        )
 
         val cpList = mutableListOf<String>()
         var downloadedNew = 0
