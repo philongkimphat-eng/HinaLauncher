@@ -49,11 +49,9 @@ class GameFolderActivity : AppCompatActivity() {
         private val EDITABLE_EXTS = setOf(
             "json", "txt", "toml", "cfg", "properties", "lua", "mcmeta", "yml", "yaml", "ini", "log"
         )
-        // 3★ Tím: Mod, Modpack, Model 3D, Schematic, Map core
         private val PURPLE_EXTS = setOf(
             "jar", "mrpack", "bbmodel", "cpmmodel", "obj", "gltf", "glb", "litematic", "schem", "schematic"
         )
-        // 2★ Vàng: Gói nén, Script, Cấu hình JSON, Ảnh, Âm thanh
         private val GOLD_EXTS = setOf(
             "zip", "rar", "7z", "lua", "json", "mcmeta",
             "png", "jpg", "jpeg", "webp", "bmp", "gif",
@@ -61,15 +59,11 @@ class GameFolderActivity : AppCompatActivity() {
         )
     }
 
-    private enum class ItemRarity(
-        val iconKey: String,
-        val tileBg: String,
-        val tileBorder: String
-    ) {
-        FOLDER("folder", "#F8FBFF", "#BAE6FD"),
-        PURPLE("file_purple", "#FAF5FF", "#D8B4FE"),
-        GOLD("file_gold", "#FFFBEB", "#FCD34D"),
-        BLUE("file_blue", "#FFFFFF", "#E2E8F0")
+    private enum class ItemRarity(val iconKey: String) {
+        FOLDER("folder"),
+        PURPLE("file_purple"),
+        GOLD("file_gold"),
+        BLUE("file_blue")
     }
 
     private lateinit var gameRoots: List<File>
@@ -373,7 +367,7 @@ class GameFolderActivity : AppCompatActivity() {
         val sidebarScroll = ScrollView(this).apply {
             isVerticalScrollBarEnabled = false
             setBackgroundColor(Color.parseColor("#F1F5F9"))
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 0.24f)
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 0.23f)
             addView(sidebarContent)
         }
         split.addView(sidebarScroll)
@@ -385,11 +379,11 @@ class GameFolderActivity : AppCompatActivity() {
 
         contentContainer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(px(10), px(8), px(10), px(10))
+            setPadding(px(12), px(10), px(12), px(12))
         }
         contentScroll = ScrollView(this).apply {
             setBackgroundColor(Color.parseColor("#FFFFFF"))
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 0.76f)
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 0.77f)
             addView(contentContainer)
         }
         split.addView(contentScroll)
@@ -425,9 +419,11 @@ class GameFolderActivity : AppCompatActivity() {
             f.isDirectory && f.name.lowercase(Locale.US).startsWith("minecraft")
         }?.sortedBy { dir ->
             when {
-                dir.name.contains("1201") || dir.name.contains("fabric") -> 0
-                dir.name.contains("1122") || dir.name.contains("forge") -> 1
-                else -> 2
+                dir.name.contains("26") -> 0
+                dir.name.contains("121") -> 1
+                dir.name.contains("1201") || dir.name.contains("fabric") -> 2
+                dir.name.contains("1122") || dir.name.contains("forge") -> 3
+                else -> 4
             }
         }?.toMutableList() ?: mutableListOf()
 
@@ -441,6 +437,8 @@ class GameFolderActivity : AppCompatActivity() {
     private fun friendlyRootName(dir: File): String {
         val n = dir.name.lowercase(Locale.US)
         return when {
+            n == "minecraft_26" || n.contains("_26") -> "MC 26.x"
+            n == "minecraft_121" || n.contains("121") -> "MC 1.21.x"
             n.contains("fabric") && n.contains("1201") -> "Fabric 1.20.1"
             n.contains("forge") && n.contains("1122") -> "Forge 1.12.2"
             n == "minecraft" -> "Vanilla"
@@ -583,7 +581,7 @@ class GameFolderActivity : AppCompatActivity() {
                 ).apply { bottomMargin = px(4) }
                 setOnClickListener { switchInstance(dir) }
             }
-            item.addView(makeIconView(folderBmp, 18).apply {
+            item.addView(makeIconView(folderBmp, 20).apply {
                 (layoutParams as LinearLayout.LayoutParams).marginEnd = px(6)
             })
             item.addView(TextView(this).apply {
@@ -624,10 +622,10 @@ class GameFolderActivity : AppCompatActivity() {
             if (selected) {
                 row.addView(View(this).apply {
                     background = cardBg("#0284C7", 2f, "#0284C7", 0.5f)
-                    layoutParams = LinearLayout.LayoutParams(px(3), px(13)).apply { marginEnd = px(5) }
+                    layoutParams = LinearLayout.LayoutParams(px(3), px(14)).apply { marginEnd = px(5) }
                 })
             }
-            row.addView(makeIconView(folderBmp, 17).apply {
+            row.addView(makeIconView(folderBmp, 19).apply {
                 (layoutParams as LinearLayout.LayoutParams).marginEnd = px(6)
             })
             row.addView(TextView(this).apply {
@@ -655,20 +653,19 @@ class GameFolderActivity : AppCompatActivity() {
             val emptyBox = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER
-                background = cardBg("#F8FAFC", 12f, "#E2E8F0", 1.2f)
-                setPadding(px(20), px(34), px(20), px(34))
+                setPadding(px(20), px(42), px(20), px(42))
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply { topMargin = px(12) }
+                )
             }
-            emptyBox.addView(makeIconView(getOrCreateIcon("folder"), 52).apply {
-                alpha = 0.7f
-                (layoutParams as LinearLayout.LayoutParams).bottomMargin = px(8)
+            emptyBox.addView(makeIconView(getOrCreateIcon("folder"), 68).apply {
+                alpha = 0.65f
+                (layoutParams as LinearLayout.LayoutParams).bottomMargin = px(10)
             })
             emptyBox.addView(TextView(this).apply {
                 text = "Thư mục này đang trống"
-                textSize = 13f
+                textSize = 13.5f
                 setTypeface(null, Typeface.BOLD)
                 setTextColor(Color.parseColor("#334155"))
             })
@@ -704,7 +701,7 @@ class GameFolderActivity : AppCompatActivity() {
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply { bottomMargin = px(8) }
+                ).apply { bottomMargin = px(12) }
             }
             for (c in 0 until cols) {
                 if (idx < items.size) {
@@ -726,12 +723,13 @@ class GameFolderActivity : AppCompatActivity() {
         }
     }
 
+    // Giao dien icon lon khong vien kieu Windows Explorer
     private fun makeGridTile(file: File): View {
         val isDir = file.isDirectory
         val rarity = rarityFor(file)
         val tile = FrameLayout(this).apply {
-            background = cardBg(rarity.tileBg, 10f, rarity.tileBorder, 1.2f)
-            setPadding(px(6), px(8), px(6), px(7))
+            background = null
+            setPadding(px(4), px(4), px(4), px(4))
             setOnClickListener {
                 if (isDir) navigateTo(file) else onFileTapped(file)
             }
@@ -750,7 +748,7 @@ class GameFolderActivity : AppCompatActivity() {
             )
         }
 
-        inner.addView(makeIconView(getOrCreateIcon(rarity.iconKey), 48).apply {
+        inner.addView(makeIconView(getOrCreateIcon(rarity.iconKey), 74).apply {
             (layoutParams as LinearLayout.LayoutParams).apply {
                 topMargin = px(2)
                 bottomMargin = px(5)
@@ -759,12 +757,12 @@ class GameFolderActivity : AppCompatActivity() {
 
         inner.addView(TextView(this).apply {
             text = file.name
-            textSize = 11f
+            textSize = 11.5f
             gravity = Gravity.CENTER
             maxLines = 2
             minLines = 2
             ellipsize = TextUtils.TruncateAt.END
-            setTypeface(null, if (isDir || rarity == ItemRarity.PURPLE) Typeface.BOLD else Typeface.NORMAL)
+            setTypeface(null, if (isDir) Typeface.BOLD else Typeface.NORMAL)
             setTextColor(Color.parseColor("#0F172A"))
         })
 
@@ -783,18 +781,19 @@ class GameFolderActivity : AppCompatActivity() {
 
         tile.addView(inner)
 
+        // Nut 3 cham khong khung vien de doi ten / xoa nhanh
         val moreBtn = TextView(this).apply {
             text = "⋮"
-            textSize = 13f
+            textSize = 14f
             gravity = Gravity.CENTER
             setTypeface(null, Typeface.BOLD)
-            setTextColor(Color.parseColor("#64748B"))
-            background = cardBg("#F1F5F9", 6f, "#E2E8F0", 0.8f)
+            setTextColor(Color.parseColor("#94A3B8"))
+            background = null
             setOnClickListener { showItemActionDialog(file) }
         }
         tile.addView(
             moreBtn,
-            FrameLayout.LayoutParams(px(22), px(22), Gravity.TOP or Gravity.END)
+            FrameLayout.LayoutParams(px(24), px(24), Gravity.TOP or Gravity.END)
         )
 
         return tile
@@ -804,12 +803,12 @@ class GameFolderActivity : AppCompatActivity() {
         val head = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            background = cardBg("#F1F5F9", 7f, "#E2E8F0", 1f)
-            setPadding(px(10), px(5), px(10), px(5))
+            setBackgroundColor(Color.parseColor("#F1F5F9"))
+            setPadding(px(10), px(6), px(10), px(6))
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = px(5) }
+            )
         }
         head.addView(TextView(this).apply {
             text = "Tên"
@@ -836,9 +835,11 @@ class GameFolderActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(px(110), ViewGroup.LayoutParams.WRAP_CONTENT)
         })
         contentContainer.addView(head)
+        contentContainer.addView(makeDivider("#E2E8F0", 1))
 
         for (file in items) {
             contentContainer.addView(makeDetailRow(file))
+            contentContainer.addView(makeDivider("#F1F5F9", 1))
         }
     }
 
@@ -848,12 +849,12 @@ class GameFolderActivity : AppCompatActivity() {
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            background = cardBg(rarity.tileBg, 8f, rarity.tileBorder, 1f)
-            setPadding(px(10), px(7), px(8), px(7))
+            setBackgroundColor(Color.TRANSPARENT)
+            setPadding(px(8), px(7), px(6), px(7))
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = px(4) }
+            )
         }
 
         val leftClick = LinearLayout(this).apply {
@@ -864,13 +865,13 @@ class GameFolderActivity : AppCompatActivity() {
                 if (isDir) navigateTo(file) else onFileTapped(file)
             }
         }
-        leftClick.addView(makeIconView(getOrCreateIcon(rarity.iconKey), 28).apply {
-            (layoutParams as LinearLayout.LayoutParams).marginEnd = px(8)
+        leftClick.addView(makeIconView(getOrCreateIcon(rarity.iconKey), 34).apply {
+            (layoutParams as LinearLayout.LayoutParams).marginEnd = px(10)
         })
         leftClick.addView(TextView(this).apply {
             text = file.name
             textSize = 12f
-            setTypeface(null, if (isDir || rarity == ItemRarity.PURPLE) Typeface.BOLD else Typeface.NORMAL)
+            setTypeface(null, if (isDir) Typeface.BOLD else Typeface.NORMAL)
             setTextColor(Color.parseColor("#0F172A"))
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
@@ -1338,9 +1339,6 @@ class GameFolderActivity : AppCompatActivity() {
         }.start()
     }
 
-    // =========================================================================
-    // 4 ICON GACHA BLUE ARCHIVE: folder, file_purple, file_gold, file_blue
-    // =========================================================================
     private fun rarityFor(file: File): ItemRarity {
         if (file.isDirectory) return ItemRarity.FOLDER
         val nameLower = file.name.lowercase(Locale.US)
@@ -1383,7 +1381,7 @@ class GameFolderActivity : AppCompatActivity() {
                 if (bounds.outWidth <= 0 || bounds.outHeight <= 0) continue
 
                 var sample = 1
-                while (bounds.outWidth / sample > 220 || bounds.outHeight / sample > 220) {
+                while (bounds.outWidth / sample > 320 || bounds.outHeight / sample > 320) {
                     sample *= 2
                 }
                 val opts = BitmapFactory.Options().apply { inSampleSize = sample }
