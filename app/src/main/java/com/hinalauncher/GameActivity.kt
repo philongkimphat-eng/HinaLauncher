@@ -372,7 +372,11 @@ class GameActivity : AppCompatActivity(), SurfaceHolder.Callback {
                 val usingMg = chosenGl.name.lowercase().contains("mobileglues")
 
                 val hasJnaSo = File(nativeDir, "libjnidispatch.so").exists()
-                val hasFtSo = File(nativeDir, "liblwjgl_freetype.so").exists()
+                val ftInNative = listOf("libfreetype.so", "liblwjgl_freetype.so")
+                    .map { File(nativeDir, it) }
+                    .firstOrNull { it.exists() }
+                val ftInJre = File(jre.archDir, "libfreetype.so").takeIf { it.exists() }
+                val freetypePropValue = ftInNative?.name ?: ftInJre?.absolutePath
                 val hasSdlSo = allSos.any { it.name.equals("libSDL3.so", ignoreCase = true) }
                 val glModeTag = when {
                     usingMg -> "MobileGlues GLES3 / GL 4.0"
@@ -394,16 +398,20 @@ class GameActivity : AppCompatActivity(), SurfaceHolder.Callback {
                     nativeDir.absolutePath
                 }
 
+                val bootstrapJar = if (usesSdl3) ensureBootstrapJar() else null
+
                 append(
                     "[GAME] Renderer: ${chosenGl.name} ($glModeTag) | " +
                         "Backend=${if (usesSdl3) "SDL3" else "GLFW"} | " +
+                        "Boot=${if (bootstrapJar != null) "OK" else "NO"} | " +
                         "LWJGL34=$lwjgl34Count | JNA=${if (hasJnaSo) "OK" else "NO"} | " +
-                        "FT=${if (hasFtSo) "OK" else "NO"} | SDL3_SO=${if (hasSdlSo) "OK" else "NO"}"
+                        "FT=${freetypePropValue ?: "NO"} | SDL3_SO=${if (hasSdlSo) "OK" else "NO"}"
                 )
 
                 val cp = if (usesSdl3) {
-                    rawCp.filterNot { File(it).name.lowercase().contains("-natives-") }
-                        .joinToString(File.pathSeparator)
+                    val baseCp = rawCp.filterNot { File(it).name.lowercase().contains("-natives-") }
+                    val fullCp = if (bootstrapJar != null) listOf(bootstrapJar.absolutePath) + baseCp else baseCp
+                    fullCp.joinToString(File.pathSeparator)
                 } else {
                     val lwjglJars = ensureLwjglJars()
                     if (lwjglJars.isEmpty()) throw IllegalStateException("APK thiếu assets/lwjgl3/*.jar!")
@@ -506,9 +514,14 @@ class GameActivity : AppCompatActivity(), SurfaceHolder.Callback {
                         listOf(
                             "-Dorg.lwjgl.util.Debug=true",
                             "-Dorg.lwjgl.util.DebugLoader=true",
-                            "-Dorg.lwjgl.system.stackSize=64"
+                            "-Dorg.lwjgl.system.stackSize=64",
+                            "-Dhina.pojavexec.path=${File(nativeDir, "libpojavexec.so").absolutePath}"
                         )
                     )
+                }
+
+                if (freetypePropValue != null) {
+                    argsList.add("-Dorg.lwjgl.freetype.libname=$freetypePropValue")
                 }
 
                 argsList.addAll(
@@ -529,6 +542,7 @@ class GameActivity : AppCompatActivity(), SurfaceHolder.Callback {
                         "-Dpojav.path.minecraft=${gameDir.absolutePath}",
                         "-Dpojav.path.private.account=${gameDir.absolutePath}",
                         "-Dorg.lwjgl.librarypath=$lwjglLibPath",
+                        "-Dorg.lwjgl.system.SharedLibraryExtractPath=${tmpDir.absolutePath}",
                         "-Dorg.lwjgl.opengl.libname=${chosenGl.name}",
                         "-Dorg.lwjgl.sdl.libname=libpojavexec.so",
                         "-Dorg.lwjgl.openal.libname=${openal?.name ?: "libopenal.so"}",
@@ -536,8 +550,19 @@ class GameActivity : AppCompatActivity(), SurfaceHolder.Callback {
                         "-Dglfwstub.windowWidth=$width",
                         "-Dglfwstub.windowHeight=$height",
                         "-Dglfwstub.initEgl=true",
-                        "-cp", cp,
-                        mainClass,
+                        "-cp", cp
+                    )
+                )
+
+                if (usesSdl3 && bootstrapJar != null) {
+                    argsList.add("com.hinalauncher.HinaBootstrap")
+                    argsList.add(mainClass)
+                } else {
+                    argsList.add(mainClass)
+                }
+
+                argsList.addAll(
+                    listOf(
                         "--username", player,
                         "--version", versionId,
                         "--gameDir", gameDir.absolutePath,
@@ -584,6 +609,19 @@ class GameActivity : AppCompatActivity(), SurfaceHolder.Callback {
             out.add(f)
         }
         return out.sortedBy { if (it.name == "lwjgl-glfw-classes.jar") 0 else 1 }
+    }
+
+    private fun ensureBootstrapJar(): File? {
+        return try {
+            val dir = File(filesDir, "runtimes").apply { mkdirs() }
+            val out = File(dir, "hina_bootstrap.jar")
+            assets.open("hina_bootstrap.jar").use { inp ->
+                FileOutputStream(out).use { fos -> inp.copyTo(fos) }
+            }
+            out
+        } catch (_: Exception) {
+            null
+        }
     }
 
     private fun ensureLwjgl34Natives(): File? {
