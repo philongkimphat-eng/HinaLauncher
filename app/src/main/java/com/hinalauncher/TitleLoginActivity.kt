@@ -16,6 +16,7 @@ import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
 import android.media.MediaPlayer
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -25,6 +26,7 @@ import android.view.Surface
 import android.view.TextureView
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowManager
 import android.view.animation.DecelerateInterpolator
 import android.view.animation.OvershootInterpolator
 import android.view.inputmethod.EditorInfo
@@ -68,6 +70,12 @@ class TitleLoginActivity : AppCompatActivity(), TextureView.SurfaceTextureListen
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            window.attributes = window.attributes.apply {
+                layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
+        }
         enableImmersiveMode()
 
         isMuted = getSharedPreferences("hina_prefs", Context.MODE_PRIVATE)
@@ -712,11 +720,10 @@ class TitleLoginActivity : AppCompatActivity(), TextureView.SurfaceTextureListen
     }
 
     // =========================================================================
-    // VIDEO BACKGROUND PLAYER (CENTER-CROP, TU COPY CACHE NEU ASSET BI NEN)
+    // VIDEO BACKGROUND PLAYER (CENTER-CROP, FIX RELEASE SURFACE TRUOC KHI GAN)
     // =========================================================================
     override fun onSurfaceTextureAvailable(surface: SurfaceTexture, width: Int, height: Int) {
-        videoSurface = Surface(surface)
-        startTitleVideo(width, height)
+        startTitleVideo(surface, width, height)
     }
 
     override fun onSurfaceTextureSizeChanged(surface: SurfaceTexture, width: Int, height: Int) {
@@ -735,10 +742,13 @@ class TitleLoginActivity : AppCompatActivity(), TextureView.SurfaceTextureListen
         try { mediaPlayer?.setVolume(vol, vol) } catch (_: Exception) {}
     }
 
-    private fun startTitleVideo(viewW: Int, viewH: Int) {
+    private fun startTitleVideo(surfaceTexture: SurfaceTexture, viewW: Int, viewH: Int) {
         val assetPath = findTitleVideoAsset() ?: return
         releaseVideoPlayer()
         try {
+            val surf = Surface(surfaceTexture)
+            videoSurface = surf
+
             val mp = MediaPlayer()
             var bound = false
             try {
@@ -749,8 +759,15 @@ class TitleLoginActivity : AppCompatActivity(), TextureView.SurfaceTextureListen
             } catch (_: Exception) {}
 
             if (!bound) {
-                val cached = File(cacheDir, "hina_title_bg_${assetPath.substringAfterLast('/')}")
+                val verStamp = try {
+                    @Suppress("DEPRECATION")
+                    packageManager.getPackageInfo(packageName, 0).lastUpdateTime
+                } catch (_: Exception) {
+                    0L
+                }
+                val cached = File(cacheDir, "hina_title_bg_${verStamp}_${assetPath.substringAfterLast('/')}")
                 if (!cached.exists() || cached.length() == 0L) {
+                    cacheDir.listFiles { f -> f.name.startsWith("hina_title_bg_") }?.forEach { it.delete() }
                     assets.open(assetPath).use { inp ->
                         FileOutputStream(cached).use { fos -> inp.copyTo(fos) }
                     }
@@ -758,7 +775,7 @@ class TitleLoginActivity : AppCompatActivity(), TextureView.SurfaceTextureListen
                 mp.setDataSource(cached.absolutePath)
             }
 
-            mp.setSurface(videoSurface)
+            mp.setSurface(surf)
             mp.isLooping = true
             val vol = if (!introFinished || isMuted) 0f else 1f
             mp.setVolume(vol, vol)
@@ -770,13 +787,28 @@ class TitleLoginActivity : AppCompatActivity(), TextureView.SurfaceTextureListen
             mp.setOnPreparedListener { player ->
                 videoW = player.videoWidth
                 videoH = player.videoHeight
+                player.isLooping = true
                 updateVideoTransform(videoView.width.coerceAtLeast(viewW), videoView.height.coerceAtLeast(viewH))
                 applyVideoAudioState()
                 player.start()
             }
+            mp.setOnErrorListener { _, what, extra ->
+                HinaLogger.log("TITLE", "Lỗi phát video nền ($assetPath): what=$what extra=$extra")
+                runOnUiThread {
+                    Toast.makeText(
+                        this@TitleLoginActivity,
+                        "Không phát được video chờ ($what/$extra) — hãy thử chuyển sang MP4 H.264",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+                true
+            }
             mp.prepareAsync()
             mediaPlayer = mp
-        } catch (_: Exception) {}
+        } catch (e: Exception) {
+            HinaLogger.log("TITLE", "Lỗi mở video chờ: ${e.message}")
+            releaseVideoPlayer()
+        }
     }
 
     private fun findTitleVideoAsset(): String? {
@@ -805,13 +837,17 @@ class TitleLoginActivity : AppCompatActivity(), TextureView.SurfaceTextureListen
     }
 
     private fun releaseVideoPlayer() {
-        try {
-            mediaPlayer?.stop()
-            mediaPlayer?.release()
-        } catch (_: Exception) {}
+        val mp = mediaPlayer
         mediaPlayer = null
-        try { videoSurface?.release() } catch (_: Exception) {}
+        if (mp != null) {
+            try { mp.stop() } catch (_: Exception) {}
+            try { mp.release() } catch (_: Exception) {}
+        }
+        val surf = videoSurface
         videoSurface = null
+        if (surf != null) {
+            try { surf.release() } catch (_: Exception) {}
+        }
     }
 
     @Deprecated("Deprecated in Java")
@@ -835,6 +871,8 @@ class TitleLoginActivity : AppCompatActivity(), TextureView.SurfaceTextureListen
         try {
             if (mediaPlayer != null && mediaPlayer?.isPlaying == false) {
                 mediaPlayer?.start()
+            } else if (mediaPlayer == null && videoView.isAvailable && videoView.surfaceTexture != null) {
+                startTitleVideo(videoView.surfaceTexture!!, videoView.width, videoView.height)
             }
         } catch (_: Exception) {}
     }
