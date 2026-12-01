@@ -40,8 +40,6 @@ class MainActivity : AppCompatActivity() {
         private const val REQ_PICK_SKIN = 2005
         private const val REQ_IMPORT_WORLD = 2006
         private const val REQ_EXPORT_WORLD = 2007
-
-        private var introPlayedThisLaunch = false
     }
 
     private val allVersions = mutableListOf<McVersion>()
@@ -86,6 +84,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var verBadgeText: TextView
     private lateinit var modBadgeText: TextView
     private lateinit var packBadgeText: TextView
+    private lateinit var vaultBadgeText: TextView
 
     private lateinit var topStateBadge: TextView
     private lateinit var progressCard: LinearLayout
@@ -163,12 +162,7 @@ class MainActivity : AppCompatActivity() {
             Gravity.TOP or Gravity.END
         ).apply { setMargins(0, dp(10), dp(14), 0) })
 
-        val shouldRunIntro = !introPlayedThisLaunch
-        if (shouldRunIntro) {
-            introPlayedThisLaunch = true
-            prepareLobbyOffscreen()
-            attachMiyanIntroOverlay()
-        }
+        prepareLobbyOffscreen()
 
         setContentView(wrapWithMinecraftBg(rootFrame))
         refreshCustomWallpaper()
@@ -176,6 +170,27 @@ class MainActivity : AppCompatActivity() {
         refreshBadges()
         refreshMusicBtnState()
         loadVersions()
+
+        rootFrame.post { playLobbyEntranceAnim() }
+    }
+
+    private fun reloadPrefsFromDisk() {
+        playerName = prefs.getString("player", "Steve") ?: "Steve"
+        selectedRam = (prefs.getInt("ram_progress", 1) + 1) * 512
+        showSnapshots = prefs.getBoolean("show_snapshots", false)
+        selectedVersionId = prefs.getString("last_version", selectedVersionId) ?: selectedVersionId
+        if (::profileNameText.isInitialized) {
+            profileNameText.text = playerName
+            profileMetaText.text = "OFFLINE • $selectedRam MB RAM"
+        }
+        if (::vaultBadgeText.isInitialized) {
+            val session = HinaBackupVault.getSession(this)
+            vaultBadgeText.text = if (session != null) "Cloud" else "Két sắt"
+        }
+        refreshLobbyAvatar()
+        refreshCustomWallpaper()
+        refreshBadges()
+        if (::playBox.isInitialized && playBox.isEnabled) updateVersionUI()
     }
 
     private fun prepareLobbyOffscreen() {
@@ -208,8 +223,8 @@ class MainActivity : AppCompatActivity() {
             v.animate()
                 .translationX(0f)
                 .alpha(targetAlpha)
-                .setStartDelay(i * 75L)
-                .setDuration(420L)
+                .setStartDelay(i * 65L)
+                .setDuration(400L)
                 .setInterpolator(interp)
                 .start()
         }
@@ -217,142 +232,38 @@ class MainActivity : AppCompatActivity() {
         footerRowView.animate()
             .translationY(0f)
             .alpha(1f)
-            .setStartDelay(leftItems.size * 70L)
-            .setDuration(380L)
+            .setStartDelay(leftItems.size * 60L)
+            .setDuration(360L)
             .setInterpolator(interp)
             .start()
 
         rightTitleGroup.animate()
             .translationX(0f)
             .alpha(1f)
-            .setStartDelay(160L)
-            .setDuration(480L)
+            .setStartDelay(130L)
+            .setDuration(460L)
             .setInterpolator(interp)
             .start()
 
         topRightCornerView.animate()
             .translationY(0f)
             .alpha(1f)
-            .setStartDelay(120L)
-            .setDuration(420L)
+            .setStartDelay(100L)
+            .setDuration(400L)
             .setInterpolator(interp)
             .start()
     }
 
-    private fun attachMiyanIntroOverlay() {
-        val introOverlay = FrameLayout(this).apply {
-            setBackgroundColor(Color.BLACK)
-            isClickable = true
-            isFocusable = true
-        }
-
-        val titleView = TextView(this).apply {
-            text = "Miyan YHina"
-            textSize = 31f
-            letterSpacing = 0.12f
-            gravity = Gravity.CENTER
-            isSingleLine = true
-            ellipsize = null
-            setTextColor(Color.WHITE)
-            setTypeface(Typeface.SERIF, Typeface.BOLD)
-            setShadowLayer(12f, 0f, 0f, Color.parseColor("#CC38BDF8"))
-            setLayerType(View.LAYER_TYPE_SOFTWARE, null)
-            setPadding(dp(24), dp(8), dp(24), dp(8))
-            alpha = 0f
-            scaleX = 0.93f
-            scaleY = 0.93f
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            )
-        }
-
-        val glowLine = View(this).apply {
-            background = GradientDrawable(
-                GradientDrawable.Orientation.LEFT_RIGHT,
-                intArrayOf(
-                    Color.TRANSPARENT,
-                    Color.parseColor("#CC7DD3FC"),
-                    Color.parseColor("#CCFFFFFF"),
-                    Color.parseColor("#CC7DD3FC"),
-                    Color.TRANSPARENT
-                )
-            )
-            alpha = 0f
-            scaleX = 0.25f
-            layoutParams = LinearLayout.LayoutParams(dp(230), dp(2)).apply {
-                topMargin = dp(4)
-            }
-        }
-
-        val centerStack = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_HORIZONTAL
-            addView(titleView)
-            addView(glowLine)
-        }
-
-        introOverlay.addView(centerStack, FrameLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
-            Gravity.CENTER
-        ))
-
-        rootFrame.addView(introOverlay, FrameLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
-        ))
-
-        uiHandler.postDelayed({
-            titleView.animate()
-                .alpha(1f)
-                .scaleX(1f)
-                .scaleY(1f)
-                .setDuration(1300L)
-                .setInterpolator(DecelerateInterpolator(1.8f))
-                .start()
-            glowLine.animate()
-                .alpha(1f)
-                .scaleX(1f)
-                .setDuration(1350L)
-                .setInterpolator(DecelerateInterpolator(2f))
-                .start()
-        }, 350L)
-
-        uiHandler.postDelayed({
-            titleView.animate()
-                .alpha(0f)
-                .scaleX(1.04f)
-                .scaleY(1.04f)
-                .setDuration(900L)
-                .start()
-            glowLine.animate()
-                .alpha(0f)
-                .setDuration(800L)
-                .start()
-            introOverlay.animate()
-                .alpha(0f)
-                .setStartDelay(250L)
-                .setDuration(1050L)
-                .setInterpolator(DecelerateInterpolator())
-                .withEndAction {
-                    rootFrame.removeView(introOverlay)
-                }
-                .start()
-        }, 3150L)
-
-        uiHandler.postDelayed({
-            playLobbyEntranceAnim()
-        }, 3550L)
-    }
-
     override fun onResume() {
         super.onResume()
+        enableImmersiveMode()
         musicPlayer.onResume()
         try {
             val mp = bgVideoPlayer
             if (mp != null && !mp.isPlaying) mp.start()
         } catch (_: Exception) {}
         if (::modBadgeText.isInitialized) {
-            refreshBadges()
-            if (playBox.isEnabled) updateVersionUI()
+            reloadPrefsFromDisk()
         }
     }
 
@@ -465,6 +376,10 @@ class MainActivity : AppCompatActivity() {
         verBadgeText = makeSmallPill(shortVerLabel(selectedVersionId), "#38BDF8")
         modBadgeText = makeSmallPill("0 mod", "#4ADE80")
         packBadgeText = makeSmallPill("0 gói", "#FBBF24")
+        vaultBadgeText = makeSmallPill(
+            if (HinaBackupVault.getSession(this) != null) "Cloud" else "Két sắt",
+            "#7DD3FC"
+        )
 
         menuRowViews.clear()
         val rowVer = makeMenuRow("Phiên bản", verBadgeText) {
@@ -571,11 +486,20 @@ class MainActivity : AppCompatActivity() {
                 })
             }
         }
+        val rowVault = makeMenuRow("Sao lưu & Cloud", vaultBadgeText) {
+            if (!isBusy) {
+                HinaBackupUi.showVaultDialog(
+                    activity = this,
+                    onRestored = { reloadPrefsFromDisk() },
+                    onDismissRestore = { enableImmersiveMode() }
+                )
+            }
+        }
         val rowSet = makeMenuRow("Cài đặt", null) {
             if (!isBusy) showSettingsDialog()
         }
 
-        menuRowViews.addAll(listOf(rowVer, rowMod, rowPack, rowFolder, rowSet))
+        menuRowViews.addAll(listOf(rowVer, rowMod, rowPack, rowFolder, rowVault, rowSet))
         for (r in menuRowViews) menuCol.addView(r)
 
         menuScroll.addView(menuCol)
@@ -590,6 +514,11 @@ class MainActivity : AppCompatActivity() {
                 if (f.exists()) f.readLines().takeLast(60).forEach { HinaLogger.log("LAST", it) }
                 showConsoleDialog(this@MainActivity)
             }.apply { layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f) })
+            addView(makeFooterLink("Chờ", "#7DD3FC") {
+                finish()
+                @Suppress("DEPRECATION")
+                overridePendingTransition(android.R.anim.fade_in, android.R.anim.fade_out)
+            }.apply { setPadding(dp(4), dp(4), dp(10), dp(4)) })
             addView(makeFooterLink("Thoát", "#FCA5A5") { finishAffinity() })
         }
         leftSidebar.addView(footerRowView)
@@ -676,7 +605,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         val subStamp = TextView(this).apply {
-            text = "HinaLauncher 3.0 • Java 8 / 17"
+            text = "HinaLauncher 4.0 • Java 8 / 17 / 21 / 25"
             textSize = 11f
             setTextColor(Color.parseColor("#FDE047"))
             setTypeface(null, Typeface.BOLD)
@@ -836,7 +765,7 @@ class MainActivity : AppCompatActivity() {
         return LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(6), dp(9), dp(8), dp(9))
+            setPadding(dp(6), dp(8), dp(8), dp(8))
             background = RippleDrawable(
                 ColorStateList.valueOf(Color.parseColor("#33FFFFFF")),
                 roundedBg("#00000000", 8f, "#00000000"),
@@ -1194,6 +1123,7 @@ class MainActivity : AppCompatActivity() {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         enableImmersiveMode()
+        if (HinaBackupUi.handleActivityResult(this, requestCode, resultCode, data)) return
         if (resultCode != RESULT_OK) {
             if (requestCode == REQ_EXPORT_WORLD) pendingExportWorldDir = null
             return
@@ -1411,6 +1341,7 @@ class MainActivity : AppCompatActivity() {
         val isFabric = id == FabricInstaller.FABRIC_VERSION_ID
         val isModProfile = GamePrep.isModernProfile(id)
         val javaMajor = RuntimeManager.requiredJavaMajor(filesDir, id)
+        val jreSlot = RuntimeManager.jreSlotForMajor(javaMajor)
         val readyLibs = when {
             isForge -> if (ForgeInstaller.isInstalled(filesDir)) 1 else 0
             isFabric -> if (FabricInstaller.isInstalled(filesDir)) 1 else 0
@@ -1426,7 +1357,7 @@ class MainActivity : AppCompatActivity() {
                 playSubText.text = when {
                     isFabric -> "$label • ${ModManagerUi.countActiveMods(filesDir, true)} mod • Java 17"
                     isForge -> "$label • ${ModManagerUi.countActiveMods(filesDir, false)} mod • Java 8"
-                    else -> "Minecraft $id • Java $javaMajor • Đủ âm thanh"
+                    else -> "Minecraft $id • Java $jreSlot • Đủ âm thanh"
                 }
                 topStateBadge.text = "● Sẵn sàng • $label"
                 topStateBadge.setTextColor(Color.parseColor("#86EFAC"))
@@ -1438,25 +1369,25 @@ class MainActivity : AppCompatActivity() {
                 topStateBadge.setTextColor(Color.parseColor("#93C5FD"))
             }
             readyLibs > 0 -> {
-                playMainText.text = "⚙ CÀI JAVA $javaMajor & CHƠI"
-                playSubText.text = if (javaMajor >= 17) {
-                    "$label • Tự tải OpenJDK 17 ARM64 (1 lần đầu)"
+                playMainText.text = "⚙ CÀI JAVA $jreSlot & CHƠI"
+                playSubText.text = if (jreSlot >= 17) {
+                    "$label • Tự tải OpenJDK $jreSlot ARM64 (1 lần đầu)"
                 } else {
                     "$label • Sẵn sàng bung OpenJDK 8"
                 }
-                topStateBadge.text = "◐ Cần JRE $javaMajor • $label"
+                topStateBadge.text = "◐ Cần JRE $jreSlot • $label"
                 topStateBadge.setTextColor(Color.parseColor("#93C5FD"))
             }
             !isForge && !isFabric && jar.exists() && jar.length() > 1048576L -> {
                 val mb = String.format(Locale.US, "%.1f", jar.length() / 1048576.0)
                 playMainText.text = "⬇ TẢI & CHƠI"
-                playSubText.text = "Minecraft $id • Đã có lõi ($mb MB) • Java $javaMajor"
+                playSubText.text = "Minecraft $id • Đã có lõi ($mb MB) • Java $jreSlot"
                 topStateBadge.text = "◐ Thiếu thư viện • $id"
                 topStateBadge.setTextColor(Color.parseColor("#93C5FD"))
             }
             else -> {
                 playMainText.text = "⬇ TẢI & CHƠI"
-                playSubText.text = "$label • Chưa tải về máy (Java $javaMajor)"
+                playSubText.text = "$label • Chưa tải về máy (Java $jreSlot)"
                 topStateBadge.text = "○ Chưa tải • $label"
                 topStateBadge.setTextColor(Color.parseColor("#FDE68A"))
             }
