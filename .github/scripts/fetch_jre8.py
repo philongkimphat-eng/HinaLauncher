@@ -12,9 +12,12 @@ import zipfile
 OUT_TAR = "app/src/main/assets/jre8/jre8-arm64.tar.xz"
 LWJGL_DIR = "app/src/main/assets/lwjgl3"
 LWJGL34_DIR = "app/src/main/assets/lwjgl34"
+BOOTSTRAP_JAR = "app/src/main/assets/hina_bootstrap.jar"
 JNI_DIR = "app/src/main/jniLibs/arm64-v8a"
 GEN_BRIDGE = "app/src/main/cpp/generated_bridge.c"
+GEN_LWJGL34_SHIM = "app/src/main/cpp/generated_lwjgl34_shim.c"
 JNA_AAR_URL = "https://repo1.maven.org/maven2/net/java/dev/jna/jna/5.12.1/jna-5.12.1.aar"
+LWJGL34_CORE_URL = "https://repo1.maven.org/maven2/org/lwjgl/lwjgl/3.4.3/lwjgl-3.4.3.jar"
 TOKEN = os.environ.get("GITHUB_TOKEN", "")
 APK_REPOS = [
     "PojavLauncherTeam/PojavLauncher",
@@ -31,8 +34,9 @@ MODERN_EXTRA_REPOS = [
 KEEP_SO = (
     "libgl4es", "libmobileglues", "liblwjgl", "libopenal", "libjemalloc",
     "libc++_shared", "libtinyfd", "libstb", "libjnidispatch", "libsdl3",
+    "libfreetype",
 )
-SKIP_SO = ("libpojavexec", "libhina", "libexithook", "libawt", "libxawt", "libfreetype")
+SKIP_SO = ("libpojavexec", "libhina", "libexithook", "libawt", "libxawt")
 OWN_POJAV = {
     "pojavInit", "pojavInitOpenGL", "pojavInitContexts", "pojavCreateContext",
     "pojavCreateContextV2", "pojavMakeCurrent", "pojavSwapBuffers",
@@ -140,6 +144,45 @@ def parse_args(desc):
                 "Z": "jboolean", "B": "jbyte", "C": "jchar", "S": "jshort",
                 "I": "jint", "J": "jlong", "F": "jfloat", "D": "jdouble",
             }.get(c, "jobject"))
+            i += 1
+    return out
+
+
+def parse_args_typed(desc):
+    """Parse JVM argument descriptor into (jni_type, kind, elem_code) tuples."""
+    prim_jni = {
+        "Z": "jboolean", "B": "jbyte", "C": "jchar", "S": "jshort",
+        "I": "jint", "J": "jlong", "F": "jfloat", "D": "jdouble",
+    }
+    arr_jni = {
+        "Z": "jbooleanArray", "B": "jbyteArray", "C": "jcharArray", "S": "jshortArray",
+        "I": "jintArray", "J": "jlongArray", "F": "jfloatArray", "D": "jdoubleArray",
+    }
+    out, i = [], 0
+    while i < len(desc):
+        c = desc[i]
+        if c == "[":
+            j = i + 1
+            while j < len(desc) and desc[j] == "[":
+                j += 1
+            dims = j - i
+            if j < len(desc) and desc[j] == "L":
+                k = desc.index(";", j)
+                out.append(("jobjectArray", "obj_arr", "L"))
+                i = k + 1
+            elif dims == 1 and j < len(desc) and desc[j] in arr_jni:
+                out.append((arr_jni[desc[j]], "prim_arr", desc[j]))
+                i = j + 1
+            else:
+                out.append(("jobjectArray", "obj_arr", "["))
+                i = j + 1
+        elif c == "L":
+            j = desc.index(";", i)
+            t = desc[i:j + 1]
+            out.append(("jstring" if t == "Ljava/lang/String;" else "jobject", "obj", t))
+            i = j + 1
+        else:
+            out.append((prim_jni.get(c, "jobject"), "prim", c))
             i += 1
     return out
 
@@ -456,6 +499,344 @@ def generate_bridge_c(jar_paths):
     print(f"[OK] Generated {GEN_BRIDGE} ({len(seen_jni)} JNI, {len(extra_syms)} C, wired={wired})")
 
 
+def list_defined_jni_symbols(so_path):
+    syms = set()
+    if not os.path.exists(so_path):
+        return syms
+    for cmd in (["readelf", "-Ws", "--wide", so_path], ["nm", "-D", "--defined-only", so_path]):
+        try:
+            res = subprocess.run(cmd, capture_output=True, text=True)
+            if res.returncode == 0 and res.stdout:
+                for ln in res.stdout.splitlines():
+                    parts = ln.split()
+                    if not parts:
+                        continue
+                    if cmd[0] == "readelf":
+                        if len(parts) >= 8 and parts[6] != "UND":
+                            name = parts[7].split("@", 1)[0]
+                            if name.startswith("Java_"):
+                                syms.add(name)
+                    else:
+                        name = parts[-1].split("@", 1)[0]
+                        if name.startswith("Java_"):
+                            syms.add(name)
+                if syms:
+                    return syms
+        except OSError:
+            pass
+    try:
+        with open(so_path, "rb") as f:
+            data = f.read()
+        for m in re.findall(rb"Java_org_lwjgl_[A-Za-z0-9_]+", data):
+            syms.add(m.decode("ascii", errors="ignore"))
+    except OSError:
+        pass
+    return syms
+
+
+def emit_lwjgl34_jni_trampoline(sym, typed_args, ret_desc):
+    """Build exact ARM64 C function-pointer call for org.lwjgl.system.JNI.call*/invoke*."""
+    if not typed_args or typed_args[-1][0] != "jlong":
+        return None
+    call_args = typed_args[:-1]
+    if any(kind not in ("prim", "prim_arr") for _, kind, _ in call_args):
+        return None
+
+    c_arg_map = {
+        "Z": "uint8_t", "B": "int8_t", "C": "uint16_t", "S": "int16_t",
+        "I": "int32_t", "J": "int64_t", "F": "float", "D": "double",
+    }
+    ret_jni_map = {
+        "V": ("void", "void"),
+        "Z": ("jboolean", "uint8_t"),
+        "B": ("jbyte", "int8_t"),
+        "C": ("jchar", "uint16_t"),
+        "S": ("jshort", "int16_t"),
+        "I": ("jint", "int32_t"),
+        "J": ("jlong", "int64_t"),
+        "F": ("jfloat", "float"),
+        "D": ("jdouble", "double"),
+    }
+    if ret_desc not in ret_jni_map:
+        return None
+    jni_ret, fn_ret = ret_jni_map[ret_desc]
+
+    c_sig_args = ["JNIEnv *env", "jclass cls"]
+    for idx, (jt, _, _) in enumerate(typed_args):
+        c_sig_args.append(f"{jt} a{idx}")
+    fn_idx = len(typed_args) - 1
+
+    fn_param_types = []
+    pre_stmts = ["(void)cls;"]
+    pass_exprs = []
+    post_stmts = []
+    has_arr = False
+
+    for idx, (_, kind, code) in enumerate(call_args):
+        if kind == "prim":
+            ct = c_arg_map[code]
+            fn_param_types.append(ct)
+            pass_exprs.append(f"({ct})a{idx}")
+        else:
+            has_arr = True
+            fn_param_types.append("void *")
+            pre_stmts.append(f"void *p{idx} = a{idx} ? (*env)->GetPrimitiveArrayCritical(env, a{idx}, NULL) : NULL;")
+            pass_exprs.append(f"p{idx}")
+            post_stmts.append(f"if (p{idx}) (*env)->ReleasePrimitiveArrayCritical(env, a{idx}, p{idx}, 0);")
+
+    if not has_arr:
+        pre_stmts.insert(0, "(void)env;")
+
+    fn_params_str = ", ".join(fn_param_types) if fn_param_types else "void"
+    fn_cast = f"(({fn_ret} (*)({fn_params_str}))(intptr_t)a{fn_idx})"
+    call_expr = f"{fn_cast}({', '.join(pass_exprs)})"
+
+    body = list(pre_stmts)
+    if ret_desc == "V":
+        body.append(f"{call_expr};")
+        body.extend(post_stmts)
+    else:
+        body.append(f"{fn_ret} _r = {call_expr};")
+        body.extend(post_stmts)
+        if ret_desc == "Z":
+            body.append("return _r ? JNI_TRUE : JNI_FALSE;")
+        else:
+            body.append(f"return ({jni_ret})_r;")
+
+    return f"JNIEXPORT {jni_ret} JNICALL {sym}({', '.join(c_sig_args)}) {{ {' '.join(body)} }}"
+
+
+def emit_lwjgl34_known_helper(cls, nm, sym, typed_args, ret_desc):
+    c_sig_args = ["JNIEnv *env", "jclass cls"]
+    for idx, (jt, _, _) in enumerate(typed_args):
+        c_sig_args.append(f"{jt} a{idx}")
+    sig_head = f"({', '.join(c_sig_args)})"
+
+    if cls == "org.lwjgl.system.MemoryUtil":
+        if nm == "ngetPageSize" and ret_desc == "I":
+            return f"JNIEXPORT jint JNICALL {sym}{sig_head} {{ (void)env; (void)cls; return (jint)sysconf(_SC_PAGESIZE); }}"
+        if nm == "nNewDirectByteBuffer" and len(typed_args) == 2:
+            return f"JNIEXPORT jobject JNICALL {sym}{sig_head} {{ (void)cls; return (*env)->NewDirectByteBuffer(env, (void *)(intptr_t)a0, (jlong)a1); }}"
+        if nm == "nGetDirectBufferAddress" and len(typed_args) == 1:
+            return f"JNIEXPORT jlong JNICALL {sym}{sig_head} {{ (void)cls; return (jlong)(intptr_t)(*env)->GetDirectBufferAddress(env, a0); }}"
+        if nm == "nNewGlobalRef" and len(typed_args) == 1:
+            return f"JNIEXPORT jlong JNICALL {sym}{sig_head} {{ (void)cls; return (jlong)(intptr_t)(*env)->NewGlobalRef(env, a0); }}"
+        if nm == "nDeleteGlobalRef" and len(typed_args) == 1:
+            return f"JNIEXPORT void JNICALL {sym}{sig_head} {{ (void)cls; (*env)->DeleteGlobalRef(env, (jobject)(intptr_t)a0); }}"
+        if nm == "nNewWeakGlobalRef" and len(typed_args) == 1:
+            return f"JNIEXPORT jlong JNICALL {sym}{sig_head} {{ (void)cls; return (jlong)(intptr_t)(*env)->NewWeakGlobalRef(env, a0); }}"
+        if nm == "nDeleteWeakGlobalRef" and len(typed_args) == 1:
+            return f"JNIEXPORT void JNICALL {sym}{sig_head} {{ (void)cls; (*env)->DeleteWeakGlobalRef(env, (jobject)(intptr_t)a0); }}"
+        if nm == "nmemCopy" and len(typed_args) == 3:
+            return f"JNIEXPORT void JNICALL {sym}{sig_head} {{ (void)env; (void)cls; memcpy((void *)(intptr_t)a1, (const void *)(intptr_t)a0, (size_t)a2); }}"
+        if nm == "nmemSet" and len(typed_args) == 3:
+            return f"JNIEXPORT void JNICALL {sym}{sig_head} {{ (void)env; (void)cls; memset((void *)(intptr_t)a0, (int)a1, (size_t)a2); }}"
+        if nm == "nmemGetAddress" and len(typed_args) == 1:
+            return f"JNIEXPORT jlong JNICALL {sym}{sig_head} {{ (void)env; (void)cls; return (jlong)(intptr_t)(*(void **)(intptr_t)a0); }}"
+        if nm == "nmemPutAddress" and len(typed_args) == 2:
+            return f"JNIEXPORT void JNICALL {sym}{sig_head} {{ (void)env; (void)cls; *(void **)(intptr_t)a0 = (void *)(intptr_t)a1; }}"
+
+    if cls == "org.lwjgl.system.linux.DynamicLinkLoader":
+        if nm == "ndlopen" and len(typed_args) == 2:
+            return f"JNIEXPORT jlong JNICALL {sym}{sig_head} {{ (void)env; (void)cls; return (jlong)(intptr_t)dlopen((const char *)(intptr_t)a0, (int)a1); }}"
+        if nm == "ndlsym" and len(typed_args) == 2:
+            return f"JNIEXPORT jlong JNICALL {sym}{sig_head} {{ (void)env; (void)cls; return (jlong)(intptr_t)dlsym((void *)(intptr_t)a0, (const char *)(intptr_t)a1); }}"
+        if nm == "ndlclose" and len(typed_args) == 1:
+            return f"JNIEXPORT jint JNICALL {sym}{sig_head} {{ (void)env; (void)cls; return (jint)dlclose((void *)(intptr_t)a0); }}"
+        if nm == "ndlerror" and len(typed_args) == 0:
+            return f"JNIEXPORT jlong JNICALL {sym}{sig_head} {{ (void)env; (void)cls; return (jlong)(intptr_t)dlerror(); }}"
+
+    if cls == "org.lwjgl.system.libc.LibCStdlib":
+        if nm == "nmalloc" and len(typed_args) == 1:
+            return f"JNIEXPORT jlong JNICALL {sym}{sig_head} {{ (void)env; (void)cls; return (jlong)(intptr_t)malloc((size_t)a0); }}"
+        if nm == "ncalloc" and len(typed_args) == 2:
+            return f"JNIEXPORT jlong JNICALL {sym}{sig_head} {{ (void)env; (void)cls; return (jlong)(intptr_t)calloc((size_t)a0, (size_t)a1); }}"
+        if nm == "nrealloc" and len(typed_args) == 2:
+            return f"JNIEXPORT jlong JNICALL {sym}{sig_head} {{ (void)env; (void)cls; return (jlong)(intptr_t)realloc((void *)(intptr_t)a0, (size_t)a1); }}"
+        if nm == "nfree" and len(typed_args) == 1:
+            return f"JNIEXPORT void JNICALL {sym}{sig_head} {{ (void)env; (void)cls; free((void *)(intptr_t)a0); }}"
+        if nm == "naligned_alloc" and len(typed_args) == 2:
+            return (
+                f"JNIEXPORT jlong JNICALL {sym}{sig_head} {{ (void)env; (void)cls; "
+                f"void *p = NULL; size_t al = (size_t)a0 < sizeof(void*) ? sizeof(void*) : (size_t)a0; "
+                f"return posix_memalign(&p, al, (size_t)a1) == 0 ? (jlong)(intptr_t)p : 0; }}"
+            )
+        if nm == "naligned_free" and len(typed_args) == 1:
+            return f"JNIEXPORT void JNICALL {sym}{sig_head} {{ (void)env; (void)cls; free((void *)(intptr_t)a0); }}"
+
+    if cls == "org.lwjgl.system.libc.LibCErrno" and "errno" in nm.lower() and ret_desc == "I":
+        return f"JNIEXPORT jint JNICALL {sym}{sig_head} {{ (void)env; (void)cls; return (jint)errno; }}"
+
+    if cls == "org.lwjgl.system.linux.UNISTD":
+        if nm == "getpid" or nm == "ngetpid":
+            return f"JNIEXPORT jint JNICALL {sym}{sig_head} {{ (void)env; (void)cls; return (jint)getpid(); }}"
+        if (nm == "sysconf" or nm == "nsysconf") and len(typed_args) == 1:
+            return f"JNIEXPORT jlong JNICALL {sym}{sig_head} {{ (void)env; (void)cls; return (jlong)sysconf((int)a0); }}"
+
+    if cls == "org.lwjgl.system.linux.MMAN":
+        if nm == "nmmap" and len(typed_args) == 6:
+            return (
+                f"JNIEXPORT jlong JNICALL {sym}{sig_head} {{ (void)env; (void)cls; "
+                f"return (jlong)(intptr_t)mmap((void *)(intptr_t)a0, (size_t)a1, (int)a2, (int)a3, (int)a4, (off_t)a5); }}"
+            )
+        if nm == "nmunmap" and len(typed_args) == 2:
+            return f"JNIEXPORT jint JNICALL {sym}{sig_head} {{ (void)env; (void)cls; return (jint)munmap((void *)(intptr_t)a0, (size_t)a1); }}"
+
+    return None
+
+
+def generate_lwjgl34_shim_c():
+    header_lines = [
+        "#include <jni.h>",
+        "#include <stdint.h>",
+        "#include <stddef.h>",
+        "#include <stdlib.h>",
+        "#include <string.h>",
+        "#include <unistd.h>",
+        "#include <errno.h>",
+        "#include <dlfcn.h>",
+        "#include <sys/mman.h>",
+        "",
+    ]
+    existing = list_defined_jni_symbols(os.path.join(JNI_DIR, "liblwjgl.so"))
+    print(f"[INFO] Found {len(existing)} existing JNI symbols in bundled liblwjgl.so")
+
+    emitted_lines = []
+    seen = set(existing)
+    generated_names = []
+
+    with tempfile.TemporaryDirectory() as td:
+        jar_path = os.path.join(td, "lwjgl-3.4.3.jar")
+        try:
+            print("[INFO] Downloading lwjgl-3.4.3.jar from Maven Central to generate 3.4.3 JNI delta shim...")
+            download(LWJGL34_CORE_URL, jar_path)
+            with zipfile.ZipFile(jar_path) as zf:
+                all_cls = sorted(
+                    n[:-6].replace("/", ".")
+                    for n in zf.namelist()
+                    if n.endswith(".class") and n.startswith("org/lwjgl/system/")
+                )
+            for cls in all_cls:
+                res = subprocess.run(["javap", "-p", "-s", "-cp", jar_path, cls], capture_output=True, text=True)
+                if res.returncode != 0 or " native " not in res.stdout:
+                    continue
+                raw = res.stdout.splitlines()
+                methods = []
+                for idx, ln in enumerate(raw):
+                    if " native " not in ln or "(" not in ln:
+                        continue
+                    m = re.search(r"\b([A-Za-z0-9_$]+)\s*\(", ln)
+                    if not m:
+                        continue
+                    desc = ""
+                    if idx + 1 < len(raw) and "descriptor:" in raw[idx + 1]:
+                        desc = raw[idx + 1].split("descriptor:", 1)[1].strip()
+                    if desc.startswith("(") and ")" in desc:
+                        methods.append((m.group(1), desc, " static " in ln))
+                if not methods:
+                    continue
+
+                counts = {}
+                for nm, _, _ in methods:
+                    counts[nm] = counts.get(nm, 0) + 1
+                cls_jni = jni_escape(cls.replace(".", "/"))
+
+                for nm, desc, is_stat in methods:
+                    arg_desc, ret_desc = desc[1:].split(")", 1)
+                    sym = f"Java_{cls_jni}_{jni_escape(nm)}"
+                    if counts[nm] > 1:
+                        sym += f"__{jni_escape(arg_desc)}"
+                    if sym in seen:
+                        continue
+
+                    typed_args = parse_args_typed(arg_desc)
+                    line = None
+                    if cls == "org.lwjgl.system.JNI":
+                        line = emit_lwjgl34_jni_trampoline(sym, typed_args, ret_desc)
+                    if line is None:
+                        line = emit_lwjgl34_known_helper(cls, nm, sym, typed_args, ret_desc)
+
+                    if line is not None:
+                        seen.add(sym)
+                        emitted_lines.append(line)
+                        generated_names.append(f"{cls.rsplit('.', 1)[-1]}.{nm}")
+                    else:
+                        print(f"[WARN] Unhandled LWJGL 3.4.3 native symbol: {cls}.{nm}{desc} ({sym})")
+        except Exception as e:
+            print(f"[WARN] Could not inspect lwjgl-3.4.3.jar: {e}")
+
+    # Bao dam luon co MemoryUtil.ngetPageSize() ngay ca khi mang Maven gian doan
+    page_sym = "Java_org_lwjgl_system_MemoryUtil_ngetPageSize"
+    if page_sym not in seen:
+        seen.add(page_sym)
+        emitted_lines.append(
+            f"JNIEXPORT jint JNICALL {page_sym}(JNIEnv *env, jclass cls) "
+            f"{{ (void)env; (void)cls; return (jint)sysconf(_SC_PAGESIZE); }}"
+        )
+        generated_names.append("MemoryUtil.ngetPageSize")
+
+    os.makedirs(os.path.dirname(GEN_LWJGL34_SHIM), exist_ok=True)
+    with open(GEN_LWJGL34_SHIM, "w", encoding="utf-8") as f:
+        f.write("\n".join(header_lines + emitted_lines) + "\n")
+    preview = ", ".join(generated_names[:20])
+    if len(generated_names) > 20:
+        preview += f", ... (+{len(generated_names) - 20} more)"
+    print(f"[OK] Generated {GEN_LWJGL34_SHIM} ({len(emitted_lines)} delta symbols: {preview})")
+
+
+def build_hina_bootstrap_jar():
+    java_src = """package com.hinalauncher;
+
+import java.io.File;
+import java.lang.reflect.Method;
+import java.util.Arrays;
+
+public final class HinaBootstrap {
+    public static void main(String[] args) throws Throwable {
+        if (args == null || args.length == 0) {
+            throw new IllegalArgumentException("HinaBootstrap: missing mainClass");
+        }
+        String absSo = System.getProperty("hina.pojavexec.path", "");
+        boolean loaded = false;
+        if (absSo != null && !absSo.isEmpty() && new File(absSo).exists()) {
+            try {
+                System.load(absSo);
+                loaded = true;
+            } catch (Throwable t) {
+                System.err.println("[HINA-BOOT] System.load failed: " + t);
+            }
+        }
+        if (!loaded) {
+            try {
+                System.loadLibrary("pojavexec");
+                loaded = true;
+            } catch (Throwable t) {
+                System.err.println("[HINA-BOOT] System.loadLibrary(pojavexec) failed: " + t);
+            }
+        }
+        System.out.println("[HINA-BOOT] LWJGL 3.4 shim bridge active=" + loaded);
+        String realMain = args[0];
+        String[] realArgs = Arrays.copyOfRange(args, 1, args.length);
+        Class<?> cls = Class.forName(realMain);
+        Method m = cls.getMethod("main", String[].class);
+        m.invoke(null, (Object) realArgs);
+    }
+}
+"""
+    with tempfile.TemporaryDirectory() as td:
+        src_dir = os.path.join(td, "src", "com", "hinalauncher")
+        out_dir = os.path.join(td, "classes")
+        os.makedirs(src_dir, exist_ok=True)
+        os.makedirs(out_dir, exist_ok=True)
+        src_file = os.path.join(src_dir, "HinaBootstrap.java")
+        with open(src_file, "w", encoding="utf-8") as f:
+            f.write(java_src)
+        subprocess.run(["javac", "--release", "8", "-d", out_dir, src_file], check=True)
+        os.makedirs(os.path.dirname(BOOTSTRAP_JAR), exist_ok=True)
+        subprocess.run(["jar", "cf", os.path.abspath(BOOTSTRAP_JAR), "-C", out_dir, "."], check=True)
+        print(f"[OK] Built {BOOTSTRAP_JAR} ({os.path.getsize(BOOTSTRAP_JAR)} bytes)")
+
+
 def fetch_jna_android():
     dst = os.path.join(JNI_DIR, "libjnidispatch.so")
     with tempfile.TemporaryDirectory() as td:
@@ -528,8 +909,8 @@ def scan_archive_for_modern_libs(archive_path, want_mg, want_ft, want_sdl, want_
                 if not got_mg and "mobileglues" in base:
                     if save_verified_arm64_so(zf, n, JNI_DIR, "libmobileglues.so"):
                         got_mg = True
-                elif not got_ft and base == "liblwjgl_freetype.so":
-                    if save_verified_arm64_so(zf, n, JNI_DIR, "liblwjgl_freetype.so"):
+                elif not got_ft and base in ("libfreetype.so", "liblwjgl_freetype.so"):
+                    if save_verified_arm64_so(zf, n, JNI_DIR, "libfreetype.so"):
                         got_ft = True
                 elif not got_sdl and base == "libsdl3.so":
                     if save_verified_arm64_so(zf, n, JNI_DIR, "libSDL3.so"):
@@ -544,7 +925,7 @@ def scan_archive_for_modern_libs(archive_path, want_mg, want_ft, want_sdl, want_
                 if core_member and not is_modern_lwjgl:
                     try:
                         data = zf.read(core_member)
-                        if b"3.4." in data or b"org/lwjgl/sdl" in data:
+                        if b"3.4." in data or b"ngetPageSize" in data or b"org/lwjgl/sdl" in data:
                             is_modern_lwjgl = True
                     except Exception:
                         pass
@@ -563,66 +944,67 @@ def scan_archive_for_modern_libs(archive_path, want_mg, want_ft, want_sdl, want_
 def fetch_modern_extras():
     os.makedirs(JNI_DIR, exist_ok=True)
     has_mg = os.path.exists(os.path.join(JNI_DIR, "libmobileglues.so"))
-    has_ft = os.path.exists(os.path.join(JNI_DIR, "liblwjgl_freetype.so"))
+    has_ft = (
+        os.path.exists(os.path.join(JNI_DIR, "libfreetype.so"))
+        or os.path.exists(os.path.join(JNI_DIR, "liblwjgl_freetype.so"))
+    )
     has_sdl = os.path.exists(os.path.join(JNI_DIR, "libSDL3.so"))
     has_l34 = os.path.exists(os.path.join(LWJGL34_DIR, "liblwjgl.so"))
 
-    if has_mg and has_ft and has_sdl and has_l34:
-        return
-
-    for repo in MODERN_EXTRA_REPOS:
-        if has_mg and has_ft and has_sdl and has_l34:
-            break
-        print(f"[INFO] Checking modern libs in {repo}...")
-        try:
-            rels = api_json(f"https://api.github.com/repos/{repo}/releases?per_page=5")
-        except Exception as e:
-            print(f"[WARN] {repo}: {e}")
-            continue
-
-        for rel in rels[:3]:
+    if not (has_mg and has_ft and has_sdl and has_l34):
+        for repo in MODERN_EXTRA_REPOS:
             if has_mg and has_ft and has_sdl and has_l34:
                 break
-            cands = []
-            for a in rel.get("assets", []):
-                name = a["name"].lower()
-                if any(b in name for b in ("x86", "armeabi", "arm32", "debug", "ios")):
-                    continue
-                if name.endswith(".so") and "mobileglues" in name and not has_mg:
-                    cands.append((0, a["name"], a["browser_download_url"], "so"))
-                elif name.endswith((".apk", ".zip")):
-                    prio = 1 if ("arm64" in name or "aarch64" in name) else 2
-                    cands.append((prio, a["name"], a["browser_download_url"], "zip"))
-            cands.sort()
+            print(f"[INFO] Checking modern libs in {repo}...")
+            try:
+                rels = api_json(f"https://api.github.com/repos/{repo}/releases?per_page=5")
+            except Exception as e:
+                print(f"[WARN] {repo}: {e}")
+                continue
 
-            for _, aname, url, kind in cands[:2]:
+            for rel in rels[:3]:
                 if has_mg and has_ft and has_sdl and has_l34:
                     break
-                with tempfile.TemporaryDirectory() as td:
-                    dl_path = os.path.join(td, aname)
-                    try:
-                        print(f"[INFO] Fetching {aname} from {repo}...")
-                        download(url, dl_path)
-                        if kind == "so":
-                            if is_arm64_elf(dl_path):
-                                dst = os.path.join(JNI_DIR, "libmobileglues.so")
-                                shutil.copyfile(dl_path, dst)
-                                has_mg = True
-                                print(f"[OK] Bundled libmobileglues.so ({os.path.getsize(dst) / 1024:.0f} KB)")
-                        else:
-                            g_mg, g_ft, g_sdl, g_l34 = scan_archive_for_modern_libs(
-                                dl_path,
-                                want_mg=not has_mg,
-                                want_ft=not has_ft,
-                                want_sdl=not has_sdl,
-                                want_lwjgl34=not has_l34,
-                            )
-                            has_mg = has_mg or g_mg
-                            has_ft = has_ft or g_ft
-                            has_sdl = has_sdl or g_sdl
-                            has_l34 = has_l34 or g_l34
-                    except Exception as e:
-                        print(f"[WARN] Failed {aname}: {e}")
+                cands = []
+                for a in rel.get("assets", []):
+                    name = a["name"].lower()
+                    if any(b in name for b in ("x86", "armeabi", "arm32", "debug", "ios")):
+                        continue
+                    if name.endswith(".so") and "mobileglues" in name and not has_mg:
+                        cands.append((0, a["name"], a["browser_download_url"], "so"))
+                    elif name.endswith((".apk", ".zip")):
+                        prio = 1 if ("arm64" in name or "aarch64" in name) else 2
+                        cands.append((prio, a["name"], a["browser_download_url"], "zip"))
+                cands.sort()
+
+                for _, aname, url, kind in cands[:2]:
+                    if has_mg and has_ft and has_sdl and has_l34:
+                        break
+                    with tempfile.TemporaryDirectory() as td:
+                        dl_path = os.path.join(td, aname)
+                        try:
+                            print(f"[INFO] Fetching {aname} from {repo}...")
+                            download(url, dl_path)
+                            if kind == "so":
+                                if is_arm64_elf(dl_path):
+                                    dst = os.path.join(JNI_DIR, "libmobileglues.so")
+                                    shutil.copyfile(dl_path, dst)
+                                    has_mg = True
+                                    print(f"[OK] Bundled libmobileglues.so ({os.path.getsize(dst) / 1024:.0f} KB)")
+                            else:
+                                g_mg, g_ft, g_sdl, g_l34 = scan_archive_for_modern_libs(
+                                    dl_path,
+                                    want_mg=not has_mg,
+                                    want_ft=not has_ft,
+                                    want_sdl=not has_sdl,
+                                    want_lwjgl34=not has_l34,
+                                )
+                                has_mg = has_mg or g_mg
+                                has_ft = has_ft or g_ft
+                                has_sdl = has_sdl or g_sdl
+                                has_l34 = has_l34 or g_l34
+                        except Exception as e:
+                            print(f"[WARN] Failed {aname}: {e}")
 
     final_sos = sorted(f for f in os.listdir(JNI_DIR) if f.endswith(".so"))
     print(f"[INFO] Final arm64-v8a libs ({len(final_sos)}): {', '.join(final_sos)}")
@@ -715,6 +1097,8 @@ def main():
     for repo in APK_REPOS:
         if try_apk_repo(repo):
             fetch_modern_extras()
+            generate_lwjgl34_shim_c()
+            build_hina_bootstrap_jar()
             return
     print("[ERROR] Could not bundle JRE8 + GL4ES + LWJGL!")
     sys.exit(1)
