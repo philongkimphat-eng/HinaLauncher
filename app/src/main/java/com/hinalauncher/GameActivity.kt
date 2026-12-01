@@ -241,9 +241,6 @@ class GameActivity : AppCompatActivity(), SurfaceHolder.Callback {
                 val jre = RuntimeManager.findJreInfo(jreDir)
                     ?: throw IllegalStateException("Chưa có OpenJDK $jreSlot ARM64 trong bộ nhớ!")
 
-                val lwjglJars = ensureLwjglJars()
-                if (lwjglJars.isEmpty()) throw IllegalStateException("APK thiếu assets/lwjgl3/*.jar!")
-
                 val nativeDir = File(applicationInfo.nativeLibraryDir)
                 val allSos = nativeDir.listFiles { f -> f.name.endsWith(".so") } ?: emptyArray()
                 val gl4es = allSos.firstOrNull { it.name.lowercase().startsWith("libgl4es") }
@@ -272,24 +269,35 @@ class GameActivity : AppCompatActivity(), SurfaceHolder.Callback {
                     javaMajor >= 17 -> "GL4ES GL 3.2"
                     else -> "GL4ES GL 2.1"
                 }
-                append("[GAME] Renderer: ${chosenGl.name} ($glModeTag) | JNA=${if (hasJnaSo) "OK" else "NO"} | FT=${if (hasFtSo) "OK" else "NO"} | SDL3=${if (hasSdlSo) "OK" else "NO"}")
 
                 val openal = allSos.firstOrNull { it.name.lowercase().startsWith("libopenal") }
 
                 val verDir = File(filesDir, "versions/$versionId")
-                val vanillaCp = File(verDir, "classpath.txt").readLines()
-                    .filter { it.isNotBlank() }
-                    .filterNot { path ->
+                val rawCp = File(verDir, "classpath.txt").readLines().filter { it.isNotBlank() }
+                val usesSdl3 = rawCp.any { File(it).name.lowercase().startsWith("lwjgl-sdl") }
+
+                append(
+                    "[GAME] Renderer: ${chosenGl.name} ($glModeTag) | " +
+                        "Backend=${if (usesSdl3) "SDL3" else "GLFW"} | " +
+                        "JNA=${if (hasJnaSo) "OK" else "NO"} | FT=${if (hasFtSo) "OK" else "NO"} | SDL3_SO=${if (hasSdlSo) "OK" else "NO"}"
+                )
+
+                val cp = if (usesSdl3) {
+                    rawCp.filterNot { File(it).name.lowercase().contains("-natives-") }
+                        .joinToString(File.pathSeparator)
+                } else {
+                    val lwjglJars = ensureLwjglJars()
+                    if (lwjglJars.isEmpty()) throw IllegalStateException("APK thiếu assets/lwjgl3/*.jar!")
+                    val vanillaCp = rawCp.filterNot { path ->
                         val n = File(path).name.lowercase()
-                        val keepExtraLwjgl = n.startsWith("lwjgl_util") ||
-                            n.startsWith("lwjgl-freetype") ||
-                            n.startsWith("lwjgl-sdl")
+                        val keepExtraLwjgl = n.startsWith("lwjgl_util") || n.startsWith("lwjgl-freetype")
                         (n.startsWith("lwjgl-") && !keepExtraLwjgl) ||
                             n.startsWith("lwjgl-platform") ||
                             n.contains("-natives-")
                     }
+                    (lwjglJars.map { it.absolutePath } + vanillaCp).joinToString(File.pathSeparator)
+                }
 
-                val cp = (lwjglJars.map { it.absolutePath } + vanillaCp).joinToString(File.pathSeparator)
                 val root = JSONObject(File(verDir, "$versionId.json").readText())
                 val mainClass = root.optString("mainClass", "net.minecraft.client.main.Main")
                 val assetIndex = root.optJSONObject("assetIndex")?.optString("id", "legacy") ?: "legacy"
@@ -386,6 +394,7 @@ class GameActivity : AppCompatActivity(), SurfaceHolder.Callback {
                         "-Dpojav.path.private.account=${gameDir.absolutePath}",
                         "-Dorg.lwjgl.librarypath=${nativeDir.absolutePath}",
                         "-Dorg.lwjgl.opengl.libname=${chosenGl.name}",
+                        "-Dorg.lwjgl.sdl.libname=libpojavexec.so",
                         "-Dorg.lwjgl.openal.libname=${openal?.name ?: "libopenal.so"}",
                         "-Dorg.lwjgl.system.allocator=system",
                         "-Dglfwstub.windowWidth=$width",
