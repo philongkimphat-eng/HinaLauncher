@@ -149,7 +149,6 @@ def parse_args(desc):
 
 
 def parse_args_typed(desc):
-    """Parse JVM argument descriptor into (jni_type, kind, elem_code) tuples."""
     prim_jni = {
         "Z": "jboolean", "B": "jbyte", "C": "jchar", "S": "jshort",
         "I": "jint", "J": "jlong", "F": "jfloat", "D": "jdouble",
@@ -535,7 +534,6 @@ def list_defined_jni_symbols(so_path):
 
 
 def emit_lwjgl34_jni_trampoline(sym, typed_args, ret_desc):
-    """Build exact ARM64 C function-pointer call for org.lwjgl.system.JNI.call*/invoke*."""
     if not typed_args or typed_args[-1][0] != "jlong":
         return None
     call_args = typed_args[:-1]
@@ -606,87 +604,181 @@ def emit_lwjgl34_jni_trampoline(sym, typed_args, ret_desc):
     return f"JNIEXPORT {jni_ret} JNICALL {sym}({', '.join(c_sig_args)}) {{ {' '.join(body)} }}"
 
 
-def emit_lwjgl34_known_helper(cls, nm, sym, typed_args, ret_desc):
-    c_sig_args = ["JNIEnv *env", "jclass cls"]
+def emit_mem_get_put(nm, sym, sig_head, owner_void, typed_args, ret_desc):
+    get_specs = {
+        "ngetByte": ("jbyte", "int8_t"), "nmemGetByte": ("jbyte", "int8_t"),
+        "ngetShort": ("jshort", "int16_t"), "nmemGetShort": ("jshort", "int16_t"),
+        "ngetInt": ("jint", "int32_t"), "nmemGetInt": ("jint", "int32_t"),
+        "ngetLong": ("jlong", "int64_t"), "nmemGetLong": ("jlong", "int64_t"),
+        "ngetFloat": ("jfloat", "float"), "nmemGetFloat": ("jfloat", "float"),
+        "ngetDouble": ("jdouble", "double"), "nmemGetDouble": ("jdouble", "double"),
+        "ngetAddress": ("jlong", "uintptr_t"), "nmemGetAddress": ("jlong", "uintptr_t"),
+    }
+    if nm in get_specs and len(typed_args) == 1:
+        jret, ctype = get_specs[nm]
+        return (
+            f"JNIEXPORT {jret} JNICALL {sym}{sig_head} {{ (void)env; {owner_void} "
+            f"{ctype} _v = 0; memcpy(&_v, (const void *)(intptr_t)a0, sizeof(_v)); return ({jret})_v; }}"
+        )
+    put_specs = {
+        "nputByte": "int8_t", "nmemPutByte": "int8_t",
+        "nputShort": "int16_t", "nmemPutShort": "int16_t",
+        "nputInt": "int32_t", "nmemPutInt": "int32_t",
+        "nputLong": "int64_t", "nmemPutLong": "int64_t",
+        "nputFloat": "float", "nmemPutFloat": "float",
+        "nputDouble": "double", "nmemPutDouble": "double",
+        "nputAddress": "uintptr_t", "nmemPutAddress": "uintptr_t",
+    }
+    if nm in put_specs and len(typed_args) == 2 and ret_desc == "V":
+        ctype = put_specs[nm]
+        return (
+            f"JNIEXPORT void JNICALL {sym}{sig_head} {{ (void)env; {owner_void} "
+            f"{ctype} _v = ({ctype})a1; memcpy((void *)(intptr_t)a0, &_v, sizeof(_v)); }}"
+        )
+    return None
+
+
+def emit_lwjgl34_known_helper(cls, nm, sym, typed_args, ret_desc, is_stat):
+    owner_param = "jclass cls" if is_stat else "jobject thiz"
+    owner_void = "(void)cls;" if is_stat else "(void)thiz;"
+    c_sig_args = ["JNIEnv *env", owner_param]
     for idx, (jt, _, _) in enumerate(typed_args):
         c_sig_args.append(f"{jt} a{idx}")
     sig_head = f"({', '.join(c_sig_args)})"
 
+    if cls in ("org.lwjgl.system.MemoryUtil", "org.lwjgl.system.MemoryAccessJNI"):
+        mp = emit_mem_get_put(nm, sym, sig_head, owner_void, typed_args, ret_desc)
+        if mp:
+            return mp
+
     if cls == "org.lwjgl.system.MemoryUtil":
         if nm == "ngetPageSize" and ret_desc == "I":
-            return f"JNIEXPORT jint JNICALL {sym}{sig_head} {{ (void)env; (void)cls; return (jint)sysconf(_SC_PAGESIZE); }}"
+            return f"JNIEXPORT jint JNICALL {sym}{sig_head} {{ (void)env; {owner_void} return (jint)sysconf(_SC_PAGESIZE); }}"
+        if nm == "ngetCacheLineSize" and ret_desc == "I":
+            return f"JNIEXPORT jint JNICALL {sym}{sig_head} {{ (void)env; {owner_void} return (jint)64; }}"
         if nm == "nNewDirectByteBuffer" and len(typed_args) == 2:
-            return f"JNIEXPORT jobject JNICALL {sym}{sig_head} {{ (void)cls; return (*env)->NewDirectByteBuffer(env, (void *)(intptr_t)a0, (jlong)a1); }}"
+            return f"JNIEXPORT jobject JNICALL {sym}{sig_head} {{ {owner_void} return (*env)->NewDirectByteBuffer(env, (void *)(intptr_t)a0, (jlong)a1); }}"
         if nm == "nGetDirectBufferAddress" and len(typed_args) == 1:
-            return f"JNIEXPORT jlong JNICALL {sym}{sig_head} {{ (void)cls; return (jlong)(intptr_t)(*env)->GetDirectBufferAddress(env, a0); }}"
+            return f"JNIEXPORT jlong JNICALL {sym}{sig_head} {{ {owner_void} return (jlong)(intptr_t)(*env)->GetDirectBufferAddress(env, a0); }}"
         if nm == "nNewGlobalRef" and len(typed_args) == 1:
-            return f"JNIEXPORT jlong JNICALL {sym}{sig_head} {{ (void)cls; return (jlong)(intptr_t)(*env)->NewGlobalRef(env, a0); }}"
+            return f"JNIEXPORT jlong JNICALL {sym}{sig_head} {{ {owner_void} return (jlong)(intptr_t)(*env)->NewGlobalRef(env, a0); }}"
         if nm == "nDeleteGlobalRef" and len(typed_args) == 1:
-            return f"JNIEXPORT void JNICALL {sym}{sig_head} {{ (void)cls; (*env)->DeleteGlobalRef(env, (jobject)(intptr_t)a0); }}"
+            return f"JNIEXPORT void JNICALL {sym}{sig_head} {{ {owner_void} (*env)->DeleteGlobalRef(env, (jobject)(intptr_t)a0); }}"
         if nm == "nNewWeakGlobalRef" and len(typed_args) == 1:
-            return f"JNIEXPORT jlong JNICALL {sym}{sig_head} {{ (void)cls; return (jlong)(intptr_t)(*env)->NewWeakGlobalRef(env, a0); }}"
+            return f"JNIEXPORT jlong JNICALL {sym}{sig_head} {{ {owner_void} return (jlong)(intptr_t)(*env)->NewWeakGlobalRef(env, a0); }}"
         if nm == "nDeleteWeakGlobalRef" and len(typed_args) == 1:
-            return f"JNIEXPORT void JNICALL {sym}{sig_head} {{ (void)cls; (*env)->DeleteWeakGlobalRef(env, (jobject)(intptr_t)a0); }}"
+            return f"JNIEXPORT void JNICALL {sym}{sig_head} {{ {owner_void} (*env)->DeleteWeakGlobalRef(env, (jobject)(intptr_t)a0); }}"
         if nm == "nmemCopy" and len(typed_args) == 3:
-            return f"JNIEXPORT void JNICALL {sym}{sig_head} {{ (void)env; (void)cls; memcpy((void *)(intptr_t)a1, (const void *)(intptr_t)a0, (size_t)a2); }}"
+            return f"JNIEXPORT void JNICALL {sym}{sig_head} {{ (void)env; {owner_void} memcpy((void *)(intptr_t)a1, (const void *)(intptr_t)a0, (size_t)a2); }}"
         if nm == "nmemSet" and len(typed_args) == 3:
-            return f"JNIEXPORT void JNICALL {sym}{sig_head} {{ (void)env; (void)cls; memset((void *)(intptr_t)a0, (int)a1, (size_t)a2); }}"
-        if nm == "nmemGetAddress" and len(typed_args) == 1:
-            return f"JNIEXPORT jlong JNICALL {sym}{sig_head} {{ (void)env; (void)cls; return (jlong)(intptr_t)(*(void **)(intptr_t)a0); }}"
-        if nm == "nmemPutAddress" and len(typed_args) == 2:
-            return f"JNIEXPORT void JNICALL {sym}{sig_head} {{ (void)env; (void)cls; *(void **)(intptr_t)a0 = (void *)(intptr_t)a1; }}"
+            return f"JNIEXPORT void JNICALL {sym}{sig_head} {{ (void)env; {owner_void} memset((void *)(intptr_t)a0, (int)a1, (size_t)a2); }}"
+
+    if cls == "org.lwjgl.system.MemoryAccessJNI":
+        if nm == "getPointerSize" and ret_desc == "I":
+            return f"JNIEXPORT jint JNICALL {sym}{sig_head} {{ (void)env; {owner_void} return (jint)sizeof(void *); }}"
+        if nm == "malloc" and len(typed_args) == 0 and ret_desc == "J":
+            return f"JNIEXPORT jlong JNICALL {sym}{sig_head} {{ (void)env; {owner_void} return (jlong)(intptr_t)&malloc; }}"
+        if nm == "calloc" and len(typed_args) == 0 and ret_desc == "J":
+            return f"JNIEXPORT jlong JNICALL {sym}{sig_head} {{ (void)env; {owner_void} return (jlong)(intptr_t)&calloc; }}"
+        if nm == "realloc" and len(typed_args) == 0 and ret_desc == "J":
+            return f"JNIEXPORT jlong JNICALL {sym}{sig_head} {{ (void)env; {owner_void} return (jlong)(intptr_t)&realloc; }}"
+        if nm == "free" and len(typed_args) == 0 and ret_desc == "J":
+            return f"JNIEXPORT jlong JNICALL {sym}{sig_head} {{ (void)env; {owner_void} return (jlong)(intptr_t)&free; }}"
+        if nm == "aligned_alloc" and len(typed_args) == 0 and ret_desc == "J":
+            return f"JNIEXPORT jlong JNICALL {sym}{sig_head} {{ (void)env; {owner_void} return (jlong)(intptr_t)&hina_aligned_alloc; }}"
+        if nm == "aligned_free" and len(typed_args) == 0 and ret_desc == "J":
+            return f"JNIEXPORT jlong JNICALL {sym}{sig_head} {{ (void)env; {owner_void} return (jlong)(intptr_t)&free; }}"
+
+    if cls == "org.lwjgl.system.SharedLibraryUtil":
+        if nm == "getLibraryPath" and len(typed_args) == 3 and ret_desc == "I":
+            return f"JNIEXPORT jint JNICALL {sym}{sig_head} {{ (void)env; {owner_void} return (jint)hina_get_library_path((void *)(intptr_t)a0, (char *)(intptr_t)a1, (int)a2); }}"
+
+    if cls == "org.lwjgl.system.ThreadLocalUtil":
+        if nm == "getThreadJNIEnv" and ret_desc == "J":
+            return f"JNIEXPORT jlong JNICALL {sym}{sig_head} {{ {owner_void} return (jlong)(intptr_t)env; }}"
+        if nm == "getFunctionMissingAbort" and ret_desc == "J":
+            return f"JNIEXPORT jlong JNICALL {sym}{sig_head} {{ (void)env; {owner_void} return (jlong)(intptr_t)&hina_fn_missing_abort; }}"
+        if nm == "setFunctionMissingAddresses" and ret_desc == "J":
+            return f"JNIEXPORT jlong JNICALL {sym}{sig_head} {{ (void)env; {owner_void} return 0; }}"
+
+    if cls == "org.lwjgl.system.jni.JNINativeInterface":
+        if nm == "NewGlobalRef" and len(typed_args) == 1:
+            return f"JNIEXPORT jlong JNICALL {sym}{sig_head} {{ {owner_void} return (jlong)(intptr_t)(*env)->NewGlobalRef(env, a0); }}"
+        if nm == "DeleteGlobalRef" and len(typed_args) == 1:
+            return f"JNIEXPORT void JNICALL {sym}{sig_head} {{ {owner_void} (*env)->DeleteGlobalRef(env, (jobject)(intptr_t)a0); }}"
+        if nm == "NewWeakGlobalRef" and len(typed_args) == 1:
+            return f"JNIEXPORT jlong JNICALL {sym}{sig_head} {{ {owner_void} return (jlong)(intptr_t)(*env)->NewWeakGlobalRef(env, a0); }}"
+        if nm == "DeleteWeakGlobalRef" and len(typed_args) == 1:
+            return f"JNIEXPORT void JNICALL {sym}{sig_head} {{ {owner_void} (*env)->DeleteWeakGlobalRef(env, (jobject)(intptr_t)a0); }}"
+        if nm == "NewDirectByteBuffer" and len(typed_args) == 2:
+            return f"JNIEXPORT jobject JNICALL {sym}{sig_head} {{ {owner_void} return (*env)->NewDirectByteBuffer(env, (void *)(intptr_t)a0, (jlong)a1); }}"
+        if nm == "GetDirectBufferAddress" and len(typed_args) == 1:
+            return f"JNIEXPORT jlong JNICALL {sym}{sig_head} {{ {owner_void} return (jlong)(intptr_t)(*env)->GetDirectBufferAddress(env, a0); }}"
+        if nm == "GetDirectBufferCapacity" and len(typed_args) == 1:
+            return f"JNIEXPORT jlong JNICALL {sym}{sig_head} {{ {owner_void} return (*env)->GetDirectBufferCapacity(env, a0); }}"
+        if nm == "GetObjectRefType" and len(typed_args) == 1:
+            return f"JNIEXPORT jint JNICALL {sym}{sig_head} {{ {owner_void} return (jint)(*env)->GetObjectRefType(env, a0); }}"
 
     if cls == "org.lwjgl.system.linux.DynamicLinkLoader":
         if nm == "ndlopen" and len(typed_args) == 2:
-            return f"JNIEXPORT jlong JNICALL {sym}{sig_head} {{ (void)env; (void)cls; return (jlong)(intptr_t)dlopen((const char *)(intptr_t)a0, (int)a1); }}"
+            return f"JNIEXPORT jlong JNICALL {sym}{sig_head} {{ (void)env; {owner_void} return (jlong)(intptr_t)dlopen((const char *)(intptr_t)a0, (int)a1); }}"
         if nm == "ndlsym" and len(typed_args) == 2:
-            return f"JNIEXPORT jlong JNICALL {sym}{sig_head} {{ (void)env; (void)cls; return (jlong)(intptr_t)dlsym((void *)(intptr_t)a0, (const char *)(intptr_t)a1); }}"
+            return f"JNIEXPORT jlong JNICALL {sym}{sig_head} {{ (void)env; {owner_void} return (jlong)(intptr_t)dlsym((void *)(intptr_t)a0, (const char *)(intptr_t)a1); }}"
         if nm == "ndlclose" and len(typed_args) == 1:
-            return f"JNIEXPORT jint JNICALL {sym}{sig_head} {{ (void)env; (void)cls; return (jint)dlclose((void *)(intptr_t)a0); }}"
+            return f"JNIEXPORT jint JNICALL {sym}{sig_head} {{ (void)env; {owner_void} return (jint)dlclose((void *)(intptr_t)a0); }}"
         if nm == "ndlerror" and len(typed_args) == 0:
-            return f"JNIEXPORT jlong JNICALL {sym}{sig_head} {{ (void)env; (void)cls; return (jlong)(intptr_t)dlerror(); }}"
+            return f"JNIEXPORT jlong JNICALL {sym}{sig_head} {{ (void)env; {owner_void} return (jlong)(intptr_t)dlerror(); }}"
 
     if cls == "org.lwjgl.system.libc.LibCStdlib":
         if nm == "nmalloc" and len(typed_args) == 1:
-            return f"JNIEXPORT jlong JNICALL {sym}{sig_head} {{ (void)env; (void)cls; return (jlong)(intptr_t)malloc((size_t)a0); }}"
+            return f"JNIEXPORT jlong JNICALL {sym}{sig_head} {{ (void)env; {owner_void} return (jlong)(intptr_t)malloc((size_t)a0); }}"
         if nm == "ncalloc" and len(typed_args) == 2:
-            return f"JNIEXPORT jlong JNICALL {sym}{sig_head} {{ (void)env; (void)cls; return (jlong)(intptr_t)calloc((size_t)a0, (size_t)a1); }}"
+            return f"JNIEXPORT jlong JNICALL {sym}{sig_head} {{ (void)env; {owner_void} return (jlong)(intptr_t)calloc((size_t)a0, (size_t)a1); }}"
         if nm == "nrealloc" and len(typed_args) == 2:
-            return f"JNIEXPORT jlong JNICALL {sym}{sig_head} {{ (void)env; (void)cls; return (jlong)(intptr_t)realloc((void *)(intptr_t)a0, (size_t)a1); }}"
+            return f"JNIEXPORT jlong JNICALL {sym}{sig_head} {{ (void)env; {owner_void} return (jlong)(intptr_t)realloc((void *)(intptr_t)a0, (size_t)a1); }}"
         if nm == "nfree" and len(typed_args) == 1:
-            return f"JNIEXPORT void JNICALL {sym}{sig_head} {{ (void)env; (void)cls; free((void *)(intptr_t)a0); }}"
+            return f"JNIEXPORT void JNICALL {sym}{sig_head} {{ (void)env; {owner_void} free((void *)(intptr_t)a0); }}"
         if nm == "naligned_alloc" and len(typed_args) == 2:
-            return (
-                f"JNIEXPORT jlong JNICALL {sym}{sig_head} {{ (void)env; (void)cls; "
-                f"void *p = NULL; size_t al = (size_t)a0 < sizeof(void*) ? sizeof(void*) : (size_t)a0; "
-                f"return posix_memalign(&p, al, (size_t)a1) == 0 ? (jlong)(intptr_t)p : 0; }}"
-            )
+            return f"JNIEXPORT jlong JNICALL {sym}{sig_head} {{ (void)env; {owner_void} return (jlong)(intptr_t)hina_aligned_alloc((size_t)a0, (size_t)a1); }}"
         if nm == "naligned_free" and len(typed_args) == 1:
-            return f"JNIEXPORT void JNICALL {sym}{sig_head} {{ (void)env; (void)cls; free((void *)(intptr_t)a0); }}"
+            return f"JNIEXPORT void JNICALL {sym}{sig_head} {{ (void)env; {owner_void} free((void *)(intptr_t)a0); }}"
+
+    if cls == "org.lwjgl.system.libc.LibCString":
+        if nm == "nmemcpy" and len(typed_args) == 3:
+            return f"JNIEXPORT jlong JNICALL {sym}{sig_head} {{ (void)env; {owner_void} return (jlong)(intptr_t)memcpy((void *)(intptr_t)a0, (const void *)(intptr_t)a1, (size_t)a2); }}"
+        if nm == "nmemmove" and len(typed_args) == 3:
+            return f"JNIEXPORT jlong JNICALL {sym}{sig_head} {{ (void)env; {owner_void} return (jlong)(intptr_t)memmove((void *)(intptr_t)a0, (const void *)(intptr_t)a1, (size_t)a2); }}"
+        if nm == "nmemset" and len(typed_args) == 3:
+            return f"JNIEXPORT jlong JNICALL {sym}{sig_head} {{ (void)env; {owner_void} return (jlong)(intptr_t)memset((void *)(intptr_t)a0, (int)a1, (size_t)a2); }}"
+        if nm == "nstrlen" and len(typed_args) == 1:
+            return f"JNIEXPORT jlong JNICALL {sym}{sig_head} {{ (void)env; {owner_void} return (jlong)strlen((const char *)(intptr_t)a0); }}"
+        if nm == "nstrnlen" and len(typed_args) == 2:
+            return f"JNIEXPORT jlong JNICALL {sym}{sig_head} {{ (void)env; {owner_void} return (jlong)strnlen((const char *)(intptr_t)a0, (size_t)a1); }}"
 
     if cls == "org.lwjgl.system.libc.LibCErrno" and "errno" in nm.lower() and ret_desc == "I":
-        return f"JNIEXPORT jint JNICALL {sym}{sig_head} {{ (void)env; (void)cls; return (jint)errno; }}"
+        return f"JNIEXPORT jint JNICALL {sym}{sig_head} {{ (void)env; {owner_void} return (jint)errno; }}"
 
     if cls == "org.lwjgl.system.linux.UNISTD":
-        if nm == "getpid" or nm == "ngetpid":
-            return f"JNIEXPORT jint JNICALL {sym}{sig_head} {{ (void)env; (void)cls; return (jint)getpid(); }}"
-        if (nm == "sysconf" or nm == "nsysconf") and len(typed_args) == 1:
-            return f"JNIEXPORT jlong JNICALL {sym}{sig_head} {{ (void)env; (void)cls; return (jlong)sysconf((int)a0); }}"
+        if nm in ("getpid", "ngetpid"):
+            return f"JNIEXPORT jint JNICALL {sym}{sig_head} {{ (void)env; {owner_void} return (jint)getpid(); }}"
+        if nm in ("sysconf", "nsysconf") and len(typed_args) == 1:
+            return f"JNIEXPORT jlong JNICALL {sym}{sig_head} {{ (void)env; {owner_void} return (jlong)sysconf((int)a0); }}"
 
     if cls == "org.lwjgl.system.linux.MMAN":
         if nm == "nmmap" and len(typed_args) == 6:
             return (
-                f"JNIEXPORT jlong JNICALL {sym}{sig_head} {{ (void)env; (void)cls; "
+                f"JNIEXPORT jlong JNICALL {sym}{sig_head} {{ (void)env; {owner_void} "
                 f"return (jlong)(intptr_t)mmap((void *)(intptr_t)a0, (size_t)a1, (int)a2, (int)a3, (int)a4, (off_t)a5); }}"
             )
         if nm == "nmunmap" and len(typed_args) == 2:
-            return f"JNIEXPORT jint JNICALL {sym}{sig_head} {{ (void)env; (void)cls; return (jint)munmap((void *)(intptr_t)a0, (size_t)a1); }}"
+            return f"JNIEXPORT jint JNICALL {sym}{sig_head} {{ (void)env; {owner_void} return (jint)munmap((void *)(intptr_t)a0, (size_t)a1); }}"
 
     return None
 
 
 def generate_lwjgl34_shim_c():
     header_lines = [
+        "#define _GNU_SOURCE",
         "#include <jni.h>",
         "#include <stdint.h>",
         "#include <stddef.h>",
@@ -697,6 +789,30 @@ def generate_lwjgl34_shim_c():
         "#include <dlfcn.h>",
         "#include <sys/mman.h>",
         "",
+        "extern void hina_log_line(const char *msg);",
+        "",
+        "static void *hina_aligned_alloc(size_t alignment, size_t size) {",
+        "    void *p = NULL;",
+        "    size_t al = alignment < sizeof(void *) ? sizeof(void *) : alignment;",
+        "    return posix_memalign(&p, al, size) == 0 ? p : NULL;",
+        "}",
+        "",
+        "static int hina_get_library_path(void *addr, char *out, int bufSize) {",
+        "    if (!addr || !out || bufSize <= 0) return 0;",
+        "    Dl_info info;",
+        "    memset(&info, 0, sizeof(info));",
+        "    if (!dladdr(addr, &info) || !info.dli_fname) return 0;",
+        "    size_t len = strlen(info.dli_fname);",
+        "    if ((int)len >= bufSize) len = (size_t)(bufSize - 1);",
+        "    memcpy(out, info.dli_fname, len);",
+        "    out[len] = '\\0';",
+        "    return (int)len + 1;",
+        "}",
+        "",
+        "static void hina_fn_missing_abort(void) {",
+        "    hina_log_line(\"[LWJGL34-WARN] Called unbound native function pointer!\");",
+        "}",
+        "",
     ]
     existing = list_defined_jni_symbols(os.path.join(JNI_DIR, "liblwjgl.so"))
     print(f"[INFO] Found {len(existing)} existing JNI symbols in bundled liblwjgl.so")
@@ -704,6 +820,7 @@ def generate_lwjgl34_shim_c():
     emitted_lines = []
     seen = set(existing)
     generated_names = []
+    unhandled_names = []
 
     with tempfile.TemporaryDirectory() as td:
         jar_path = os.path.join(td, "lwjgl-3.4.3.jar")
@@ -754,40 +871,50 @@ def generate_lwjgl34_shim_c():
                     if cls == "org.lwjgl.system.JNI":
                         line = emit_lwjgl34_jni_trampoline(sym, typed_args, ret_desc)
                     if line is None:
-                        line = emit_lwjgl34_known_helper(cls, nm, sym, typed_args, ret_desc)
+                        line = emit_lwjgl34_known_helper(cls, nm, sym, typed_args, ret_desc, is_stat)
 
                     if line is not None:
                         seen.add(sym)
                         emitted_lines.append(line)
                         generated_names.append(f"{cls.rsplit('.', 1)[-1]}.{nm}")
                     else:
-                        print(f"[WARN] Unhandled LWJGL 3.4.3 native symbol: {cls}.{nm}{desc} ({sym})")
+                        unhandled_names.append(f"{cls}.{nm}{desc}")
         except Exception as e:
             print(f"[WARN] Could not inspect lwjgl-3.4.3.jar: {e}")
 
-    # Bao dam luon co MemoryUtil.ngetPageSize() ngay ca khi mang Maven gian doan
-    page_sym = "Java_org_lwjgl_system_MemoryUtil_ngetPageSize"
-    if page_sym not in seen:
-        seen.add(page_sym)
-        emitted_lines.append(
-            f"JNIEXPORT jint JNICALL {page_sym}(JNIEnv *env, jclass cls) "
-            f"{{ (void)env; (void)cls; return (jint)sysconf(_SC_PAGESIZE); }}"
-        )
-        generated_names.append("MemoryUtil.ngetPageSize")
+    for req_sym, req_code, req_label in (
+        (
+            "Java_org_lwjgl_system_MemoryUtil_ngetPageSize",
+            "JNIEXPORT jint JNICALL Java_org_lwjgl_system_MemoryUtil_ngetPageSize(JNIEnv *env, jclass cls) { (void)env; (void)cls; return (jint)sysconf(_SC_PAGESIZE); }",
+            "MemoryUtil.ngetPageSize",
+        ),
+        (
+            "Java_org_lwjgl_system_MemoryUtil_ngetCacheLineSize",
+            "JNIEXPORT jint JNICALL Java_org_lwjgl_system_MemoryUtil_ngetCacheLineSize(JNIEnv *env, jclass cls) { (void)env; (void)cls; return (jint)64; }",
+            "MemoryUtil.ngetCacheLineSize",
+        ),
+    ):
+        if req_sym not in seen:
+            seen.add(req_sym)
+            emitted_lines.append(req_code)
+            generated_names.append(req_label)
 
     os.makedirs(os.path.dirname(GEN_LWJGL34_SHIM), exist_ok=True)
     with open(GEN_LWJGL34_SHIM, "w", encoding="utf-8") as f:
         f.write("\n".join(header_lines + emitted_lines) + "\n")
-    preview = ", ".join(generated_names[:20])
-    if len(generated_names) > 20:
-        preview += f", ... (+{len(generated_names) - 20} more)"
+    preview = ", ".join(generated_names[:25])
+    if len(generated_names) > 25:
+        preview += f", ... (+{len(generated_names) - 25} more)"
     print(f"[OK] Generated {GEN_LWJGL34_SHIM} ({len(emitted_lines)} delta symbols: {preview})")
+    if unhandled_names:
+        print(f"[INFO] Unhandled LWJGL 3.4.3 symbols ({len(unhandled_names)}): {', '.join(unhandled_names[:25])}")
 
 
 def build_hina_bootstrap_jar():
     java_src = """package com.hinalauncher;
 
 import java.io.File;
+import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.util.Arrays;
 
@@ -815,11 +942,18 @@ public final class HinaBootstrap {
             }
         }
         System.out.println("[HINA-BOOT] LWJGL 3.4 shim bridge active=" + loaded);
+        System.out.flush();
         String realMain = args[0];
         String[] realArgs = Arrays.copyOfRange(args, 1, args.length);
         Class<?> cls = Class.forName(realMain);
         Method m = cls.getMethod("main", String[].class);
-        m.invoke(null, (Object) realArgs);
+        try {
+            m.invoke(null, (Object) realArgs);
+        } catch (InvocationTargetException ite) {
+            Throwable cause = ite.getTargetException() != null ? ite.getTargetException() : ite;
+            cause.printStackTrace(System.err);
+            throw cause;
+        }
     }
 }
 """
