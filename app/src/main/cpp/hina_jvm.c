@@ -150,9 +150,21 @@ static void dump_latest_crash_report(void) {
     write_raw("\n=== CRASH REPORT HEAD ===\n");
     char line[512];
     int count = 0;
-    while (count < 28 && fgets(line, sizeof(line), fp)) {
-        write_raw(line);
-        count++;
+    int extra_after_cause = 0;
+    while (fgets(line, sizeof(line), fp)) {
+        if (count < 48) {
+            write_raw(line);
+            count++;
+            if (strncmp(line, "A detailed walkthrough", 22) == 0) {
+                count = 48;
+            }
+        } else if (strstr(line, "Caused by:") != NULL) {
+            write_raw(line);
+            extra_after_cause = 8;
+        } else if (extra_after_cause > 0) {
+            write_raw(line);
+            extra_after_cause--;
+        }
     }
     write_raw("=== END CRASH HEAD ===\n");
     fclose(fp);
@@ -221,7 +233,7 @@ JNIEXPORT jint JNICALL Java_com_hinalauncher_GameBridge_launchJvm(
         setvbuf(stderr, NULL, _IONBF, 0);
     }
 
-    hina_log_line("[JNI] Da vao cau noi Hina Graphic Engine 4.0!");
+    hina_log_line("[JNI] Da vao cau noi Hina Graphic Engine 4.1!");
 
     char realJreBuf[PATH_MAX];
     const char *realJre = realpath(jreHome, realJreBuf) ? realJreBuf : jreHome;
@@ -281,6 +293,7 @@ JNIEXPORT jint JNICALL Java_com_hinalauncher_GameBridge_launchJvm(
     snprintf(selfSo, sizeof(selfSo), "%s/libpojavexec.so", nativeDir);
     dlopen(selfSo, RTLD_GLOBAL | RTLD_LAZY);
     preload_so(nativeDir, "libc++_shared.so");
+    preload_so(nativeDir, "libfreetype.so");
 
     const char *glLabel = is_mobileglues
         ? "MobileGlues-GLES3"
@@ -303,6 +316,7 @@ JNIEXPORT jint JNICALL Java_com_hinalauncher_GameBridge_launchJvm(
     preload_so(realArch, "libnio.so");
     preload_so(realArch, "libzip.so");
     if (is_modern_java) {
+        preload_so(realArch, "libfreetype.so");
         preload_so(realArch, "libawt.so");
         preload_so(realArch, "libawt_headless.so");
         preload_so(realArch, "libmanagement.so");
