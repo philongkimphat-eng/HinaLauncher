@@ -59,12 +59,19 @@ class TitleLoginActivity : AppCompatActivity(), TextureView.SurfaceTextureListen
         private const val BUTTON_REST_ALPHA = 0.48f
         private const val START_PULSE_MAX_ALPHA = 0.72f
         private const val START_PULSE_MIN_ALPHA = 0.26f
+        private const val ENTER_TRANSITION_MS = 3000L
     }
 
     private val uiHandler = Handler(Looper.getMainLooper())
     private var mediaPlayer: MediaPlayer? = null
     private var videoSurface: Surface? = null
+    private var bgmPlayer: MediaPlayer? = null
+    private var hasDedicatedBgm = false
+    private var currentAudioGain = 0f
+    private var audioFadeAnim: ValueAnimator? = null
     private var startPulseAnim: ObjectAnimator? = null
+    private var pendingEnterRunnable: Runnable? = null
+
     private var videoW = 0
     private var videoH = 0
     private var isMuted = false
@@ -81,6 +88,7 @@ class TitleLoginActivity : AppCompatActivity(), TextureView.SurfaceTextureListen
     private lateinit var accountLabel: TextView
     private lateinit var accountDot: View
     private lateinit var audioIconView: ImageView
+    private lateinit var transitionBlackOverlay: View
     private lateinit var rippleOverlay: BaTapRippleView
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -95,6 +103,7 @@ class TitleLoginActivity : AppCompatActivity(), TextureView.SurfaceTextureListen
 
         isMuted = getSharedPreferences("hina_prefs", Context.MODE_PRIVATE)
             .getBoolean("title_video_muted", false)
+        hasDedicatedBgm = findTitleMusicAsset() != null
 
         rootFrame = FrameLayout(this).apply {
             background = GradientDrawable(
@@ -177,10 +186,29 @@ class TitleLoginActivity : AppCompatActivity(), TextureView.SurfaceTextureListen
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 Gravity.TOP or Gravity.END
-            ).apply { setMargins(0, px(10), px(14), 0) }
+            ).apply { setMargins(0, px(10), px(16), 0) }
         )
 
-        // 5. Thanh TOUCH TO START nho gon o giua day man hinh (nhay cham, khong ro hoan toan)
+        // Tu dong ne camera not ruoi / tai tho tren man hinh ngang
+        rootFrame.setOnApplyWindowInsetsListener { _, insets ->
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                val cutout = insets.displayCutout
+                val safeL = cutout?.safeInsetLeft ?: 0
+                val safeR = cutout?.safeInsetRight ?: 0
+                val safeT = cutout?.safeInsetTop ?: 0
+                (brandLogoText.layoutParams as? FrameLayout.LayoutParams)?.let { lp ->
+                    lp.setMargins(px(16) + safeL, px(10) + safeT, 0, 0)
+                    brandLogoText.layoutParams = lp
+                }
+                (topRightGroup.layoutParams as? FrameLayout.LayoutParams)?.let { lp ->
+                    lp.setMargins(0, px(10) + safeT, px(16) + safeR, 0)
+                    topRightGroup.layoutParams = lp
+                }
+            }
+            insets
+        }
+
+        // 5. Thanh TOUCH TO START nho gon o giua day man hinh
         val stripWidth = (resources.displayMetrics.widthPixels * 0.48f).toInt()
             .coerceIn(px(230), px(360))
         startBarContainer = buildStartStrip().apply {
@@ -213,7 +241,21 @@ class TitleLoginActivity : AppCompatActivity(), TextureView.SurfaceTextureListen
             ).apply { bottomMargin = px(4) }
         )
 
-        // 7. Hieu ung vong sang khi cham man hinh
+        // 7. Lop phu den chuyen canh 3 giay khi bam vao sanh chinh
+        transitionBlackOverlay = View(this).apply {
+            setBackgroundColor(Color.BLACK)
+            alpha = 0f
+            visibility = View.GONE
+            isClickable = true
+            isFocusable = true
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        }
+        rootFrame.addView(transitionBlackOverlay)
+
+        // 8. Hieu ung vong sang khi cham man hinh
         rippleOverlay = BaTapRippleView(this).apply {
             layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -222,14 +264,20 @@ class TitleLoginActivity : AppCompatActivity(), TextureView.SurfaceTextureListen
         }
         rootFrame.addView(rippleOverlay)
 
-        // 8. Giu nguyen intro Miyan YHina (chay 1 lan khi mo app)
+        // 9. Khoi tao nhac nen rieng cho man hinh cho (neu co trong assets/title_screen/)
+        initTitleMusic()
+
+        // 10. Giu nguyen intro Miyan YHina (chay 1 lan khi mo app)
         if (!introPlayedThisLaunch) {
             introPlayedThisLaunch = true
             introFinished = false
             attachMiyanIntroOverlay()
         } else {
             introFinished = true
-            rootFrame.post { revealTitleHud() }
+            rootFrame.post {
+                revealTitleHud()
+                fadeAudioTo(1f, 750L)
+            }
         }
 
         setContentView(rootFrame)
@@ -255,9 +303,14 @@ class TitleLoginActivity : AppCompatActivity(), TextureView.SurfaceTextureListen
             gravity = Gravity.END
         }
 
+        // Dat ro WRAP_CONTENT de hang nut khong bi ep chieu rong theo dong Ver o duoi
         val btnRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
         }
 
         // Nut Tai khoan sieu gon (opacity ~48%)
@@ -271,6 +324,7 @@ class TitleLoginActivity : AppCompatActivity(), TextureView.SurfaceTextureListen
                 ViewGroup.LayoutParams.WRAP_CONTENT, px(24)
             ).apply { marginEnd = px(5) }
             setOnClickListener {
+                if (isTransitioning) return@setOnClickListener
                 HinaBackupUi.showAccountDialog(
                     activity = this@TitleLoginActivity,
                     onSessionChanged = { refreshAccountChip() },
@@ -294,6 +348,7 @@ class TitleLoginActivity : AppCompatActivity(), TextureView.SurfaceTextureListen
 
         // Nut Ket sat / Cloud
         btnRow.addView(makeCompactIconBtn(drawCloudIcon()) {
+            if (isTransitioning) return@makeCompactIconBtn
             HinaBackupUi.showVaultDialog(
                 activity = this,
                 onRestored = { refreshAccountChip() },
@@ -301,20 +356,22 @@ class TitleLoginActivity : AppCompatActivity(), TextureView.SurfaceTextureListen
             )
         })
 
-        // Nut Am thanh video
+        // Nut Am thanh nhac nen man hinh cho
         val audioBtnWrap = makeCompactIconBtn(drawAudioIcon(isMuted)) {
+            if (isTransitioning) return@makeCompactIconBtn
             isMuted = !isMuted
             getSharedPreferences("hina_prefs", Context.MODE_PRIVATE).edit()
                 .putBoolean("title_video_muted", isMuted)
                 .apply()
             audioIconView.setImageBitmap(drawAudioIcon(isMuted))
-            applyVideoAudioState()
+            applyAudioVolume()
         }
         audioIconView = audioBtnWrap.getChildAt(0) as ImageView
         btnRow.addView(audioBtnWrap)
 
         // Nut Cai dat nhanh
         btnRow.addView(makeCompactIconBtn(drawGearIcon()) {
+            if (isTransitioning) return@makeCompactIconBtn
             showQuickSettingsDialog()
         }.apply {
             (layoutParams as LinearLayout.LayoutParams).marginEnd = 0
@@ -507,7 +564,6 @@ class TitleLoginActivity : AppCompatActivity(), TextureView.SurfaceTextureListen
                 .withEndAction {
                     rootFrame.removeView(introOverlay)
                     introFinished = true
-                    applyVideoAudioState()
                 }
                 .start()
         }, 3050L)
@@ -515,8 +571,8 @@ class TitleLoginActivity : AppCompatActivity(), TextureView.SurfaceTextureListen
         uiHandler.postDelayed({
             if (isFinishing || isDestroyed) return@postDelayed
             introFinished = true
-            applyVideoAudioState()
             revealTitleHud()
+            fadeAudioTo(1f, 900L)
         }, 3450L)
     }
 
@@ -557,23 +613,45 @@ class TitleLoginActivity : AppCompatActivity(), TextureView.SurfaceTextureListen
             .start()
     }
 
+    // Chuyen canh 3 giay: man hinh toi dan sang den + nhac nho dan ve 0 roi vao sanh chinh
     private fun launchMainWithAnim() {
         isTransitioning = true
         startPulseAnim?.cancel()
+
         startBarContainer.animate()
-            .scaleX(1.04f)
-            .scaleY(1.04f)
-            .alpha(0.18f)
-            .setDuration(180L)
+            .scaleX(1.05f)
+            .scaleY(1.05f)
+            .alpha(0f)
+            .setDuration(350L)
+            .setInterpolator(DecelerateInterpolator())
             .start()
 
-        uiHandler.postDelayed({
-            if (isFinishing || isDestroyed) return@postDelayed
+        transitionBlackOverlay.animate().cancel()
+        transitionBlackOverlay.visibility = View.VISIBLE
+        transitionBlackOverlay.alpha = 0f
+        transitionBlackOverlay.animate()
+            .alpha(1f)
+            .setDuration(2400L)
+            .setInterpolator(AccelerateDecelerateInterpolator())
+            .start()
+
+        fadeAudioTo(0f, 2750L)
+
+        pendingEnterRunnable?.let { uiHandler.removeCallbacks(it) }
+        val enterTask = Runnable {
+            if (isFinishing || isDestroyed) return@Runnable
+            try {
+                if (bgmPlayer?.isPlaying == true) bgmPlayer?.pause()
+                if (mediaPlayer?.isPlaying == true) mediaPlayer?.pause()
+            } catch (_: Exception) {}
+
             val intent = Intent(this, MainActivity::class.java)
             startActivity(intent)
             @Suppress("DEPRECATION")
             overridePendingTransition(android.R.anim.fade_in, android.R.anim.fade_out)
-        }, 200L)
+        }
+        pendingEnterRunnable = enterTask
+        uiHandler.postDelayed(enterTask, ENTER_TRANSITION_MS)
     }
 
     private fun refreshAccountChip() {
@@ -768,6 +846,115 @@ class TitleLoginActivity : AppCompatActivity(), TextureView.SurfaceTextureListen
     }
 
     // =========================================================================
+    // NHAC NEN MAN HINH CHO (assets/title_screen/*.mp3|.ogg|.wav|.m4a)
+    // =========================================================================
+    private fun findTitleMusicAsset(): String? {
+        val folders = arrayOf("title_screen", "title_music")
+        for (folder in folders) {
+            val list = try { assets.list(folder) } catch (_: Exception) { null } ?: continue
+            val hit = list.sorted().firstOrNull { n ->
+                val low = n.lowercase()
+                low.endsWith(".mp3") || low.endsWith(".ogg") || low.endsWith(".wav") ||
+                    low.endsWith(".m4a") || low.endsWith(".aac") || low.endsWith(".flac")
+            }
+            if (hit != null) return "$folder/$hit"
+        }
+        return null
+    }
+
+    private fun initTitleMusic() {
+        val assetPath = findTitleMusicAsset() ?: return
+        releaseBgmPlayer()
+        try {
+            val mp = MediaPlayer()
+            var bound = false
+            try {
+                assets.openFd(assetPath).use { afd ->
+                    mp.setDataSource(afd.fileDescriptor, afd.startOffset, afd.length)
+                    bound = true
+                }
+            } catch (_: Exception) {}
+
+            if (!bound) {
+                val verStamp = try {
+                    @Suppress("DEPRECATION")
+                    packageManager.getPackageInfo(packageName, 0).lastUpdateTime
+                } catch (_: Exception) {
+                    0L
+                }
+                val cached = File(cacheDir, "hina_title_bgm_${verStamp}_${assetPath.substringAfterLast('/')}")
+                if (!cached.exists() || cached.length() == 0L) {
+                    cacheDir.listFiles { f -> f.name.startsWith("hina_title_bgm_") }?.forEach { it.delete() }
+                    assets.open(assetPath).use { inp ->
+                        FileOutputStream(cached).use { fos -> inp.copyTo(fos) }
+                    }
+                }
+                mp.setDataSource(cached.absolutePath)
+            }
+
+            mp.isLooping = true
+            mp.setVolume(0f, 0f)
+            mp.setOnPreparedListener { player ->
+                player.isLooping = true
+                applyAudioVolume()
+                if (!isTransitioning) {
+                    player.start()
+                }
+            }
+            mp.setOnErrorListener { _, what, extra ->
+                HinaLogger.log("TITLE", "Lỗi phát nhạc chờ ($assetPath): what=$what extra=$extra")
+                true
+            }
+            mp.prepareAsync()
+            bgmPlayer = mp
+        } catch (e: Exception) {
+            HinaLogger.log("TITLE", "Lỗi mở nhạc chờ: ${e.message}")
+            releaseBgmPlayer()
+        }
+    }
+
+    private fun applyAudioVolume() {
+        val effective = if (!introFinished || isMuted) 0f else currentAudioGain.coerceIn(0f, 1f)
+        try {
+            if (hasDedicatedBgm && bgmPlayer != null) {
+                mediaPlayer?.setVolume(0f, 0f)
+                bgmPlayer?.setVolume(effective, effective)
+            } else {
+                mediaPlayer?.setVolume(effective, effective)
+            }
+        } catch (_: Exception) {}
+    }
+
+    private fun fadeAudioTo(targetGain: Float, durationMs: Long) {
+        audioFadeAnim?.cancel()
+        val startGain = currentAudioGain.coerceIn(0f, 1f)
+        val endGain = targetGain.coerceIn(0f, 1f)
+        if (durationMs <= 0L) {
+            currentAudioGain = endGain
+            applyAudioVolume()
+            return
+        }
+        audioFadeAnim = ValueAnimator.ofFloat(startGain, endGain).apply {
+            duration = durationMs
+            interpolator = DecelerateInterpolator()
+            addUpdateListener { anim ->
+                currentAudioGain = anim.animatedValue as Float
+                applyAudioVolume()
+            }
+            start()
+        }
+    }
+
+    private fun releaseBgmPlayer() {
+        val mp = bgmPlayer
+        bgmPlayer = null
+        if (mp != null) {
+            try { mp.stop() } catch (_: Exception) {}
+            try { mp.release() } catch (_: Exception) {}
+        }
+    }
+
+    // =========================================================================
     // ICON VECTOR VE NET MANH DONG BO MAU XANH NAVY BLUE ARCHIVE
     // =========================================================================
     private fun drawCloudIcon(): Bitmap {
@@ -861,11 +1048,6 @@ class TitleLoginActivity : AppCompatActivity(), TextureView.SurfaceTextureListen
 
     override fun onSurfaceTextureUpdated(surface: SurfaceTexture) {}
 
-    private fun applyVideoAudioState() {
-        val vol = if (!introFinished || isMuted) 0f else 1f
-        try { mediaPlayer?.setVolume(vol, vol) } catch (_: Exception) {}
-    }
-
     private fun startTitleVideo(surfaceTexture: SurfaceTexture, viewW: Int, viewH: Int) {
         val assetPath = findTitleVideoAsset() ?: return
         releaseVideoPlayer()
@@ -901,8 +1083,7 @@ class TitleLoginActivity : AppCompatActivity(), TextureView.SurfaceTextureListen
 
             mp.setSurface(surf)
             mp.isLooping = true
-            val vol = if (!introFinished || isMuted) 0f else 1f
-            mp.setVolume(vol, vol)
+            mp.setVolume(0f, 0f)
             mp.setOnVideoSizeChangedListener { _, vw, vh ->
                 videoW = vw
                 videoH = vh
@@ -913,7 +1094,7 @@ class TitleLoginActivity : AppCompatActivity(), TextureView.SurfaceTextureListen
                 videoH = player.videoHeight
                 player.isLooping = true
                 updateVideoTransform(videoView.width.coerceAtLeast(viewW), videoView.height.coerceAtLeast(viewH))
-                applyVideoAudioState()
+                applyAudioVolume()
                 player.start()
             }
             mp.setOnErrorListener { _, what, extra ->
@@ -977,7 +1158,19 @@ class TitleLoginActivity : AppCompatActivity(), TextureView.SurfaceTextureListen
     override fun onResume() {
         super.onResume()
         enableImmersiveMode()
+        pendingEnterRunnable?.let { uiHandler.removeCallbacks(it) }
+        pendingEnterRunnable = null
         isTransitioning = false
+
+        if (transitionBlackOverlay.visibility == View.VISIBLE) {
+            transitionBlackOverlay.animate().cancel()
+            transitionBlackOverlay.animate()
+                .alpha(0f)
+                .setDuration(420L)
+                .withEndAction { transitionBlackOverlay.visibility = View.GONE }
+                .start()
+        }
+
         if (introFinished) {
             startBarContainer.scaleX = 1f
             startBarContainer.scaleY = 1f
@@ -985,28 +1178,48 @@ class TitleLoginActivity : AppCompatActivity(), TextureView.SurfaceTextureListen
             startSlowStartBarPulse()
         }
         refreshAccountChip()
-        applyVideoAudioState()
+
         try {
             if (mediaPlayer != null && mediaPlayer?.isPlaying == false) {
                 mediaPlayer?.start()
             } else if (mediaPlayer == null && videoView.isAvailable && videoView.surfaceTexture != null) {
                 startTitleVideo(videoView.surfaceTexture!!, videoView.width, videoView.height)
             }
+            if (hasDedicatedBgm) {
+                if (bgmPlayer == null) {
+                    initTitleMusic()
+                } else if (bgmPlayer?.isPlaying == false) {
+                    bgmPlayer?.start()
+                }
+            }
         } catch (_: Exception) {}
+
+        if (introFinished) {
+            fadeAudioTo(1f, 700L)
+        } else {
+            applyAudioVolume()
+        }
     }
 
     override fun onPause() {
+        pendingEnterRunnable?.let { uiHandler.removeCallbacks(it) }
+        pendingEnterRunnable = null
         startPulseAnim?.cancel()
+        audioFadeAnim?.cancel()
         try {
             if (mediaPlayer?.isPlaying == true) mediaPlayer?.pause()
+            if (bgmPlayer?.isPlaying == true) bgmPlayer?.pause()
         } catch (_: Exception) {}
         super.onPause()
     }
 
     override fun onDestroy() {
+        pendingEnterRunnable?.let { uiHandler.removeCallbacks(it) }
         startPulseAnim?.cancel()
+        audioFadeAnim?.cancel()
         uiHandler.removeCallbacksAndMessages(null)
         releaseVideoPlayer()
+        releaseBgmPlayer()
         super.onDestroy()
     }
 
