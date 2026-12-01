@@ -1,12 +1,17 @@
 package com.hinalauncher
 
 import android.app.AlertDialog
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.system.Os
+import android.view.Gravity
 import android.view.KeyEvent
 import android.view.Surface
 import android.view.SurfaceHolder
@@ -17,8 +22,10 @@ import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import org.json.JSONObject
 import java.io.File
@@ -50,11 +57,13 @@ class GameActivity : AppCompatActivity(), SurfaceHolder.Callback {
 
     private var started = false
     private var logOverlayVisible = true
+    private var currentLogFile: File? = null
     private val uiHandler = Handler(Looper.getMainLooper())
 
     private lateinit var touchControls: TouchControlsView
     private lateinit var customButtons: CustomButtonsManager
     private lateinit var floatingMenu: HinaFloatingMenu
+    private lateinit var logPanel: LinearLayout
     private lateinit var logOverlay: ScrollView
     private lateinit var logText: TextView
 
@@ -86,20 +95,10 @@ class GameActivity : AppCompatActivity(), SurfaceHolder.Callback {
             onImmersiveRestore = { enableImmersiveMode() }
         )
 
-        logText = TextView(this).apply {
-            text = "Đang khởi tạo...\n"
-            textSize = 10.5f
-            typeface = Typeface.MONOSPACE
-            setTextColor(Color.parseColor("#E2E8F0"))
-        }
-        logOverlay = ScrollView(this).apply {
-            background = roundedBg("#B305080F", 10f, "#8038BDF8")
-            setPadding(dp(10), dp(8), dp(10), dp(8))
-            addView(logText)
-        }
-        root.addView(logOverlay, FrameLayout.LayoutParams(
+        logPanel = buildBlueArchiveLogPanel()
+        root.addView(logPanel, FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
-        ).apply { setMargins(dp(12), dp(12), dp(12), dp(12)) })
+        ).apply { setMargins(dp(16), dp(12), dp(16), dp(12)) })
 
         floatingMenu = HinaFloatingMenu(
             ctx = this,
@@ -127,6 +126,116 @@ class GameActivity : AppCompatActivity(), SurfaceHolder.Callback {
         }
 
         setContentView(root)
+    }
+
+    private fun buildBlueArchiveLogPanel(): LinearLayout {
+        val d = resources.displayMetrics.density
+        fun cardBg(fillHex: String, radiusDp: Float, strokeHex: String, strokeDp: Float = 1.2f) =
+            GradientDrawable().apply {
+                setColor(Color.parseColor(fillHex))
+                cornerRadius = radiusDp * d
+                setStroke((strokeDp * d).toInt().coerceAtLeast(1), Color.parseColor(strokeHex))
+            }
+
+        val topRadii = floatArrayOf(13f * d, 13f * d, 13f * d, 13f * d, 0f, 0f, 0f, 0f)
+        val bottomRadii = floatArrayOf(0f, 0f, 0f, 0f, 13f * d, 13f * d, 13f * d, 13f * d)
+
+        val panel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = cardBg("#EBFAFCFF", 14f, "#7DD3FC", 1.6f)
+            elevation = dp(6).toFloat()
+        }
+
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#EB2B3E5C"))
+                cornerRadii = topRadii
+            }
+            setPadding(dp(12), dp(6), dp(10), dp(6))
+
+            addView(TextView(this@GameActivity).apply {
+                text = "HINA ENGINE"
+                textSize = 12f
+                letterSpacing = 0.06f
+                setTypeface(null, Typeface.BOLD)
+                setTextColor(Color.WHITE)
+            })
+
+            addView(TextView(this@GameActivity).apply {
+                text = "NHẬT KÝ KHỞI CHẠY"
+                textSize = 9.5f
+                setTypeface(null, Typeface.BOLD)
+                setTextColor(Color.parseColor("#FDE047"))
+                background = cardBg("#1E293B", 6f, "#38BDF8", 1f)
+                setPadding(dp(7), dp(2), dp(7), dp(2))
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { marginStart = dp(8) }
+            })
+
+            addView(View(this@GameActivity).apply {
+                layoutParams = LinearLayout.LayoutParams(0, 1, 1f)
+            })
+
+            addView(TextView(this@GameActivity).apply {
+                text = "CHÉP LOG"
+                textSize = 10f
+                setTypeface(null, Typeface.BOLD)
+                setTextColor(Color.parseColor("#0F2942"))
+                gravity = Gravity.CENTER
+                background = cardBg("#5CD2FA", 6f, "#BAE6FD", 1f)
+                setPadding(dp(9), dp(3), dp(9), dp(3))
+                setOnClickListener {
+                    val full = try {
+                        currentLogFile?.takeIf { it.exists() }?.readText() ?: logText.text.toString()
+                    } catch (_: Exception) {
+                        logText.text.toString()
+                    }
+                    val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                    cm.setPrimaryClip(ClipData.newPlainText("HinaJvmLog", full))
+                    Toast.makeText(this@GameActivity, "Đã chép toàn bộ nhật ký!", Toast.LENGTH_SHORT).show()
+                }
+            })
+
+            addView(TextView(this@GameActivity).apply {
+                text = "ẨN"
+                textSize = 10f
+                setTypeface(null, Typeface.BOLD)
+                setTextColor(Color.WHITE)
+                gravity = Gravity.CENTER
+                background = cardBg("#64748B", 6f, "#CBD5E1", 1f)
+                setPadding(dp(9), dp(3), dp(9), dp(3))
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { marginStart = dp(6) }
+                setOnClickListener { setLogVisible(false) }
+            })
+        }
+
+        logText = TextView(this).apply {
+            text = "Đang khởi tạo Hina Engine...\n"
+            textSize = 10.5f
+            typeface = Typeface.MONOSPACE
+            setTextColor(Color.parseColor("#0F172A"))
+            setTextIsSelectable(true)
+            setLineSpacing(dp(2).toFloat(), 1f)
+        }
+
+        logOverlay = ScrollView(this).apply {
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#E6F8FAFC"))
+                cornerRadii = bottomRadii
+            }
+            setPadding(dp(12), dp(8), dp(12), dp(10))
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
+            addView(logText)
+        }
+
+        panel.addView(header)
+        panel.addView(logOverlay)
+        return panel
     }
 
     private fun openButtonEditor() {
@@ -202,7 +311,7 @@ class GameActivity : AppCompatActivity(), SurfaceHolder.Callback {
 
     private fun setLogVisible(show: Boolean) {
         logOverlayVisible = show
-        logOverlay.visibility = if (show) View.VISIBLE else View.GONE
+        logPanel.visibility = if (show) View.VISIBLE else View.GONE
         floatingMenu.syncLogVisible(show)
     }
 
@@ -229,6 +338,7 @@ class GameActivity : AppCompatActivity(), SurfaceHolder.Callback {
         val ramMb = intent.getIntExtra("ram_mb", 1024)
         val logFile = File(filesDir, "jvm_latest.log")
         logFile.writeText("")
+        currentLogFile = logFile
 
         Thread { tailLogLoop(logFile) }.start()
 
@@ -276,10 +386,19 @@ class GameActivity : AppCompatActivity(), SurfaceHolder.Callback {
                 val rawCp = File(verDir, "classpath.txt").readLines().filter { it.isNotBlank() }
                 val usesSdl3 = rawCp.any { File(it).name.lowercase().startsWith("lwjgl-sdl") }
 
+                val lwjgl34Dir = if (usesSdl3) ensureLwjgl34Natives() else null
+                val lwjgl34Count = lwjgl34Dir?.listFiles { f -> f.name.endsWith(".so") }?.size ?: 0
+                val lwjglLibPath = if (lwjgl34Dir != null && lwjgl34Count > 0) {
+                    "${lwjgl34Dir.absolutePath}:${nativeDir.absolutePath}"
+                } else {
+                    nativeDir.absolutePath
+                }
+
                 append(
                     "[GAME] Renderer: ${chosenGl.name} ($glModeTag) | " +
                         "Backend=${if (usesSdl3) "SDL3" else "GLFW"} | " +
-                        "JNA=${if (hasJnaSo) "OK" else "NO"} | FT=${if (hasFtSo) "OK" else "NO"} | SDL3_SO=${if (hasSdlSo) "OK" else "NO"}"
+                        "LWJGL34=$lwjgl34Count | JNA=${if (hasJnaSo) "OK" else "NO"} | " +
+                        "FT=${if (hasFtSo) "OK" else "NO"} | SDL3_SO=${if (hasSdlSo) "OK" else "NO"}"
                 )
 
                 val cp = if (usesSdl3) {
@@ -356,7 +475,14 @@ class GameActivity : AppCompatActivity(), SurfaceHolder.Callback {
                         )
                     )
                     if (javaMajor >= 21) {
-                        argsList.add("--enable-native-access=ALL-UNNAMED")
+                        argsList.addAll(
+                            listOf(
+                                "--enable-native-access=ALL-UNNAMED",
+                                "--add-opens=java.base/java.lang=ALL-UNNAMED",
+                                "--add-opens=java.base/java.nio=ALL-UNNAMED",
+                                "--add-opens=java.base/sun.misc=ALL-UNNAMED"
+                            )
+                        )
                     }
                     if (isFabric) {
                         argsList.add("-DFabricMcEmu= net.minecraft.client.main.Main ")
@@ -375,6 +501,16 @@ class GameActivity : AppCompatActivity(), SurfaceHolder.Callback {
                     )
                 }
 
+                if (usesSdl3) {
+                    argsList.addAll(
+                        listOf(
+                            "-Dorg.lwjgl.util.Debug=true",
+                            "-Dorg.lwjgl.util.DebugLoader=true",
+                            "-Dorg.lwjgl.system.stackSize=64"
+                        )
+                    )
+                }
+
                 argsList.addAll(
                     listOf(
                         "-Djava.home=${jre.jreHome}",
@@ -383,7 +519,7 @@ class GameActivity : AppCompatActivity(), SurfaceHolder.Callback {
                         "-Duser.language=en",
                         "-Djava.awt.headless=true",
                         "-Djava.net.preferIPv4Stack=true",
-                        "-Djava.library.path=${nativeDir.absolutePath}:${jre.archDir}",
+                        "-Djava.library.path=$lwjglLibPath:${jre.archDir}",
                         "-Djna.boot.library.path=${nativeDir.absolutePath}",
                         "-Djna.boot.library.name=jnidispatch",
                         "-Djna.nosys=false",
@@ -392,7 +528,7 @@ class GameActivity : AppCompatActivity(), SurfaceHolder.Callback {
                         "-Dminecraft.launcher.version=20240922",
                         "-Dpojav.path.minecraft=${gameDir.absolutePath}",
                         "-Dpojav.path.private.account=${gameDir.absolutePath}",
-                        "-Dorg.lwjgl.librarypath=${nativeDir.absolutePath}",
+                        "-Dorg.lwjgl.librarypath=$lwjglLibPath",
                         "-Dorg.lwjgl.opengl.libname=${chosenGl.name}",
                         "-Dorg.lwjgl.sdl.libname=libpojavexec.so",
                         "-Dorg.lwjgl.openal.libname=${openal?.name ?: "libopenal.so"}",
@@ -450,6 +586,24 @@ class GameActivity : AppCompatActivity(), SurfaceHolder.Callback {
         return out.sortedBy { if (it.name == "lwjgl-glfw-classes.jar") 0 else 1 }
     }
 
+    private fun ensureLwjgl34Natives(): File? {
+        val names = assets.list("lwjgl34")?.filter { it.endsWith(".so") }?.sorted() ?: emptyList()
+        if (names.isEmpty()) return null
+        val dir = File(filesDir, "runtimes/lwjgl34_native").apply { mkdirs() }
+        for (name in names) {
+            val f = File(dir, name)
+            assets.open("lwjgl34/$name").use { inp ->
+                FileOutputStream(f).use { fos -> inp.copyTo(fos) }
+            }
+            try {
+                Os.chmod(f.absolutePath, 0x1ED)
+            } catch (_: Exception) {
+                f.setExecutable(true, false)
+            }
+        }
+        return dir
+    }
+
     private fun tailLogLoop(logFile: File) {
         var lastLen = -1L
         var autoHidden = false
@@ -459,7 +613,7 @@ class GameActivity : AppCompatActivity(), SurfaceHolder.Callback {
             val len = logFile.length()
             if (len != lastLen) {
                 lastLen = len
-                val text = logFile.readLines().takeLast(140).joinToString("\n")
+                val text = logFile.readLines().takeLast(200).joinToString("\n")
                 val sawFrame = !autoHidden && text.contains("FIRST_FRAME")
                 if (sawFrame) autoHidden = true
                 runOnUiThread {
