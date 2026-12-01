@@ -11,6 +11,7 @@ import zipfile
 
 OUT_TAR = "app/src/main/assets/jre8/jre8-arm64.tar.xz"
 LWJGL_DIR = "app/src/main/assets/lwjgl3"
+LWJGL34_DIR = "app/src/main/assets/lwjgl34"
 JNI_DIR = "app/src/main/jniLibs/arm64-v8a"
 GEN_BRIDGE = "app/src/main/cpp/generated_bridge.c"
 JNA_AAR_URL = "https://repo1.maven.org/maven2/net/java/dev/jna/jna/5.12.1/jna-5.12.1.aar"
@@ -23,9 +24,9 @@ APK_REPOS = [
 MODERN_EXTRA_REPOS = [
     "MobileGL-Dev/MobileGlues-release",
     "MovTery/ZalithLauncher2",
+    "MojoLauncher/MojoLauncher",
     "MovTery/ZalithLauncher",
     "FCL-Team/FoldCraftLauncher",
-    "MojoLauncher/MojoLauncher",
 ]
 KEEP_SO = (
     "libgl4es", "libmobileglues", "liblwjgl", "libopenal", "libjemalloc",
@@ -480,14 +481,15 @@ def fetch_jna_android():
     return os.path.exists(dst) and is_arm64_elf(dst)
 
 
-def save_verified_arm64_so(zf, member_name, dst_name):
-    dst = os.path.join(JNI_DIR, dst_name)
+def save_verified_arm64_so(zf, member_name, target_dir, dst_name):
+    os.makedirs(target_dir, exist_ok=True)
+    dst = os.path.join(target_dir, dst_name)
     tmp = dst + ".tmp"
     with zf.open(member_name) as src, open(tmp, "wb") as out:
         shutil.copyfileobj(src, out)
     if is_arm64_elf(tmp):
         os.replace(tmp, dst)
-        print(f"[OK] Bundled modern native {dst_name} ({os.path.getsize(dst) / 1024:.0f} KB)")
+        print(f"[OK] Bundled modern native {os.path.basename(target_dir)}/{dst_name} ({os.path.getsize(dst) / 1024:.0f} KB)")
         return True
     try:
         os.remove(tmp)
@@ -496,16 +498,25 @@ def save_verified_arm64_so(zf, member_name, dst_name):
     return False
 
 
-def scan_archive_for_modern_libs(archive_path, want_mg, want_ft, want_sdl):
+def scan_archive_for_modern_libs(archive_path, want_mg, want_ft, want_sdl, want_lwjgl34):
     got_mg = not want_mg
     got_ft = not want_ft
     got_sdl = not want_sdl
+    got_l34 = not want_lwjgl34
     try:
         with zipfile.ZipFile(archive_path) as zf:
             entries = sorted(
                 zf.infolist(),
                 key=lambda i: 0 if ("arm64-v8a" in i.filename.lower() or "aarch64" in i.filename.lower()) else 1,
             )
+
+            has_34_hint = any(
+                "3.4" in i.filename.lower() or "sdl" in os.path.basename(i.filename).lower()
+                for i in entries
+                if "lwjgl" in i.filename.lower() or "sdl3" in i.filename.lower()
+            )
+
+            lwjgl_arm64_members = []
             for info in entries:
                 n = info.filename
                 low_n = n.lower()
@@ -515,19 +526,38 @@ def scan_archive_for_modern_libs(archive_path, want_mg, want_ft, want_sdl):
                     continue
                 base = os.path.basename(low_n)
                 if not got_mg and "mobileglues" in base:
-                    if save_verified_arm64_so(zf, n, "libmobileglues.so"):
+                    if save_verified_arm64_so(zf, n, JNI_DIR, "libmobileglues.so"):
                         got_mg = True
                 elif not got_ft and base == "liblwjgl_freetype.so":
-                    if save_verified_arm64_so(zf, n, "liblwjgl_freetype.so"):
+                    if save_verified_arm64_so(zf, n, JNI_DIR, "liblwjgl_freetype.so"):
                         got_ft = True
                 elif not got_sdl and base == "libsdl3.so":
-                    if save_verified_arm64_so(zf, n, "libSDL3.so"):
+                    if save_verified_arm64_so(zf, n, JNI_DIR, "libSDL3.so"):
                         got_sdl = True
-                if got_mg and got_ft and got_sdl:
-                    break
+
+                if not got_l34 and base.startswith("liblwjgl"):
+                    lwjgl_arm64_members.append((n, os.path.basename(n)))
+
+            if not got_l34 and lwjgl_arm64_members:
+                core_member = next((m for m, b in lwjgl_arm64_members if b.lower() == "liblwjgl.so"), None)
+                is_modern_lwjgl = has_34_hint
+                if core_member and not is_modern_lwjgl:
+                    try:
+                        data = zf.read(core_member)
+                        if b"3.4." in data or b"org/lwjgl/sdl" in data:
+                            is_modern_lwjgl = True
+                    except Exception:
+                        pass
+                if is_modern_lwjgl:
+                    saved = 0
+                    for m, b in lwjgl_arm64_members:
+                        if save_verified_arm64_so(zf, m, LWJGL34_DIR, b):
+                            saved += 1
+                    if saved > 0:
+                        got_l34 = True
     except Exception as e:
         print(f"[WARN] Could not inspect archive {os.path.basename(archive_path)}: {e}")
-    return got_mg, got_ft, got_sdl
+    return got_mg, got_ft, got_sdl, got_l34
 
 
 def fetch_modern_extras():
@@ -535,12 +565,13 @@ def fetch_modern_extras():
     has_mg = os.path.exists(os.path.join(JNI_DIR, "libmobileglues.so"))
     has_ft = os.path.exists(os.path.join(JNI_DIR, "liblwjgl_freetype.so"))
     has_sdl = os.path.exists(os.path.join(JNI_DIR, "libSDL3.so"))
+    has_l34 = os.path.exists(os.path.join(LWJGL34_DIR, "liblwjgl.so"))
 
-    if has_mg and has_ft and has_sdl:
+    if has_mg and has_ft and has_sdl and has_l34:
         return
 
     for repo in MODERN_EXTRA_REPOS:
-        if has_mg and has_ft and has_sdl:
+        if has_mg and has_ft and has_sdl and has_l34:
             break
         print(f"[INFO] Checking modern libs in {repo}...")
         try:
@@ -550,7 +581,7 @@ def fetch_modern_extras():
             continue
 
         for rel in rels[:3]:
-            if has_mg and has_ft and has_sdl:
+            if has_mg and has_ft and has_sdl and has_l34:
                 break
             cands = []
             for a in rel.get("assets", []):
@@ -565,7 +596,7 @@ def fetch_modern_extras():
             cands.sort()
 
             for _, aname, url, kind in cands[:2]:
-                if has_mg and has_ft and has_sdl:
+                if has_mg and has_ft and has_sdl and has_l34:
                     break
                 with tempfile.TemporaryDirectory() as td:
                     dl_path = os.path.join(td, aname)
@@ -579,20 +610,25 @@ def fetch_modern_extras():
                                 has_mg = True
                                 print(f"[OK] Bundled libmobileglues.so ({os.path.getsize(dst) / 1024:.0f} KB)")
                         else:
-                            g_mg, g_ft, g_sdl = scan_archive_for_modern_libs(
+                            g_mg, g_ft, g_sdl, g_l34 = scan_archive_for_modern_libs(
                                 dl_path,
                                 want_mg=not has_mg,
                                 want_ft=not has_ft,
                                 want_sdl=not has_sdl,
+                                want_lwjgl34=not has_l34,
                             )
                             has_mg = has_mg or g_mg
                             has_ft = has_ft or g_ft
                             has_sdl = has_sdl or g_sdl
+                            has_l34 = has_l34 or g_l34
                     except Exception as e:
                         print(f"[WARN] Failed {aname}: {e}")
 
     final_sos = sorted(f for f in os.listdir(JNI_DIR) if f.endswith(".so"))
     print(f"[INFO] Final arm64-v8a libs ({len(final_sos)}): {', '.join(final_sos)}")
+    if os.path.isdir(LWJGL34_DIR):
+        l34_sos = sorted(f for f in os.listdir(LWJGL34_DIR) if f.endswith(".so"))
+        print(f"[INFO] Final assets/lwjgl34 libs ({len(l34_sos)}): {', '.join(l34_sos)}")
     if not has_mg:
         print("[WARN] libmobileglues.so was not found; falling back to GL4ES only.")
 
