@@ -6,6 +6,7 @@ add_library(pojavexec SHARED
     hina_egl_bridge.c
     hina_sdl_bridge.c
     generated_bridge.c
+    generated_lwjgl34_shim.c
 )
 
 find_library(log-lib log)
