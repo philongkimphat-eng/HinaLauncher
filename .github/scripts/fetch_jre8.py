@@ -16,8 +16,10 @@ BOOTSTRAP_JAR = "app/src/main/assets/hina_bootstrap.jar"
 JNI_DIR = "app/src/main/jniLibs/arm64-v8a"
 GEN_BRIDGE = "app/src/main/cpp/generated_bridge.c"
 GEN_LWJGL34_SHIM = "app/src/main/cpp/generated_lwjgl34_shim.c"
+SDL_BRIDGE_C = "app/src/main/cpp/hina_sdl_bridge.c"
 JNA_AAR_URL = "https://repo1.maven.org/maven2/net/java/dev/jna/jna/5.12.1/jna-5.12.1.aar"
 LWJGL34_CORE_URL = "https://repo1.maven.org/maven2/org/lwjgl/lwjgl/3.4.3/lwjgl-3.4.3.jar"
+LWJGL34_SDL_URL = "https://repo1.maven.org/maven2/org/lwjgl/lwjgl-sdl/3.4.3/lwjgl-sdl-3.4.3.jar"
 TOKEN = os.environ.get("GITHUB_TOKEN", "")
 APK_REPOS = [
     "PojavLauncherTeam/PojavLauncher",
@@ -533,6 +535,63 @@ def list_defined_jni_symbols(so_path):
     return syms
 
 
+def list_defined_sdl_symbols(c_path):
+    syms = set()
+    if not os.path.exists(c_path):
+        return syms
+    try:
+        with open(c_path, "r", encoding="utf-8") as f:
+            content = f.read()
+        for m in re.finditer(r"SDL_API[^;{}]*?\b(SDL_[A-Za-z0-9_]+)\s*\(", content):
+            syms.add(m.group(1))
+    except OSError:
+        pass
+    return syms
+
+
+def collect_sdl3_fallback_stubs():
+    defined = list_defined_sdl_symbols(SDL_BRIDGE_C)
+    required = set()
+    with tempfile.TemporaryDirectory() as td:
+        sdl_jar = os.path.join(td, "lwjgl-sdl-3.4.3.jar")
+        try:
+            print("[INFO] Downloading lwjgl-sdl-3.4.3.jar from Maven Central to auto-fill missing SDL3 symbols...")
+            download(LWJGL34_SDL_URL, sdl_jar)
+            with zipfile.ZipFile(sdl_jar) as zf:
+                fn_cls = sorted(
+                    n[:-6].replace("/", ".")
+                    for n in zf.namelist()
+                    if n.endswith("$Functions.class") and n.startswith("org/lwjgl/sdl/")
+                )
+            for i in range(0, len(fn_cls), 40):
+                batch = fn_cls[i:i + 40]
+                res = subprocess.run(["javap", "-c", "-p", "-v", "-cp", sdl_jar] + batch, capture_output=True, text=True)
+                if res.returncode != 0:
+                    continue
+                for ln in res.stdout.splitlines():
+                    if "String" in ln and "SDL_" in ln:
+                        m = re.search(r"//\s*(?:String\s+)?(SDL_[A-Za-z0-9_]+)\s*$", ln)
+                        if m:
+                            s = m.group(1)
+                            if any(ch.islower() for ch in s[4:]):
+                                required.add(s)
+        except Exception as e:
+            print(f"[WARN] Could not inspect lwjgl-sdl-3.4.3.jar: {e}")
+
+    for must_have in (
+        "SDL_GetLogPriority", "SDL_ResetLogPriorities", "SDL_SetLogPriorityPrefix",
+        "SDL_GetDefaultLogOutputFunction", "SDL_GetLogOutputFunction",
+        "SDL_Log", "SDL_LogTrace", "SDL_LogVerbose", "SDL_LogDebug", "SDL_LogInfo",
+        "SDL_LogWarn", "SDL_LogError", "SDL_LogCritical", "SDL_LogMessage", "SDL_LogMessageV",
+    ):
+        required.add(must_have)
+
+    missing = sorted(s for s in required if s not in defined)
+    stub_lines = [f'__attribute__((visibility("default"))) intptr_t {s}(void) {{ return 0; }}' for s in missing]
+    print(f"[OK] SDL3 symbol audit: {len(defined)} implemented in hina_sdl_bridge.c, {len(missing)} auto-stubbed")
+    return stub_lines
+
+
 def emit_lwjgl34_jni_trampoline(sym, typed_args, ret_desc):
     if not typed_args or typed_args[-1][0] != "jlong":
         return None
@@ -899,13 +958,15 @@ def generate_lwjgl34_shim_c():
             emitted_lines.append(req_code)
             generated_names.append(req_label)
 
+    sdl_stubs = collect_sdl3_fallback_stubs()
+
     os.makedirs(os.path.dirname(GEN_LWJGL34_SHIM), exist_ok=True)
     with open(GEN_LWJGL34_SHIM, "w", encoding="utf-8") as f:
-        f.write("\n".join(header_lines + emitted_lines) + "\n")
+        f.write("\n".join(header_lines + emitted_lines + ["", "/* Auto-generated SDL3 fallback stubs */"] + sdl_stubs) + "\n")
     preview = ", ".join(generated_names[:25])
     if len(generated_names) > 25:
         preview += f", ... (+{len(generated_names) - 25} more)"
-    print(f"[OK] Generated {GEN_LWJGL34_SHIM} ({len(emitted_lines)} delta symbols: {preview})")
+    print(f"[OK] Generated {GEN_LWJGL34_SHIM} ({len(emitted_lines)} JNI delta + {len(sdl_stubs)} SDL3 stubs: {preview})")
     if unhandled_names:
         print(f"[INFO] Unhandled LWJGL 3.4.3 symbols ({len(unhandled_names)}): {', '.join(unhandled_names[:25])}")
 
