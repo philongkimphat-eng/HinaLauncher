@@ -7,7 +7,9 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.view.Gravity
+import android.view.View
 import android.view.ViewGroup
 import android.view.Window
 import android.widget.*
@@ -29,7 +31,7 @@ internal object HinaLogger {
 
     fun log(tag: String, msg: String) {
         val text = synchronized(lines) {
-            if (lines.size >= 400) lines.removeAt(0)
+            if (lines.size >= 600) lines.removeAt(0)
             lines.add("[${fmt.format(Date())}] [$tag] $msg")
             lines.joinToString("\n")
         }
@@ -39,6 +41,8 @@ internal object HinaLogger {
     fun fullText(): String = synchronized(lines) {
         if (lines.isEmpty()) "Chưa có nhật ký nào. Hãy bấm TẢI & CHƠI để kiểm tra." else lines.joinToString("\n")
     }
+
+    fun lineCount(): Int = synchronized(lines) { lines.size }
 
     fun clear() {
         synchronized(lines) { lines.clear() }
@@ -51,60 +55,189 @@ internal fun showConsoleDialog(activity: Activity) {
     dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
     dialog.window?.setBackgroundDrawableResource(android.R.color.transparent)
 
-    val box = LinearLayout(activity).apply {
-        orientation = LinearLayout.VERTICAL
-        background = activity.roundedBg("#F20A0F18", 14f, "#8038BDF8")
-        setPadding(activity.dp(14), activity.dp(12), activity.dp(14), activity.dp(12))
+    val density = activity.resources.displayMetrics.density
+    fun px(v: Int): Int = (v * density).toInt()
+
+    fun cardBg(fillHex: String, radiusDp: Float, strokeHex: String, strokeDp: Float = 1.1f): GradientDrawable {
+        return GradientDrawable().apply {
+            setColor(Color.parseColor(fillHex))
+            cornerRadius = radiusDp * density
+            setStroke((strokeDp * density).toInt().coerceAtLeast(1), Color.parseColor(strokeHex))
+        }
     }
 
-    fun smallBtn(label: String, bgHex: String, onClick: () -> Unit) = Button(activity).apply {
-        text = label; textSize = 11.5f; setTextColor(Color.WHITE)
+    fun topBg(fillHex: String, radiusDp: Float): GradientDrawable {
+        val r = radiusDp * density
+        return GradientDrawable().apply {
+            setColor(Color.parseColor(fillHex))
+            cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)
+        }
+    }
+
+    fun bottomBg(fillHex: String, radiusDp: Float): GradientDrawable {
+        val r = radiusDp * density
+        return GradientDrawable().apply {
+            setColor(Color.parseColor(fillHex))
+            cornerRadii = floatArrayOf(0f, 0f, 0f, 0f, r, r, r, r)
+        }
+    }
+
+    fun makeDot(hex: String): View = View(activity).apply {
+        background = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(Color.parseColor(hex))
+        }
+        layoutParams = LinearLayout.LayoutParams(px(8), px(8)).apply { marginStart = px(5) }
+    }
+
+    fun toolBtn(label: String, bgHex: String, fgHex: String, strokeHex: String, onClick: () -> Unit) = Button(activity).apply {
+        text = label
+        textSize = 11f
+        setTextColor(Color.parseColor(fgHex))
         setTypeface(null, Typeface.BOLD)
-        background = activity.roundedBg(bgHex, 8f); backgroundTintList = null
-        setPadding(activity.dp(10), 0, activity.dp(10), 0)
+        background = cardBg(bgHex, 8f, strokeHex, 1.1f)
+        backgroundTintList = null
+        minWidth = 0
+        minimumWidth = 0
+        setPadding(px(11), 0, px(11), 0)
         layoutParams = LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT, activity.dp(32)
-        ).apply { marginStart = activity.dp(6) }
+            ViewGroup.LayoutParams.WRAP_CONTENT, px(30)
+        ).apply { marginEnd = px(6) }
         setOnClickListener { onClick() }
+    }
+
+    // Khung cua so Blue Archive
+    val windowBox = LinearLayout(activity).apply {
+        orientation = LinearLayout.VERTICAL
+        background = cardBg("#FAFCFF", 14f, "#7DD3FC", 1.6f)
+        elevation = px(8).toFloat()
+    }
+
+    // Thanh tieu de xanh navy dong bo voi HINA EXPLORER
+    val titleBar = LinearLayout(activity).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        background = topBg("#2B3E5C", 13f)
+        setPadding(px(12), px(7), px(10), px(7))
+
+        addView(TextView(activity).apply {
+            text = "HINA CONSOLE"
+            textSize = 12.5f
+            letterSpacing = 0.06f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.WHITE)
+        })
+
+        addView(TextView(activity).apply {
+            text = "NHẬT KÝ HỆ THỐNG"
+            textSize = 9.5f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.parseColor("#FDE047"))
+            background = cardBg("#1E293B", 6f, "#38BDF8", 1f)
+            setPadding(px(7), px(2), px(7), px(2))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { marginStart = px(8) }
+        })
+
+        addView(View(activity).apply {
+            layoutParams = LinearLayout.LayoutParams(0, 1, 1f)
+        })
+
+        addView(makeDot("#38BDF8"))
+        addView(makeDot("#FDE047"))
+        addView(TextView(activity).apply {
+            text = "✕"
+            textSize = 12f
+            gravity = Gravity.CENTER
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.WHITE)
+            background = cardBg("#EF4444", 7f, "#FCA5A5", 1f)
+            layoutParams = LinearLayout.LayoutParams(px(28), px(24)).apply { marginStart = px(8) }
+            setOnClickListener { dialog.dismiss() }
+        })
     }
 
     val logView = TextView(activity).apply {
         text = HinaLogger.fullText()
         textSize = 11f
         typeface = Typeface.MONOSPACE
-        setTextColor(Color.parseColor("#E2E8F0"))
+        setTextColor(Color.parseColor("#1E293B"))
         setTextIsSelectable(true)
+        setLineSpacing(px(2).toFloat(), 1f)
     }
 
     val scroll = ScrollView(activity).apply {
-        background = activity.roundedBg("#FF05080F", 10f, "#40334155")
-        setPadding(activity.dp(10), activity.dp(8), activity.dp(10), activity.dp(8))
+        setBackgroundColor(Color.parseColor("#FFFFFF"))
+        setPadding(px(12), px(10), px(12), px(10))
         layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
         addView(logView)
     }
 
-    val topBar = LinearLayout(activity).apply {
-        orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
-        setPadding(0, 0, 0, activity.dp(8))
-        addView(activity.mkText("CONSOLE LOG • HINA ENGINE", 13f, "#38BDF8", true).apply {
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        })
-        addView(smallBtn("Chép", "#1E3A5F") {
+    val lineCountLabel = TextView(activity).apply {
+        text = "${HinaLogger.lineCount()} dòng nhật ký"
+        textSize = 10.5f
+        setTypeface(null, Typeface.BOLD)
+        setTextColor(Color.parseColor("#0284C7"))
+    }
+
+    val actionBar = LinearLayout(activity).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        setBackgroundColor(Color.parseColor("#F1F5F9"))
+        setPadding(px(10), px(6), px(10), px(6))
+
+        addView(toolBtn("Chép nhật ký", "#5CD2FA", "#0F2942", "#0284C7") {
             val cm = activity.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
             cm.setPrimaryClip(ClipData.newPlainText("HinaLog", HinaLogger.fullText()))
             Toast.makeText(activity, "Đã sao chép nhật ký!", Toast.LENGTH_SHORT).show()
         })
-        addView(smallBtn("Xóa", "#475569") { HinaLogger.clear() })
-        addView(smallBtn("Đóng", "#991B1B") { dialog.dismiss() })
+        addView(toolBtn("Cuộn cuối", "#EFF6FF", "#0369A1", "#7DD3FC") {
+            scroll.post { scroll.fullScroll(ScrollView.FOCUS_DOWN) }
+        })
+        addView(toolBtn("Xóa", "#FEE2E2", "#B91C1C", "#FCA5A5") {
+            HinaLogger.clear()
+        })
+        addView(View(activity).apply {
+            layoutParams = LinearLayout.LayoutParams(0, 1, 1f)
+        })
+        addView(lineCountLabel)
     }
 
-    box.addView(topBar)
-    box.addView(scroll)
-    dialog.setContentView(box)
+    val divider1 = View(activity).apply {
+        setBackgroundColor(Color.parseColor("#CBD5E1"))
+        layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, px(1).coerceAtLeast(1))
+    }
+
+    val divider2 = View(activity).apply {
+        setBackgroundColor(Color.parseColor("#CBD5E1"))
+        layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, px(1).coerceAtLeast(1))
+    }
+
+    val footer = LinearLayout(activity).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        background = bottomBg("#F1F5F9", 13f)
+        setPadding(px(12), px(5), px(12), px(5))
+        addView(TextView(activity).apply {
+            text = "Hina Engine • Chạm giữ văn bản để chọn hoặc bấm Chép nhật ký"
+            textSize = 10f
+            setTextColor(Color.parseColor("#64748B"))
+        })
+    }
+
+    windowBox.addView(titleBar)
+    windowBox.addView(actionBar)
+    windowBox.addView(divider1)
+    windowBox.addView(scroll)
+    windowBox.addView(divider2)
+    windowBox.addView(footer)
+    dialog.setContentView(windowBox)
 
     HinaLogger.onUpdate = { full ->
         activity.runOnUiThread {
             logView.text = full
+            lineCountLabel.text = "${HinaLogger.lineCount()} dòng nhật ký"
             scroll.post { scroll.fullScroll(ScrollView.FOCUS_DOWN) }
         }
     }
