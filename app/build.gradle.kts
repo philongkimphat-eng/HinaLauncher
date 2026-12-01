@@ -11,10 +11,22 @@ android {
         applicationId = "com.hinalauncher"
         minSdk = 24
         targetSdk = 34
-        versionCode = 6
-        versionName = "0.5.1-alpha"
+        versionCode = 7
+        versionName = "0.6.0-alpha"
         ndk {
             abiFilters += listOf("arm64-v8a")
+        }
+    }
+
+    val fixedKeystore = file("hina-debug.jks")
+    signingConfigs {
+        getByName("debug") {
+            if (fixedKeystore.exists()) {
+                storeFile = fixedKeystore
+                storePassword = System.getenv("HINA_STORE_PASS") ?: "hinalauncher"
+                keyAlias = System.getenv("HINA_KEY_ALIAS") ?: "hina"
+                keyPassword = System.getenv("HINA_KEY_PASS") ?: "hinalauncher"
+            }
         }
     }
 
