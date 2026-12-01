@@ -4,6 +4,7 @@ project("pojavexec" C)
 add_library(pojavexec SHARED
     hina_jvm.c
     hina_egl_bridge.c
+    hina_sdl_bridge.c
     generated_bridge.c
 )
 
