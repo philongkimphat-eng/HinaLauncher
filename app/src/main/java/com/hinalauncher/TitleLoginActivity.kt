@@ -41,6 +41,10 @@ import java.io.FileOutputStream
 
 class TitleLoginActivity : AppCompatActivity(), TextureView.SurfaceTextureListener {
 
+    companion object {
+        private var introPlayedThisLaunch = false
+    }
+
     private val uiHandler = Handler(Looper.getMainLooper())
     private var mediaPlayer: MediaPlayer? = null
     private var videoSurface: Surface? = null
@@ -49,7 +53,9 @@ class TitleLoginActivity : AppCompatActivity(), TextureView.SurfaceTextureListen
     private var videoH = 0
     private var isMuted = false
     private var isTransitioning = false
+    private var introFinished = false
 
+    private lateinit var rootFrame: FrameLayout
     private lateinit var videoView: TextureView
     private lateinit var topBar: LinearLayout
     private lateinit var brandBadge: LinearLayout
@@ -67,7 +73,7 @@ class TitleLoginActivity : AppCompatActivity(), TextureView.SurfaceTextureListen
         isMuted = getSharedPreferences("hina_prefs", Context.MODE_PRIVATE)
             .getBoolean("title_video_muted", false)
 
-        val root = FrameLayout(this).apply {
+        rootFrame = FrameLayout(this).apply {
             background = GradientDrawable(
                 GradientDrawable.Orientation.TL_BR,
                 intArrayOf(
@@ -86,10 +92,10 @@ class TitleLoginActivity : AppCompatActivity(), TextureView.SurfaceTextureListen
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
         }
-        root.addView(videoView)
+        rootFrame.addView(videoView)
 
         // Lop gradient nhe tren/duoi de thanh START va nut goc tren luon doc ro
-        root.addView(View(this).apply {
+        rootFrame.addView(View(this).apply {
             background = GradientDrawable(
                 GradientDrawable.Orientation.TOP_BOTTOM,
                 intArrayOf(
@@ -105,10 +111,10 @@ class TitleLoginActivity : AppCompatActivity(), TextureView.SurfaceTextureListen
             )
         })
 
-        // 2. Lop cham bat ky dau de vao giao dien chinh (kieu Blue Archive)
+        // 2. Cham bat ky dau de vao giao dien chinh (kieu Blue Archive)
         val tapAnywhereLayer = View(this).apply {
             setOnTouchListener { _, ev ->
-                if (ev.action == MotionEvent.ACTION_UP && !isTransitioning) {
+                if (ev.action == MotionEvent.ACTION_UP && introFinished && !isTransitioning) {
                     rippleOverlay.spawnRipple(ev.x, ev.y)
                     launchMainWithAnim()
                     true
@@ -121,7 +127,7 @@ class TitleLoginActivity : AppCompatActivity(), TextureView.SurfaceTextureListen
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
         }
-        root.addView(tapAnywhereLayer)
+        rootFrame.addView(tapAnywhereLayer)
 
         // 3. Nhan gon gang goc tren trai
         brandBadge = LinearLayout(this).apply {
@@ -147,7 +153,7 @@ class TitleLoginActivity : AppCompatActivity(), TextureView.SurfaceTextureListen
                 setTextColor(Color.parseColor("#1E3A5F"))
             })
         }
-        root.addView(
+        rootFrame.addView(
             brandBadge,
             FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -161,7 +167,7 @@ class TitleLoginActivity : AppCompatActivity(), TextureView.SurfaceTextureListen
             alpha = 0f
             translationY = -px(18).toFloat()
         }
-        root.addView(
+        rootFrame.addView(
             topBar,
             FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -175,7 +181,7 @@ class TitleLoginActivity : AppCompatActivity(), TextureView.SurfaceTextureListen
             alpha = 0f
             translationY = px(24).toFloat()
         }
-        root.addView(
+        rootFrame.addView(
             startBarContainer,
             FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -191,11 +197,131 @@ class TitleLoginActivity : AppCompatActivity(), TextureView.SurfaceTextureListen
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
         }
-        root.addView(rippleOverlay)
+        rootFrame.addView(rippleOverlay)
 
-        setContentView(root)
+        // 7. Giu nguyen ban goc man hinh intro Miyan YHina (chay 1 lan luc mo app)
+        if (!introPlayedThisLaunch) {
+            introPlayedThisLaunch = true
+            introFinished = false
+            attachMiyanIntroOverlay()
+        } else {
+            introFinished = true
+            rootFrame.post { revealTitleHud() }
+        }
+
+        setContentView(rootFrame)
         refreshAccountChip()
-        root.post { revealTitleHud() }
+    }
+
+    private fun attachMiyanIntroOverlay() {
+        val introOverlay = FrameLayout(this).apply {
+            setBackgroundColor(Color.BLACK)
+            isClickable = true
+            isFocusable = true
+        }
+
+        val titleView = TextView(this).apply {
+            text = "Miyan YHina"
+            textSize = 31f
+            letterSpacing = 0.12f
+            gravity = Gravity.CENTER
+            isSingleLine = true
+            ellipsize = null
+            setTextColor(Color.WHITE)
+            setTypeface(Typeface.SERIF, Typeface.BOLD)
+            setShadowLayer(12f, 0f, 0f, Color.parseColor("#CC38BDF8"))
+            setLayerType(View.LAYER_TYPE_SOFTWARE, null)
+            setPadding(px(24), px(8), px(24), px(8))
+            alpha = 0f
+            scaleX = 0.93f
+            scaleY = 0.93f
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        }
+
+        val glowLine = View(this).apply {
+            background = GradientDrawable(
+                GradientDrawable.Orientation.LEFT_RIGHT,
+                intArrayOf(
+                    Color.TRANSPARENT,
+                    Color.parseColor("#CC7DD3FC"),
+                    Color.parseColor("#CCFFFFFF"),
+                    Color.parseColor("#CC7DD3FC"),
+                    Color.TRANSPARENT
+                )
+            )
+            alpha = 0f
+            scaleX = 0.25f
+            layoutParams = LinearLayout.LayoutParams(px(230), px(2)).apply {
+                topMargin = px(4)
+            }
+        }
+
+        val centerStack = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            addView(titleView)
+            addView(glowLine)
+        }
+
+        introOverlay.addView(centerStack, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+            Gravity.CENTER
+        ))
+
+        rootFrame.addView(introOverlay, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
+        ))
+
+        uiHandler.postDelayed({
+            if (isFinishing || isDestroyed) return@postDelayed
+            titleView.animate()
+                .alpha(1f)
+                .scaleX(1f)
+                .scaleY(1f)
+                .setDuration(1300L)
+                .setInterpolator(DecelerateInterpolator(1.8f))
+                .start()
+            glowLine.animate()
+                .alpha(1f)
+                .scaleX(1f)
+                .setDuration(1350L)
+                .setInterpolator(DecelerateInterpolator(2f))
+                .start()
+        }, 350L)
+
+        uiHandler.postDelayed({
+            if (isFinishing || isDestroyed) return@postDelayed
+            titleView.animate()
+                .alpha(0f)
+                .scaleX(1.04f)
+                .scaleY(1.04f)
+                .setDuration(900L)
+                .start()
+            glowLine.animate()
+                .alpha(0f)
+                .setDuration(800L)
+                .start()
+            introOverlay.animate()
+                .alpha(0f)
+                .setStartDelay(250L)
+                .setDuration(950L)
+                .setInterpolator(DecelerateInterpolator())
+                .withEndAction {
+                    rootFrame.removeView(introOverlay)
+                    introFinished = true
+                    applyVideoAudioState()
+                }
+                .start()
+        }, 3050L)
+
+        uiHandler.postDelayed({
+            if (isFinishing || isDestroyed) return@postDelayed
+            introFinished = true
+            applyVideoAudioState()
+            revealTitleHud()
+        }, 3450L)
     }
 
     private fun buildTopRightControls(): LinearLayout {
@@ -204,7 +330,6 @@ class TitleLoginActivity : AppCompatActivity(), TextureView.SurfaceTextureListen
             gravity = Gravity.CENTER_VERTICAL
         }
 
-        // Nut Tai khoan / Doi Account
         val accountPill = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -235,7 +360,6 @@ class TitleLoginActivity : AppCompatActivity(), TextureView.SurfaceTextureListen
         accountPill.addView(accountLabel)
         row.addView(accountPill)
 
-        // Nut Sao luu / Ket sat
         row.addView(makeTopIconPill("☁") {
             HinaBackupUi.showVaultDialog(
                 activity = this,
@@ -244,19 +368,16 @@ class TitleLoginActivity : AppCompatActivity(), TextureView.SurfaceTextureListen
             )
         })
 
-        // Nut Bat / Tat am thanh video
         audioBtn = makeTopIconPill(if (isMuted) "🔇" else "🔊") {
             isMuted = !isMuted
             getSharedPreferences("hina_prefs", Context.MODE_PRIVATE).edit()
                 .putBoolean("title_video_muted", isMuted)
                 .apply()
             audioBtn.text = if (isMuted) "🔇" else "🔊"
-            val vol = if (isMuted) 0f else 1f
-            try { mediaPlayer?.setVolume(vol, vol) } catch (_: Exception) {}
+            applyVideoAudioState()
         }
         row.addView(audioBtn)
 
-        // Nut Cai dat nhanh
         row.addView(makeTopIconPill("⚙") {
             showQuickSettingsDialog()
         }.apply {
@@ -283,7 +404,6 @@ class TitleLoginActivity : AppCompatActivity(), TextureView.SurfaceTextureListen
     private fun buildStartStrip(): FrameLayout {
         val wrap = FrameLayout(this)
 
-        // Dai trang mo tan dan 2 dau giong thanh START Blue Archive
         val frostedBand = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
@@ -393,9 +513,7 @@ class TitleLoginActivity : AppCompatActivity(), TextureView.SurfaceTextureListen
 
         uiHandler.postDelayed({
             if (isFinishing || isDestroyed) return@postDelayed
-            val intent = Intent(this, MainActivity::class.java).apply {
-                putExtra("skip_intro", true)
-            }
+            val intent = Intent(this, MainActivity::class.java)
             startActivity(intent)
             @Suppress("DEPRECATION")
             overridePendingTransition(android.R.anim.fade_in, android.R.anim.fade_out)
@@ -405,7 +523,7 @@ class TitleLoginActivity : AppCompatActivity(), TextureView.SurfaceTextureListen
     private fun refreshAccountChip() {
         val session = HinaBackupVault.getSession(this)
         val localPlayer = getSharedPreferences("hina_prefs", Context.MODE_PRIVATE)
-            .getString("player_name", "Miyan YHina") ?: "Miyan YHina"
+            .getString("player", "Steve") ?: "Steve"
         accountLabel.text = session?.username ?: localPlayer
         accountDot.background = GradientDrawable().apply {
             shape = GradientDrawable.OVAL
@@ -415,9 +533,10 @@ class TitleLoginActivity : AppCompatActivity(), TextureView.SurfaceTextureListen
 
     private fun showQuickSettingsDialog() {
         val prefs = getSharedPreferences("hina_prefs", Context.MODE_PRIVATE)
-        var currentRam = prefs.getInt("ram_mb", 1536).coerceIn(512, 4096)
+        var ramProg = prefs.getInt("ram_progress", 1).coerceIn(0, 7)
+        var currentRam = (ramProg + 1) * 512
         var currentRenderer = prefs.getString("renderer_mode", "auto") ?: "auto"
-        val currentPlayer = prefs.getString("player_name", "Miyan YHina") ?: "Miyan YHina"
+        val currentPlayer = prefs.getString("player", "Steve") ?: "Steve"
 
         val d = resources.displayMetrics.density
         val topRadii = floatArrayOf(13f * d, 13f * d, 13f * d, 13f * d, 0f, 0f, 0f, 0f)
@@ -493,11 +612,12 @@ class TitleLoginActivity : AppCompatActivity(), TextureView.SurfaceTextureListen
         body.addView(ramLabel)
 
         val ramBar = SeekBar(this).apply {
-            max = (4096 - 512) / 128
-            progress = ((currentRam - 512) / 128).coerceIn(0, max)
+            max = 7
+            progress = ramProg
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
-                    currentRam = 512 + p * 128
+                    ramProg = p.coerceIn(0, 7)
+                    currentRam = (ramProg + 1) * 512
                     ramLabel.text = "RAM cấp cho game: $currentRam MB"
                 }
                 override fun onStartTrackingTouch(sb: SeekBar?) {}
@@ -569,10 +689,10 @@ class TitleLoginActivity : AppCompatActivity(), TextureView.SurfaceTextureListen
             backgroundTintList = null
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, px(38))
             setOnClickListener {
-                val cleanName = nameInput.text.toString().trim().ifEmpty { "Miyan YHina" }
+                val cleanName = nameInput.text.toString().trim().ifEmpty { "Steve" }
                 prefs.edit()
-                    .putString("player_name", cleanName)
-                    .putInt("ram_mb", currentRam)
+                    .putString("player", cleanName)
+                    .putInt("ram_progress", ramProg)
                     .putString("renderer_mode", currentRenderer)
                     .apply()
                 refreshAccountChip()
@@ -610,6 +730,11 @@ class TitleLoginActivity : AppCompatActivity(), TextureView.SurfaceTextureListen
 
     override fun onSurfaceTextureUpdated(surface: SurfaceTexture) {}
 
+    private fun applyVideoAudioState() {
+        val vol = if (!introFinished || isMuted) 0f else 1f
+        try { mediaPlayer?.setVolume(vol, vol) } catch (_: Exception) {}
+    }
+
     private fun startTitleVideo(viewW: Int, viewH: Int) {
         val assetPath = findTitleVideoAsset() ?: return
         releaseVideoPlayer()
@@ -635,7 +760,7 @@ class TitleLoginActivity : AppCompatActivity(), TextureView.SurfaceTextureListen
 
             mp.setSurface(videoSurface)
             mp.isLooping = true
-            val vol = if (isMuted) 0f else 1f
+            val vol = if (!introFinished || isMuted) 0f else 1f
             mp.setVolume(vol, vol)
             mp.setOnVideoSizeChangedListener { _, vw, vh ->
                 videoW = vw
@@ -646,6 +771,7 @@ class TitleLoginActivity : AppCompatActivity(), TextureView.SurfaceTextureListen
                 videoW = player.videoWidth
                 videoH = player.videoHeight
                 updateVideoTransform(videoView.width.coerceAtLeast(viewW), videoView.height.coerceAtLeast(viewH))
+                applyVideoAudioState()
                 player.start()
             }
             mp.prepareAsync()
@@ -699,10 +825,13 @@ class TitleLoginActivity : AppCompatActivity(), TextureView.SurfaceTextureListen
         super.onResume()
         enableImmersiveMode()
         isTransitioning = false
-        startBarContainer.scaleX = 1f
-        startBarContainer.scaleY = 1f
-        startBarContainer.alpha = 1f
+        if (introFinished) {
+            startBarContainer.scaleX = 1f
+            startBarContainer.scaleY = 1f
+            startBarContainer.alpha = 1f
+        }
         refreshAccountChip()
+        applyVideoAudioState()
         try {
             if (mediaPlayer != null && mediaPlayer?.isPlaying == false) {
                 mediaPlayer?.start()
@@ -746,7 +875,6 @@ class TitleLoginActivity : AppCompatActivity(), TextureView.SurfaceTextureListen
 
     private fun px(v: Int): Int = (v * resources.displayMetrics.density).toInt()
 
-    // Vong sang lan toa kieu Blue Archive moi khi cham man hinh
     private class BaTapRippleView(ctx: Context) : View(ctx) {
         private data class Ripple(val x: Float, val y: Float, var progress: Float)
 
