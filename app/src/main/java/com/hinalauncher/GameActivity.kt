@@ -538,7 +538,8 @@ class GameActivity : AppCompatActivity(), SurfaceHolder.Callback {
                     argsList.add("-Dorg.lwjgl.shaderc.libname=${shadercSo.name}")
                 }
                 if (spvcSo != null) {
-                    argsList.add("-Dorg.lwjgl.spvc.libname=${spvcSo.name}")
+                    val spvcBaseName = spvcSo.name.removePrefix("lib").removeSuffix(".so")
+                    argsList.add("-Dorg.lwjgl.spvc.libname=$spvcBaseName")
                 }
 
                 argsList.addAll(
