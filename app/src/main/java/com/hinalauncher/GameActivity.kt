@@ -377,6 +377,14 @@ class GameActivity : AppCompatActivity(), SurfaceHolder.Callback {
                     .firstOrNull { it.exists() }
                 val ftInJre = File(jre.archDir, "libfreetype.so").takeIf { it.exists() }
                 val freetypePropValue = ftInNative?.name ?: ftInJre?.absolutePath
+
+                val shadercSo = listOf("libshaderc.so", "libshaderc_shared.so")
+                    .map { File(nativeDir, it) }
+                    .firstOrNull { it.exists() }
+                val spvcSo = listOf("libspirv-cross-c-shared.so", "libspvc.so")
+                    .map { File(nativeDir, it) }
+                    .firstOrNull { it.exists() }
+
                 val hasSdlSo = allSos.any { it.name.equals("libSDL3.so", ignoreCase = true) }
                 val glModeTag = when {
                     usingMg -> "MobileGlues GLES3 / GL 4.0"
@@ -405,7 +413,10 @@ class GameActivity : AppCompatActivity(), SurfaceHolder.Callback {
                         "Backend=${if (usesSdl3) "SDL3" else "GLFW"} | " +
                         "Boot=${if (bootstrapJar != null) "OK" else "NO"} | " +
                         "LWJGL34=$lwjgl34Count | JNA=${if (hasJnaSo) "OK" else "NO"} | " +
-                        "FT=${freetypePropValue ?: "NO"} | SDL3_SO=${if (hasSdlSo) "OK" else "NO"}"
+                        "FT=${freetypePropValue ?: "NO"} | " +
+                        "SHADERC=${shadercSo?.name ?: "NO"} | " +
+                        "SPVC=${spvcSo?.name ?: "NO"} | " +
+                        "SDL3_SO=${if (hasSdlSo) "OK" else "NO"}"
                 )
 
                 val cp = if (usesSdl3) {
@@ -522,6 +533,12 @@ class GameActivity : AppCompatActivity(), SurfaceHolder.Callback {
 
                 if (freetypePropValue != null) {
                     argsList.add("-Dorg.lwjgl.freetype.libname=$freetypePropValue")
+                }
+                if (shadercSo != null) {
+                    argsList.add("-Dorg.lwjgl.shaderc.libname=${shadercSo.name}")
+                }
+                if (spvcSo != null) {
+                    argsList.add("-Dorg.lwjgl.spvc.libname=${spvcSo.name}")
                 }
 
                 argsList.addAll(
