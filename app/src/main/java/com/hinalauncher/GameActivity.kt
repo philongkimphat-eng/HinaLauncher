@@ -561,7 +561,7 @@ class GameActivity : AppCompatActivity(), SurfaceHolder.Callback {
                         "-Dpojav.path.private.account=${gameDir.absolutePath}",
                         "-Dorg.lwjgl.librarypath=$lwjglLibPath",
                         "-Dorg.lwjgl.system.SharedLibraryExtractPath=${tmpDir.absolutePath}",
-                        "-Dorg.lwjgl.opengl.libname=${chosenGl.name}",
+                        "-Dorg.lwjgl.opengl.libname=${if (usesSdl3 && usingMg) "libpojavexec.so" else chosenGl.name}",
                         "-Dorg.lwjgl.sdl.libname=libpojavexec.so",
                         "-Dorg.lwjgl.openal.libname=${openal?.name ?: "libopenal.so"}",
                         "-Dorg.lwjgl.system.allocator=system",
