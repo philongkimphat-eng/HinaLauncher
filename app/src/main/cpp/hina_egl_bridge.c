@@ -10,6 +10,7 @@
 #include <stdint.h>
 #include <string.h>
 #include <time.h>
+#include <sys/stat.h>
 
 #ifndef EGL_OPENGL_ES3_BIT
 #define EGL_OPENGL_ES3_BIT 0x00000040
@@ -48,6 +49,263 @@ static int g_frame_count = 0;
 static int want_gles3(void) {
     const char *esEnv = getenv("LIBGL_ES");
     return (esEnv && esEnv[0] >= '3') ? 1 : 0;
+}
+
+/* ===== Shader interceptor cho MobileGlues / Minecraft 26.3 ===== */
+typedef void (*glShaderSource_fn)(unsigned int shader, int count, const char *const *string, const int *length);
+typedef void (*glCompileShader_fn)(unsigned int shader);
+typedef void (*glDeleteShader_fn)(unsigned int shader);
+typedef void (*glGetShaderiv_fn)(unsigned int shader, unsigned int pname, int *params);
+typedef void (*glGetShaderInfoLog_fn)(unsigned int shader, int maxLength, int *length, char *infoLog);
+
+#define MAX_TRACKED_SHADERS 512
+typedef struct {
+    unsigned int id;
+    char *src;
+} HinaTrackedShader;
+
+static pthread_mutex_t g_shader_lock = PTHREAD_MUTEX_INITIALIZER;
+static HinaTrackedShader g_shaders[MAX_TRACKED_SHADERS];
+static int g_shader_hook_logged = 0;
+static int g_shader_fail_dumps = 0;
+
+__attribute__((visibility("default"))) void *glXGetProcAddress(const unsigned char *name);
+void *hina_get_proc_address(const char *name);
+
+static void *hina_get_raw_gl_proc(const char *name) {
+    if (!name || name[0] == '\0') return NULL;
+    void *glDl = hina_get_gl_dl();
+    if (glDl) {
+        void *sym = dlsym(glDl, name);
+        if (sym) return sym;
+
+        typedef void *(*get_proc_fn)(const char *);
+        static get_proc_fn s_mg_glx = NULL;
+        static get_proc_fn s_mg_egl = NULL;
+        static int s_mg_checked = 0;
+        if (!s_mg_checked) {
+            s_mg_checked = 1;
+            s_mg_glx = (get_proc_fn)dlsym(glDl, "glXGetProcAddress");
+            if ((void *)s_mg_glx == (void *)glXGetProcAddress) s_mg_glx = NULL;
+            s_mg_egl = (get_proc_fn)dlsym(glDl, "eglGetProcAddress");
+        }
+        if (s_mg_glx) {
+            sym = s_mg_glx(name);
+            if (sym) return sym;
+        }
+        if (s_mg_egl) {
+            sym = s_mg_egl(name);
+            if (sym) return sym;
+        }
+    }
+    void *sym = dlsym(RTLD_DEFAULT, name);
+    if (sym) return sym;
+    return (void *)eglGetProcAddress(name);
+}
+
+static void track_shader_source(unsigned int shader, const char *src) {
+    if (!src) return;
+    char *copy = strdup(src);
+    if (!copy) return;
+
+    pthread_mutex_lock(&g_shader_lock);
+    int free_slot = -1;
+    for (int i = 0; i < MAX_TRACKED_SHADERS; i++) {
+        if (g_shaders[i].id == shader) {
+            free(g_shaders[i].src);
+            g_shaders[i].src = copy;
+            pthread_mutex_unlock(&g_shader_lock);
+            return;
+        }
+        if (free_slot < 0 && g_shaders[i].id == 0) {
+            free_slot = i;
+        }
+    }
+    if (free_slot >= 0) {
+        g_shaders[free_slot].id = shader;
+        g_shaders[free_slot].src = copy;
+    } else {
+        free(g_shaders[0].src);
+        g_shaders[0].id = shader;
+        g_shaders[0].src = copy;
+    }
+    pthread_mutex_unlock(&g_shader_lock);
+}
+
+static char *copy_tracked_shader(unsigned int shader) {
+    char *out = NULL;
+    pthread_mutex_lock(&g_shader_lock);
+    for (int i = 0; i < MAX_TRACKED_SHADERS; i++) {
+        if (g_shaders[i].id == shader && g_shaders[i].src) {
+            out = strdup(g_shaders[i].src);
+            break;
+        }
+    }
+    pthread_mutex_unlock(&g_shader_lock);
+    return out;
+}
+
+static void untrack_shader(unsigned int shader) {
+    pthread_mutex_lock(&g_shader_lock);
+    for (int i = 0; i < MAX_TRACKED_SHADERS; i++) {
+        if (g_shaders[i].id == shader) {
+            free(g_shaders[i].src);
+            g_shaders[i].id = 0;
+            g_shaders[i].src = NULL;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&g_shader_lock);
+}
+
+static void dump_failed_shader_file(unsigned int shader, const char *infoLog, const char *src, int dumpIdx) {
+    mkdir("logs", 0755);
+    char path[128];
+    if (dumpIdx == 1) {
+        snprintf(path, sizeof(path), "logs/hina_failed_shader.glsl");
+    } else {
+        snprintf(path, sizeof(path), "logs/hina_failed_shader_%d.glsl", dumpIdx);
+    }
+    FILE *fp = fopen(path, "w");
+    if (fp) {
+        fprintf(fp, "/* Shader ID: %u */\n", shader);
+        fprintf(fp, "/* Compile Error:\n%s\n*/\n\n", infoLog ? infoLog : "(empty)");
+        if (src) {
+            int lineNo = 1;
+            const char *p = src;
+            while (*p) {
+                const char *nl = strchr(p, '\n');
+                size_t len = nl ? (size_t)(nl - p) : strlen(p);
+                fprintf(fp, "%4d | %.*s\n", lineNo++, (int)len, p);
+                if (!nl) break;
+                p = nl + 1;
+            }
+        }
+        fclose(fp);
+    }
+
+    int errLine = 0;
+    if (infoLog) {
+        const char *tag = strstr(infoLog, "ERROR: 0:");
+        if (tag) errLine = atoi(tag + 9);
+    }
+    int hasUnderscoreUniform = (src && strstr(src, "_uniform") != NULL) ? 1 : 0;
+    int hasInstance00 = (src && strstr(src, "_instance_00") != NULL) ? 1 : 0;
+    char hdr[256];
+    snprintf(
+        hdr, sizeof(hdr),
+        "[SHADER-DUMP] Saved %s (id=%u errLine=%d in_has__uniform=%d in_has__instance00=%d)",
+        path, shader, errLine, hasUnderscoreUniform, hasInstance00
+    );
+    hina_log_line(hdr);
+
+    if (src && errLine > 0) {
+        int startLine = errLine > 12 ? errLine - 12 : 1;
+        int endLine = errLine + 8;
+        int lineNo = 1;
+        const char *p = src;
+        while (*p && lineNo <= endLine) {
+            const char *nl = strchr(p, '\n');
+            size_t len = nl ? (size_t)(nl - p) : strlen(p);
+            if (lineNo >= startLine) {
+                char row[320];
+                snprintf(row, sizeof(row), "[GLSL %4d] %.*s", lineNo, (int)(len > 280 ? 280 : len), p);
+                hina_log_line(row);
+            }
+            lineNo++;
+            if (!nl) break;
+            p = nl + 1;
+        }
+    }
+}
+
+static void hina_glShaderSource(unsigned int shader, int count, const char *const *strings, const int *lengths) {
+    static glShaderSource_fn real_fn = NULL;
+    if (!real_fn) real_fn = (glShaderSource_fn)hina_get_raw_gl_proc("glShaderSource");
+    if (!real_fn) return;
+
+    if (!g_shader_hook_logged) {
+        g_shader_hook_logged = 1;
+        hina_log_line("[SHADER] Hook glShaderSource da kich hoat cho MobileGlues!");
+    }
+
+    if (count <= 0 || !strings) {
+        real_fn(shader, count, strings, lengths);
+        return;
+    }
+
+    size_t total = 0;
+    for (int i = 0; i < count; i++) {
+        if (!strings[i]) continue;
+        if (lengths && lengths[i] >= 0) total += (size_t)lengths[i];
+        else total += strlen(strings[i]);
+    }
+
+    char *merged = (char *)malloc(total + 1);
+    if (!merged) {
+        real_fn(shader, count, strings, lengths);
+        return;
+    }
+
+    size_t pos = 0;
+    for (int i = 0; i < count; i++) {
+        if (!strings[i]) continue;
+        size_t chunk = (lengths && lengths[i] >= 0) ? (size_t)lengths[i] : strlen(strings[i]);
+        if (chunk > 0) {
+            memcpy(merged + pos, strings[i], chunk);
+            pos += chunk;
+        }
+    }
+    merged[pos] = '\0';
+
+    track_shader_source(shader, merged);
+
+    const char *one = merged;
+    int oneLen = (int)pos;
+    real_fn(shader, 1, &one, &oneLen);
+    free(merged);
+}
+
+static void hina_glCompileShader(unsigned int shader) {
+    static glCompileShader_fn real_compile = NULL;
+    static glGetShaderiv_fn real_getiv = NULL;
+    static glGetShaderInfoLog_fn real_getlog = NULL;
+    if (!real_compile) real_compile = (glCompileShader_fn)hina_get_raw_gl_proc("glCompileShader");
+    if (!real_compile) return;
+
+    real_compile(shader);
+
+    if (!real_getiv) real_getiv = (glGetShaderiv_fn)hina_get_raw_gl_proc("glGetShaderiv");
+    if (!real_getlog) real_getlog = (glGetShaderInfoLog_fn)hina_get_raw_gl_proc("glGetShaderInfoLog");
+    if (!real_getiv || !real_getlog) return;
+
+    int status = 1;
+    real_getiv(shader, 0x8B81u /* GL_COMPILE_STATUS */, &status);
+    if (status == 0) {
+        int dumpIdx = 0;
+        pthread_mutex_lock(&g_shader_lock);
+        if (g_shader_fail_dumps < 2) {
+            g_shader_fail_dumps++;
+            dumpIdx = g_shader_fail_dumps;
+        }
+        pthread_mutex_unlock(&g_shader_lock);
+
+        if (dumpIdx > 0) {
+            char infoLog[2048];
+            memset(infoLog, 0, sizeof(infoLog));
+            real_getlog(shader, (int)sizeof(infoLog) - 1, NULL, infoLog);
+            char *src = copy_tracked_shader(shader);
+            dump_failed_shader_file(shader, infoLog, src, dumpIdx);
+            free(src);
+        }
+    }
+}
+
+static void hina_glDeleteShader(unsigned int shader) {
+    static glDeleteShader_fn real_del = NULL;
+    if (!real_del) real_del = (glDeleteShader_fn)hina_get_raw_gl_proc("glDeleteShader");
+    untrack_shader(shader);
+    if (real_del) real_del(shader);
 }
 
 /* ===== Dong bo kich thuoc cua so vao CallbackBridge / GLFW ben trong JVM ===== */
@@ -229,14 +487,20 @@ int hina_get_window_attrib(int attrib) {
 
 void *hina_get_proc_address(const char *name) {
     if (!name || name[0] == '\0') return NULL;
-    void *glDl = hina_get_gl_dl();
-    if (glDl) {
-        void *sym = dlsym(glDl, name);
-        if (sym) return sym;
+    if (want_gles3()) {
+        if (strcmp(name, "glShaderSource") == 0) return (void *)hina_glShaderSource;
+        if (strcmp(name, "glCompileShader") == 0) return (void *)hina_glCompileShader;
+        if (strcmp(name, "glDeleteShader") == 0) return (void *)hina_glDeleteShader;
     }
-    void *sym = dlsym(RTLD_DEFAULT, name);
-    if (sym) return sym;
-    return (void *)eglGetProcAddress(name);
+    return hina_get_raw_gl_proc(name);
+}
+
+__attribute__((visibility("default"))) void *glXGetProcAddress(const unsigned char *name) {
+    return hina_get_proc_address((const char *)name);
+}
+
+__attribute__((visibility("default"))) void *glXGetProcAddressARB(const unsigned char *name) {
+    return hina_get_proc_address((const char *)name);
 }
 
 /* ===== Input callbacks & ring buffer ===== */
