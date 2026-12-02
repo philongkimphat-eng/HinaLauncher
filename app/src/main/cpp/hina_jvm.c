@@ -27,6 +27,7 @@ typedef int (*JLI_Launch_func)(
 static int g_log_fd = -1;
 static void *g_jvm_dl = NULL;
 static void *g_gl_dl = NULL;
+static char g_mg_dir[512] = {0};
 
 void *hina_get_jvm_dl(void) {
     return g_jvm_dl;
@@ -111,6 +112,30 @@ static void write_int(int val) {
     }
 }
 
+static void write_mobileglues_config(const char *mgDir) {
+    mkdir(mgDir, 0755);
+    char cfgPath[1024];
+    snprintf(cfgPath, sizeof(cfgPath), "%s/config.json", mgDir);
+    FILE *fp = fopen(cfgPath, "w");
+    if (!fp) return;
+    fputs(
+        "{\n"
+        "  \"enableANGLE\": 0,\n"
+        "  \"enableNoError\": 0,\n"
+        "  \"enableExtGL43\": 1,\n"
+        "  \"enableExtComputeShader\": 1,\n"
+        "  \"enableExtTimerQuery\": 1,\n"
+        "  \"enableExtDirectStateAccess\": 1,\n"
+        "  \"maxGlslCacheSize\": 32,\n"
+        "  \"multidrawMode\": 0,\n"
+        "  \"customGLVersion\": 43,\n"
+        "  \"fsr1Setting\": 0\n"
+        "}\n",
+        fp
+    );
+    fclose(fp);
+}
+
 static void hina_crash_handler(int sig, siginfo_t *info, void *ucontext) {
     (void)ucontext;
     write_raw("\n[JNI-CRASH] Tien trinh bi dung boi signal=");
@@ -123,6 +148,22 @@ static void hina_crash_handler(int sig, siginfo_t *info, void *ucontext) {
     if (g_log_fd >= 0) fsync(g_log_fd);
     signal(sig, SIG_DFL);
     raise(sig);
+}
+
+static void dump_shader_errors(void) {
+    FILE *fp = fopen("logs/latest.log", "r");
+    if (!fp) return;
+    char line[512];
+    int printed = 0;
+    while (fgets(line, sizeof(line), fp) && printed < 18) {
+        if (strstr(line, "Couldn't compile") || strstr(line, "ERROR: 0:")) {
+            if (printed == 0) write_raw("\n=== SHADER ERRORS (latest.log) ===\n");
+            write_raw(line);
+            printed++;
+        }
+    }
+    if (printed > 0) write_raw("=== END SHADER ERRORS ===\n");
+    fclose(fp);
 }
 
 static void dump_latest_crash_report(void) {
@@ -171,6 +212,7 @@ static void dump_latest_crash_report(void) {
 }
 
 static void hina_atexit_hook(void) {
+    dump_shader_errors();
     dump_latest_crash_report();
     write_raw("[JNI-EXIT] Tien trinh JVM da goi exit()\n");
     if (g_log_fd >= 0) fsync(g_log_fd);
@@ -233,7 +275,7 @@ JNIEXPORT jint JNICALL Java_com_hinalauncher_GameBridge_launchJvm(
         setvbuf(stderr, NULL, _IONBF, 0);
     }
 
-    hina_log_line("[JNI] Da vao cau noi Hina Graphic Engine 4.1!");
+    hina_log_line("[JNI] Da vao cau noi Hina Graphic Engine 4.2!");
 
     char realJreBuf[PATH_MAX];
     const char *realJre = realpath(jreHome, realJreBuf) ? realJreBuf : jreHome;
@@ -256,10 +298,13 @@ JNIEXPORT jint JNICALL Java_com_hinalauncher_GameBridge_launchJvm(
     setenv("LIBGL_NOERROR", "1", 1);
 
     if (is_mobileglues) {
+        snprintf(g_mg_dir, sizeof(g_mg_dir), "%s/MG", gameDir);
+        write_mobileglues_config(g_mg_dir);
         setenv("POJAV_RENDERER", "opengles3_mobileglues", 1);
         setenv("LIBGL_ES", "3", 1);
-        setenv("LIBGL_GL", "40", 1);
-        setenv("MG_DIR_PATH", gameDir, 1);
+        setenv("LIBGL_GL", "43", 1);
+        setenv("MG_DIR_PATH", g_mg_dir, 1);
+        setenv("MG_CUSTOM_GL_VERSION", "43", 1);
     } else {
         setenv("POJAV_RENDERER", "opengles2", 1);
         setenv("LIBGL_ES", "2", 1);
@@ -296,7 +341,7 @@ JNIEXPORT jint JNICALL Java_com_hinalauncher_GameBridge_launchJvm(
     preload_so(nativeDir, "libfreetype.so");
 
     const char *glLabel = is_mobileglues
-        ? "MobileGlues-GLES3"
+        ? "MobileGlues-GL43"
         : (is_modern_java ? "Holy-GL4ES-GL32" : "GL4ES-GL21");
     g_gl_dl = preload_abs(glLibPath, glLabel);
     preload_abs(openalPath, "OpenAL");
