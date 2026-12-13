@@ -41,5 +41,11 @@
             android:screenOrientation="landscape"
             android:configChanges="orientation|screenSize|keyboardHidden|keyboard"
             android:process=":game" />
+
+        <activity
+            android:name=".RemotePcActivity"
+            android:exported="false"
+            android:screenOrientation="landscape"
+            android:configChanges="orientation|screenSize|keyboardHidden|keyboard" />
     </application>
 </manifest>
