@@ -18,6 +18,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.provider.OpenableColumns
+import android.text.InputType
 import android.view.Gravity
 import android.view.Surface
 import android.view.TextureView
@@ -385,6 +386,9 @@ class MainActivity : AppCompatActivity() {
         val rowVer = makeMenuRow("Phiên bản", verBadgeText) {
             if (!isBusy) showVersionPickerDialog()
         }
+        val rowPc = makeMenuRow("Kết nối PC", makeSmallPill("Remote", "#38BDF8")) {
+            if (!isBusy) showRemotePcConnectDialog()
+        }
         val rowMod = makeMenuRow("Hina Mod Shop", modBadgeText) {
             if (!isBusy) {
                 val forgeReady = ForgeInstaller.isInstalled(filesDir)
@@ -499,7 +503,7 @@ class MainActivity : AppCompatActivity() {
             if (!isBusy) showSettingsDialog()
         }
 
-        menuRowViews.addAll(listOf(rowVer, rowMod, rowPack, rowFolder, rowVault, rowSet))
+        menuRowViews.addAll(listOf(rowVer, rowPc, rowMod, rowPack, rowFolder, rowVault, rowSet))
         for (r in menuRowViews) menuCol.addView(r)
 
         menuScroll.addView(menuCol)
@@ -812,6 +816,95 @@ class MainActivity : AppCompatActivity() {
         prefs.edit().putString("last_version", id).apply()
         refreshBadges()
         updateVersionUI()
+    }
+
+    private fun showRemotePcConnectDialog() {
+        lateinit var dialog: android.app.AlertDialog
+        val savedHost = prefs.getString("pc_host", "192.168.1.10") ?: "192.168.1.10"
+        val savedPort = prefs.getInt("pc_port", 8765)
+        val savedPin = prefs.getString("pc_pin", "1234") ?: "1234"
+
+        val hostInput = EditText(this).apply {
+            setText(savedHost)
+            hint = "IP máy tính (VD: 192.168.1.15 hoặc IP Tailscale)"
+            setTextColor(Color.WHITE)
+            setHintTextColor(Color.parseColor("#94A3B8"))
+            background = roundedBg("#1E293B", 8f, "#38BDF8")
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+            isSingleLine = true
+        }
+
+        val portInput = EditText(this).apply {
+            setText(savedPort.toString())
+            hint = "Cổng (8765)"
+            inputType = InputType.TYPE_CLASS_NUMBER
+            setTextColor(Color.WHITE)
+            setHintTextColor(Color.parseColor("#94A3B8"))
+            background = roundedBg("#1E293B", 8f, "#475569")
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+            isSingleLine = true
+        }
+
+        val pinInput = EditText(this).apply {
+            setText(savedPin)
+            hint = "Mã PIN (1234)"
+            inputType = InputType.TYPE_CLASS_NUMBER
+            setTextColor(Color.WHITE)
+            setHintTextColor(Color.parseColor("#94A3B8"))
+            background = roundedBg("#1E293B", 8f, "#475569")
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+            isSingleLine = true
+        }
+
+        val shell = ModManagerUi.dialogShell(this, "KẾT NỐI MÁY TÍNH TỪ XA", "#38BDF8").apply {
+            addView(ModManagerUi.makeLabel(this@MainActivity, "Địa chỉ IP PC (mạng LAN hoặc Tailscale):", 11.5f, "#CBD5E1"))
+            addView(hostInput.apply {
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                    .apply { topMargin = dp(4); bottomMargin = dp(8) }
+            })
+
+            val subRow = LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                    .apply { bottomMargin = dp(12) }
+                addView(portInput.apply {
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(8) }
+                })
+                addView(pinInput.apply {
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                })
+            }
+            addView(subRow)
+
+            val btnRow = LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                addView(ModManagerUi.actionBtn(this@MainActivity, "KẾT NỐI NGAY", "#0284C7", "#7DD3FC") {
+                    val h = hostInput.text.toString().trim()
+                    val p = portInput.text.toString().trim().toIntOrNull() ?: 8765
+                    val k = pinInput.text.toString().trim().ifEmpty { "1234" }
+                    if (h.isEmpty()) {
+                        Toast.makeText(this@MainActivity, "Vui lòng nhập IP máy tính!", Toast.LENGTH_SHORT).show()
+                        return@actionBtn
+                    }
+                    prefs.edit().putString("pc_host", h).putInt("pc_port", p).putString("pc_pin", k).apply()
+                    dialog.dismiss()
+                    musicPlayer.onPause()
+                    startActivity(Intent(this@MainActivity, RemotePcActivity::class.java).apply {
+                        putExtra("pc_host", h)
+                        putExtra("pc_port", p)
+                        putExtra("pc_pin", k)
+                    })
+                }.apply { layoutParams = LinearLayout.LayoutParams(0, dp(38), 1.3f).apply { marginEnd = dp(8) } })
+
+                addView(ModManagerUi.actionBtn(this@MainActivity, "HỦY", "#334155", "#94A3B8") {
+                    dialog.dismiss()
+                }.apply { layoutParams = LinearLayout.LayoutParams(0, dp(38), 0.7f) })
+            }
+            addView(btnRow)
+        }
+
+        dialog = ModManagerUi.showStyledDialog(this, shell)
+        dialog.setOnDismissListener { enableImmersiveMode() }
     }
 
     private fun showVersionPickerDialog() {
