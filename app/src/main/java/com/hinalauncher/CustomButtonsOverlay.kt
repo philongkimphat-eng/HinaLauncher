@@ -51,7 +51,8 @@ internal class CustomButtonsManager(
     private val ctx: Context,
     private val root: FrameLayout,
     private val anchorView: View,
-    private val onImmersiveRestore: () -> Unit
+    private val onImmersiveRestore: () -> Unit,
+    private val onKeyEvent: ((glfwKey: Int, down: Boolean) -> Unit)? = null
 ) {
     private val prefs = ctx.getSharedPreferences("hina_custom_buttons", Context.MODE_PRIVATE)
     private val buttons = mutableListOf<CustomKeyBtn>()
@@ -875,10 +876,24 @@ internal class CustomButtonsManager(
             updateAlpha()
         }
 
+        private fun dispatchButtonState(down: Boolean) {
+            val customHandler = onKeyEvent
+            if (customHandler != null) {
+                customHandler(btn.glfwKey, down)
+                return
+            }
+            when (btn.glfwKey) {
+                -101 -> GameBridge.nativeSendMouseButton(0, down)
+                -102 -> GameBridge.nativeSendMouseButton(1, down)
+                -103 -> GameBridge.nativeSendMouseButton(2, down)
+                else -> GameBridge.nativeSendKey(btn.glfwKey, 0, down)
+            }
+        }
+
         fun releaseKey() {
             if (pressedDown) {
                 pressedDown = false
-                GameBridge.nativeSendKey(btn.glfwKey, 0, false)
+                dispatchButtonState(false)
                 updateAlpha()
                 invalidate()
             }
@@ -920,7 +935,7 @@ internal class CustomButtonsManager(
                     }
                     if (!pressedDown) {
                         pressedDown = true
-                        GameBridge.nativeSendKey(btn.glfwKey, 0, true)
+                        dispatchButtonState(true)
                         updateAlpha()
                         invalidate()
                     }
@@ -1087,11 +1102,15 @@ internal class CustomButtonsManager(
         add(KeyChoice("SHIFT", 340))
         add(KeyChoice("CTRL", 341))
         add(KeyChoice("ALT", 342))
+        add(KeyChoice("WIN", 343))
         add(KeyChoice("SPC", 32))
         add(KeyChoice("ENT", 257))
         add(KeyChoice("ESC", 256))
         add(KeyChoice("BKSP", 259))
         for (f in 1..12) add(KeyChoice("F$f", 289 + f))
+        add(KeyChoice("LMB", -101))
+        add(KeyChoice("RMB", -102))
+        add(KeyChoice("MMB", -103))
         add(KeyChoice(";", 59))
         add(KeyChoice(",", 44))
         add(KeyChoice(".", 46))
