@@ -57,4 +57,5 @@ dependencies {
     implementation("androidx.appcompat:appcompat:1.7.0")
     implementation("org.tukaani:xz:1.9")
     implementation("org.apache.commons:commons-compress:1.26.2")
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
 }
