@@ -32,7 +32,12 @@ class HinaFloatingMenu(
     private val onOpenEditor: () -> Unit,
     private val onPressF3: () -> Unit,
     private val onToggleLog: () -> Boolean,
-    private val onExitGame: () -> Unit
+    private val onExitGame: () -> Unit,
+    private val thirdTileLabel: String = "F3",
+    private val thirdTileGlyph: String = "F3",
+    private val extraTileLabel: String? = null,
+    private val extraTileGlyph: String = "🖱",
+    private val onExtraTileClick: (() -> Unit)? = null
 ) {
 
     private val uiHandler = Handler(Looper.getMainLooper())
@@ -240,7 +245,7 @@ class HinaFloatingMenu(
         })
         body.addView(statusBar)
 
-        // Hang 1: An nut, Cai dat, F3
+        // Hang 1: An nut, Cai dat, F3 / Go chu
         val row1 = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             layoutParams = LinearLayout.LayoutParams(
@@ -265,14 +270,14 @@ class HinaFloatingMenu(
         }
         row1.addView(settingsTile.first)
 
-        val f3Tile = createAppTile("icon_f3", "F3", "F3", "#F0F9FF", "#0369A1") {
+        val f3Tile = createAppTile("icon_f3", thirdTileLabel, thirdTileGlyph, "#F0F9FF", "#0369A1") {
             onPressF3()
             closePanel()
         }
         row1.addView(f3Tile.first)
         body.addView(row1)
 
-        // Hang 2: LOG, Thoat, + 1 o trong can luoi
+        // Hang 2: LOG, Thoat, + O tuy chon (PC Touch hoac o trong can luoi)
         val row2 = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             layoutParams = LinearLayout.LayoutParams(
@@ -297,9 +302,17 @@ class HinaFloatingMenu(
         }
         row2.addView(exitTile.first)
 
-        row2.addView(View(ctx).apply {
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
-        })
+        if (extraTileLabel != null && onExtraTileClick != null) {
+            val extraTile = createAppTile("icon_pc", extraTileLabel, extraTileGlyph, "#ECFEFF", "#0891B2") {
+                closePanel()
+                onExtraTileClick.invoke()
+            }
+            row2.addView(extraTile.first)
+        } else {
+            row2.addView(View(ctx).apply {
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
+            })
+        }
         body.addView(row2)
 
         // Thanh home bar day dien thoai
