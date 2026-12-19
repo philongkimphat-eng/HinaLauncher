@@ -44,6 +44,12 @@ jobs:
           path: shader_libs_cache
           key: hina-shader-libs-arm64-v1
 
+      - name: Cache PCSX-ReARMed Libretro Core
+        uses: actions/cache@v4
+        with:
+          path: retro_cores_cache
+          key: hina-pcsx-rearmed-arm64-v1
+
       - name: Fetch Android ARM64 OpenJDK 8
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -51,6 +57,9 @@ jobs:
 
       - name: Build or Restore Shaderc & SPIRV-Cross (ARM64)
         run: python3 .github/scripts/build_shader_libs.py
+
+      - name: Fetch PCSX-ReARMed Libretro Core (ARM64)
+        run: python3 .github/scripts/fetch_pcsx_core.py
 
       - uses: gradle/actions/setup-gradle@v4
         with:
