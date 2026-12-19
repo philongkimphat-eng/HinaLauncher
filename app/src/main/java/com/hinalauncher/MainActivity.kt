@@ -389,6 +389,18 @@ class MainActivity : AppCompatActivity() {
         val rowPc = makeMenuRow("Kết nối PC", makeSmallPill("Remote", "#38BDF8")) {
             if (!isBusy) showRemotePcConnectDialog()
         }
+        val rowPs1 = makeMenuRow("Giả lập PS1", makeSmallPill("PCSX", "#38BDF8")) {
+            if (!isBusy) {
+                musicPlayer.onPause()
+                startActivity(Intent(this, RetroActivity::class.java))
+            }
+        }
+        val rowOpsu = makeMenuRow("Chơi opsu!", makeSmallPill("LWJGL", "#F472B6")) {
+            if (!isBusy) {
+                musicPlayer.onPause()
+                startActivity(Intent(this, OpsuActivity::class.java))
+            }
+        }
         val rowMod = makeMenuRow("Hina Mod Shop", modBadgeText) {
             if (!isBusy) {
                 val forgeReady = ForgeInstaller.isInstalled(filesDir)
@@ -503,7 +515,7 @@ class MainActivity : AppCompatActivity() {
             if (!isBusy) showSettingsDialog()
         }
 
-        menuRowViews.addAll(listOf(rowVer, rowPc, rowMod, rowPack, rowFolder, rowVault, rowSet))
+        menuRowViews.addAll(listOf(rowVer, rowPc, rowPs1, rowOpsu, rowMod, rowPack, rowFolder, rowVault, rowSet))
         for (r in menuRowViews) menuCol.addView(r)
 
         menuScroll.addView(menuCol)
