@@ -2,6 +2,9 @@ package com.hinalauncher
 
 import android.annotation.SuppressLint
 import android.app.AlertDialog
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
@@ -13,7 +16,6 @@ import android.os.Looper
 import android.provider.OpenableColumns
 import android.view.Gravity
 import android.view.MotionEvent
-import android.view.Surface
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.View
@@ -27,7 +29,7 @@ import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import java.io.File
 import java.io.FileOutputStream
-import java.lang.reflect.Method
+import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.jar.JarFile
 import java.util.zip.ZipInputStream
@@ -55,6 +57,7 @@ class OpsuActivity : AppCompatActivity(), SurfaceHolder.Callback {
     private lateinit var songsDir: File
     private lateinit var tmpDir: File
     private lateinit var opsuJarFile: File
+    private lateinit var logFile: File
 
     private lateinit var root: FrameLayout
     private lateinit var surfaceView: SurfaceView
@@ -69,20 +72,12 @@ class OpsuActivity : AppCompatActivity(), SurfaceHolder.Callback {
     private var surfaceReady = false
     private var surfaceW = 1280
     private var surfaceH = 720
-    private var controlsVisible = true
+    // Mac dinh an nut bam de choi bang cham truc tiep; mo "|| MENU" neu muon bat Z/X/SPC/RC/ESC
+    private var controlsVisible = false
     private var rightClickMode = false
     private var activeButton = 0
     private var lastTwoFingerY = 0f
     private val jvmStarted = AtomicBoolean(false)
-
-    // Goi GameBridge an toan de tranh loi lech chu ky compile khi chua noi truc tiep
-    private var bridgeClass: Class<*>? = null
-    private var mSetSurface: Method? = null
-    private var mClearSurface: Method? = null
-    private var mSendCursor: Method? = null
-    private var mSendMouse: Method? = null
-    private var mSendKey: Method? = null
-    private var mSendScroll: Method? = null
 
     private val hideStatusRunnable = Runnable {
         if (::statusBanner.isInitialized) statusBanner.visibility = View.GONE
@@ -97,8 +92,7 @@ class OpsuActivity : AppCompatActivity(), SurfaceHolder.Callback {
         songsDir = File(opsuDir, "Songs").apply { mkdirs() }
         tmpDir = File(cacheDir, "opsu_tmp").apply { mkdirs() }
         opsuJarFile = File(opsuDir, "opsu.jar")
-
-        initGameBridgeReflection()
+        logFile = File(filesDir, "opsu_latest.log")
 
         root = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
 
@@ -159,68 +153,22 @@ class OpsuActivity : AppCompatActivity(), SurfaceHolder.Callback {
         refreshManagerUi()
     }
 
-    private fun initGameBridgeReflection() {
-        try {
-            val cls = Class.forName("com.hinalauncher.GameBridge")
-            bridgeClass = cls
-            mSetSurface = findStaticMethod(
-                cls, "nativeSetSurface",
-                arrayOf(Surface::class.java, Int::class.javaPrimitiveType, Int::class.javaPrimitiveType)
-            )
-            mClearSurface = findStaticMethod(cls, "nativeClearSurface", emptyArray())
-            mSendCursor = findStaticMethod(
-                cls, "nativeSendCursorPos",
-                arrayOf(Double::class.javaPrimitiveType, Double::class.javaPrimitiveType)
-            )
-            mSendMouse = findStaticMethod(
-                cls, "nativeSendMouseButton",
-                arrayOf(Int::class.javaPrimitiveType, Boolean::class.javaPrimitiveType)
-            )
-            mSendKey = findStaticMethod(
-                cls, "nativeSendKey",
-                arrayOf(Int::class.javaPrimitiveType, Int::class.javaPrimitiveType, Boolean::class.javaPrimitiveType)
-            )
-            mSendScroll = findStaticMethod(
-                cls, "nativeSendScroll",
-                arrayOf(Double::class.javaPrimitiveType, Double::class.javaPrimitiveType)
-            )
-        } catch (_: Throwable) {
-            bridgeClass = null
-        }
-    }
-
-    private fun findStaticMethod(cls: Class<*>, name: String, params: Array<Class<*>?>): Method? {
-        return try {
-            cls.getDeclaredMethod(name, *params).apply { isAccessible = true }
-        } catch (_: NoSuchMethodException) {
-            try {
-                cls.getMethod(name, *params)
-            } catch (_: NoSuchMethodException) {
-                null
-            }
-        }
-    }
-
     private fun sendCursor(x: Float, y: Float) {
-        val m = mSendCursor ?: return
         val sx = if (surfaceView.width > 0) x * (surfaceW.toDouble() / surfaceView.width) else x.toDouble()
         val sy = if (surfaceView.height > 0) y * (surfaceH.toDouble() / surfaceView.height) else y.toDouble()
-        try { m.invoke(null, sx, sy) } catch (_: Throwable) {}
+        GameBridge.nativeSendCursorPos(sx, sy)
     }
 
     private fun sendMouse(button: Int, down: Boolean) {
-        val m = mSendMouse ?: return
-        try { m.invoke(null, button, down) } catch (_: Throwable) {}
+        GameBridge.nativeSendMouseButton(button, down)
     }
 
     private fun sendKey(key: Int, down: Boolean) {
-        val m = mSendKey ?: return
-        try { m.invoke(null, key, 0, down) } catch (_: Throwable) {}
+        GameBridge.nativeSendKey(key, 0, down)
     }
 
     private fun sendScroll(dx: Double, dy: Double) {
-        val m = mSendScroll ?: return
-        try { m.invoke(null, dx, dy) } catch (_: Throwable) {}
+        GameBridge.nativeSendScroll(dx, dy)
     }
 
     private fun cardBg(fillHex: String, radiusDp: Float, strokeHex: String, strokeDp: Float = 1.2f) =
@@ -326,6 +274,17 @@ class OpsuActivity : AppCompatActivity(), SurfaceHolder.Callback {
         }
     }
 
+    private fun syncRightClickPill() {
+        if (!::rightClickBtn.isInitialized) return
+        rightClickBtn.text = if (rightClickMode) "RC: ON" else "RC: OFF"
+        rightClickBtn.background = cardBg(
+            if (rightClickMode) "#DB2777" else "#990F172A",
+            10f,
+            if (rightClickMode) "#FCE7F3" else "#94A3B8",
+            1.2f
+        )
+    }
+
     private fun buildPlayOverlay(): FrameLayout {
         val layer = FrameLayout(this).apply { visibility = View.GONE }
 
@@ -353,13 +312,7 @@ class OpsuActivity : AppCompatActivity(), SurfaceHolder.Callback {
             addView(makeTapPill("▼") { sendScroll(0.0, -2.0) })
             rightClickBtn = makeTapPill("RC: OFF") {
                 rightClickMode = !rightClickMode
-                rightClickBtn.text = if (rightClickMode) "RC: ON" else "RC: OFF"
-                rightClickBtn.background = cardBg(
-                    if (rightClickMode) "#DB2777" else "#990F172A",
-                    10f,
-                    if (rightClickMode) "#FCE7F3" else "#94A3B8",
-                    1.2f
-                )
+                syncRightClickPill()
             }
             addView(rightClickBtn)
             addView(makeHoldKeyBtn("SPC", GLFW_KEY_SPACE, "#A78BFA", 48))
@@ -408,6 +361,13 @@ class OpsuActivity : AppCompatActivity(), SurfaceHolder.Callback {
             })
             addView(View(this@OpsuActivity).apply {
                 layoutParams = LinearLayout.LayoutParams(0, 1, 1f)
+            })
+            addView(makeActionBtn("LOG", "#1E293B", "#86EFAC") {
+                showLogDialog()
+            }.apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { marginEnd = px(8) }
             })
             addView(makeActionBtn("THOÁT", "#475569", "#CBD5E1") { finish() })
         }
@@ -463,7 +423,7 @@ class OpsuActivity : AppCompatActivity(), SurfaceHolder.Callback {
         overlay.addView(scroll)
 
         overlay.addView(TextView(this).apply {
-            text = "Lưu ý: bản opsu! gốc dùng Slick2D (LWJGL 2). Khi chạm vào màn hình chơi sẽ gửi click trực tiếp; vuốt 2 ngón dọc để cuộn danh sách bài."
+            text = "Lưu ý: bản opsu! gốc dùng Slick2D (LWJGL 2). Mặc định ẩn nút để chạm trực tiếp; vuốt 2 ngón dọc để cuộn danh sách bài hoặc bấm || MENU khi cần bật nút Z/X/RC/SPC/ESC."
             textSize = 10.5f
             setTextColor(Color.parseColor("#94A3B8"))
             setPadding(0, px(8), 0, 0)
@@ -491,9 +451,19 @@ class OpsuActivity : AppCompatActivity(), SurfaceHolder.Callback {
         } else {
             "JAR: chưa có opsu.jar"
         }
-        val jreState = if (findJre8Dir() != null) "JRE8: OK" else "JRE8: chưa tìm thấy"
+        val jreReady = RuntimeManager.findJreInfo(File(filesDir, "runtimes/jre8")) != null
+        val jreBundled = try {
+            assets.list("jre8")?.any { it.endsWith(".tar.xz", true) } == true
+        } catch (_: Exception) {
+            false
+        }
+        val jreState = when {
+            jreReady -> "JRE8: OK"
+            jreBundled -> "JRE8: sẽ tự bung từ APK"
+            else -> "JRE8: chưa tìm thấy"
+        }
         val songs = songsDir.listFiles()?.filter { it.isDirectory || it.extension.equals("osz", true) }
-            ?.sortedBy { it.name.lowercase() } ?: emptyList()
+            ?.sortedBy { it.name.lowercase(Locale.US) } ?: emptyList()
 
         infoText.text = "$jarState  |  $jreState  |  Beatmap: ${songs.size} bài"
 
@@ -658,32 +628,24 @@ class OpsuActivity : AppCompatActivity(), SurfaceHolder.Callback {
         }
     }
 
-    private fun findJre8Dir(): File? {
-        val runtimes = File(filesDir, "runtimes")
-        val direct = File(runtimes, "jre8")
-        if (findJvmArchDir(direct) != null) return direct
-        runtimes.listFiles()?.forEach { f ->
-            if (f.isDirectory && f.name.contains("8") && findJvmArchDir(f) != null) return f
+    private fun ensureLwjglJars(): List<File> {
+        val dir = File(filesDir, "runtimes/lwjgl3").apply { mkdirs() }
+        val names = assets.list("lwjgl3")?.filter { it.endsWith(".jar") }?.sorted() ?: emptyList()
+        val out = mutableListOf<File>()
+        for (name in names) {
+            val f = File(dir, name)
+            assets.open("lwjgl3/$name").use { inp ->
+                FileOutputStream(f).use { fos -> inp.copyTo(fos) }
+            }
+            out.add(f)
         }
-        return null
-    }
-
-    private fun findJvmArchDir(jreDir: File): File? {
-        if (!jreDir.isDirectory) return null
-        val candidates = listOf(
-            File(jreDir, "lib/aarch64"),
-            File(jreDir, "jre/lib/aarch64"),
-            File(jreDir, "lib")
-        )
-        return candidates.firstOrNull { dir ->
-            File(dir, "server/libjvm.so").exists() || File(dir, "libjvm.so").exists()
-        }
+        return out.sortedBy { if (it.name == "lwjgl-glfw-classes.jar") 0 else 1 }
     }
 
     private fun readManifestMainClass(jar: File): String {
         return try {
             JarFile(jar).use { jf ->
-                jf.manifest?.mainAttributes?.getValue("Main-Class")?.takeIf { it.isNotBlank() }
+                jf.manifest?.mainAttributes?.getValue("Main-Class")?.trim()?.takeIf { it.isNotEmpty() }
                     ?: DEFAULT_MAIN_CLASS
             }
         } catch (_: Exception) {
@@ -691,80 +653,18 @@ class OpsuActivity : AppCompatActivity(), SurfaceHolder.Callback {
         }
     }
 
-    private fun buildOpsuJvmArgs(jreArchDir: File, w: Int, h: Int): Array<String> {
-        val nativeDir = File(applicationInfo.nativeLibraryDir)
-        val glSo = nativeDir.listFiles()?.firstOrNull {
-            it.isFile && it.name.startsWith("libgl4es") && it.name.endsWith(".so")
+    private fun appendLog(line: String) {
+        try {
+            logFile.appendText("$line\n")
+        } catch (_: Exception) {
         }
-        val openalSo = nativeDir.listFiles()?.firstOrNull {
-            it.isFile && it.name.startsWith("libopenal") && it.name.endsWith(".so")
-        }
-        val lwjglDir = listOf(
-            File(filesDir, "lwjgl3"),
-            File(filesDir, "lwjgl"),
-            nativeDir
-        ).firstOrNull { it.isDirectory } ?: nativeDir
-
-        val cpFiles = mutableListOf(opsuJarFile)
-        File(filesDir, "lwjgl3").listFiles { f -> f.isFile && f.extension.equals("jar", true) }
-            ?.forEach { cpFiles.add(it) }
-        val cp = cpFiles.distinctBy { it.absolutePath }.joinToString(File.pathSeparator) { it.absolutePath }
-        val mainClass = readManifestMainClass(opsuJarFile)
-
-        return arrayOf(
-            "-Xmx1024M",
-            "-Duser.dir=${opsuDir.absolutePath}",
-            "-Duser.home=${opsuDir.absolutePath}",
-            "-Djava.net.preferIPv4Stack=true",
-            "-Djava.library.path=${lwjglDir.absolutePath}:${jreArchDir.absolutePath}",
-            "-Djna.boot.library.path=${nativeDir.absolutePath}",
-            "-Djna.nosys=false",
-            "-Djna.nounpack=true",
-            "-Dorg.lwjgl.librarypath=${lwjglDir.absolutePath}",
-            "-Dorg.lwjgl.system.SharedLibraryExtractPath=${tmpDir.absolutePath}",
-            "-Dorg.lwjgl.opengl.libname=${glSo?.name ?: "libgl4es_114.so"}",
-            "-Dorg.lwjgl.sdl.libname=libpojavexec.so",
-            "-Dorg.lwjgl.openal.libname=${openalSo?.name ?: "libopenal.so"}",
-            "-Dorg.lwjgl.system.allocator=system",
-            "-Dglfwstub.windowWidth=$w",
-            "-Dglfwstub.windowHeight=$h",
-            "-Dglfwstub.initEgl=true",
-            "-cp", cp,
-            mainClass
-        )
     }
 
     private fun tryStartOpsu() {
-        if (!opsuJarFile.exists()) {
+        if (!opsuJarFile.exists() || opsuJarFile.length() == 0L) {
             Toast.makeText(this, "Hãy nhập tệp opsu.jar trước!", Toast.LENGTH_LONG).show()
             return
         }
-        val jreDir = findJre8Dir()
-        val archDir = jreDir?.let { findJvmArchDir(it) }
-        if (jreDir == null || archDir == null) {
-            AlertDialog.Builder(this)
-                .setTitle("Chưa thấy OpenJDK 8")
-                .setMessage("Không tìm thấy thư mục runtime JRE8 trong:\n${filesDir.absolutePath}/runtimes/\n\nMở 1 bản Minecraft 1.12 trở xuống (hoặc giải nén JRE8) trước rồi thử lại.")
-                .setPositiveButton("OK", null)
-                .show()
-            return
-        }
-
-        val cls = bridgeClass
-        val launchCandidates = cls?.methods?.filter {
-            it.name == "launchJvm" || it.name == "nativeLaunchJvm" || it.name == "startJvm"
-        } ?: emptyList()
-
-        if (cls == null || launchCandidates.isEmpty()) {
-            val found = cls?.methods?.joinToString(", ") { it.name } ?: "không tìm thấy lớp GameBridge"
-            AlertDialog.Builder(this)
-                .setTitle("Cần nối chữ ký GameBridge.launchJvm")
-                .setMessage("Đã chuẩn bị sẵn opsu.jar, JRE8 và Beatmap.\nHãy gửi GameBridge.kt + GameActivity.kt để nối trực tiếp hàm khởi chạy JVM.\n\n(Phát hiện: $found)")
-                .setPositiveButton("OK", null)
-                .show()
-            return
-        }
-
         if (!surfaceReady) {
             showStatus("Đang chờ bề mặt đồ họa...")
             return
@@ -774,62 +674,193 @@ class OpsuActivity : AppCompatActivity(), SurfaceHolder.Callback {
             return
         }
 
+        val w = surfaceW
+        val h = surfaceH
         managerOverlay.visibility = View.GONE
-        playOverlay.visibility = View.VISIBLE
+        playOverlay.visibility = if (controlsVisible) View.VISIBLE else View.GONE
         menuPill.visibility = View.VISIBLE
-        showStatus("Đang khởi chạy opsu!...")
+        showStatus("Đang khởi chạy opsu!...", autoHide = false)
 
-        val args = buildOpsuJvmArgs(archDir, surfaceW, surfaceH)
-        val libJvm = File(archDir, "server/libjvm.so").takeIf { it.exists() }
-            ?: File(archDir, "libjvm.so")
+        try {
+            logFile.writeText("")
+        } catch (_: Exception) {
+        }
 
-        Thread({
+        Thread(null, {
             try {
-                // Ho tro tu dong cac chu ky pho bien (String, Array<String>) hoac (Array<String>)
-                val m2 = launchCandidates.firstOrNull {
-                    it.parameterTypes.size == 2 &&
-                        it.parameterTypes[0] == String::class.java &&
-                        it.parameterTypes[1] == Array<String>::class.java
+                appendLog("[OPSU] Khởi chạy opsu! (${w}x$h)")
+                val jre = RuntimeManager.ensureJre8(
+                    assets = assets,
+                    filesDir = filesDir,
+                    onStatus = { msg ->
+                        appendLog("[JRE8] $msg")
+                        runOnUiThread { showStatus(msg, autoHide = false) }
+                    },
+                    onProgress = {}
+                )
+
+                val nativeDir = File(applicationInfo.nativeLibraryDir)
+                val allSos = nativeDir.listFiles { f -> f.isFile && f.name.endsWith(".so") } ?: emptyArray()
+                val gl4esSo = allSos.firstOrNull { it.name.lowercase(Locale.US).startsWith("libgl4es") }
+                val mobileGluesSo = allSos.firstOrNull { it.name.lowercase(Locale.US).contains("mobileglues") }
+                val chosenGl = gl4esSo ?: mobileGluesSo
+                    ?: throw IllegalStateException("APK thiếu thư viện đồ họa (libgl4es / libmobileglues)!")
+                val openalSo = allSos.firstOrNull { it.name.lowercase(Locale.US).startsWith("libopenal") }
+
+                val ftInNative = listOf("libfreetype.so", "liblwjgl_freetype.so")
+                    .map { File(nativeDir, it) }
+                    .firstOrNull { it.exists() }
+                val ftInJre = File(jre.archDir, "libfreetype.so").takeIf { it.exists() }
+                val freetypePropValue = ftInNative?.name ?: ftInJre?.absolutePath
+
+                val lwjglJars = ensureLwjglJars()
+                if (lwjglJars.isEmpty()) {
+                    throw IllegalStateException("APK thiếu assets/lwjgl3/*.jar!")
                 }
-                val m1 = launchCandidates.firstOrNull {
-                    it.parameterTypes.size == 1 && it.parameterTypes[0] == Array<String>::class.java
+                val cp = (lwjglJars.map { it.absolutePath } + listOf(opsuJarFile.absolutePath))
+                    .distinct()
+                    .joinToString(File.pathSeparator)
+                val mainClass = readManifestMainClass(opsuJarFile)
+
+                appendLog("[OPSU] Renderer: ${chosenGl.name} | OpenAL: ${openalSo?.name ?: "NO"} | FT: ${freetypePropValue ?: "NO"}")
+                appendLog("[OPSU] Main: $mainClass | LWJGL jars: ${lwjglJars.size}")
+
+                val argsList = mutableListOf(
+                    "java",
+                    "-Xms256m",
+                    "-Xmx1024m",
+                    "-XX:+IgnoreUnrecognizedVMOptions",
+                    "-XX:-UseCompressedOops",
+                    "-XX:-UseBlockZeroing",
+                    "-XX:-UseAES",
+                    "-XX:-UseSHA",
+                    "-XX:-UseCRC32",
+                    "-XX:-UseLSE",
+                    "-XX:ReservedCodeCacheSize=64m",
+                    "-Djava.home=${jre.jreHome}",
+                    "-Djava.io.tmpdir=${tmpDir.absolutePath}",
+                    "-Duser.dir=${opsuDir.absolutePath}",
+                    "-Duser.home=${opsuDir.absolutePath}",
+                    "-Duser.language=en",
+                    "-Djava.awt.headless=true",
+                    "-Djava.net.preferIPv4Stack=true",
+                    "-Djava.library.path=${nativeDir.absolutePath}:${jre.archDir}",
+                    "-Djna.boot.library.path=${nativeDir.absolutePath}",
+                    "-Djna.boot.library.name=jnidispatch",
+                    "-Djna.nosys=false",
+                    "-Djna.nounpack=true",
+                    "-Dorg.lwjgl.librarypath=${nativeDir.absolutePath}",
+                    "-Dorg.lwjgl.system.SharedLibraryExtractPath=${tmpDir.absolutePath}",
+                    "-Dorg.lwjgl.opengl.libname=${chosenGl.name}",
+                    "-Dorg.lwjgl.sdl.libname=libpojavexec.so",
+                    "-Dorg.lwjgl.openal.libname=${openalSo?.name ?: "libopenal.so"}",
+                    "-Dorg.lwjgl.system.allocator=system",
+                    "-Dglfwstub.windowWidth=$w",
+                    "-Dglfwstub.windowHeight=$h",
+                    "-Dglfwstub.initEgl=true"
+                )
+                if (freetypePropValue != null) {
+                    argsList.add("-Dorg.lwjgl.freetype.libname=$freetypePropValue")
                 }
-                when {
-                    m2 != null -> m2.invoke(null, libJvm.absolutePath, args)
-                    m1 != null -> m1.invoke(null, args)
-                    else -> {
-                        val sigs = launchCandidates.joinToString("\n") { m ->
-                            "${m.name}(${m.parameterTypes.joinToString { it.simpleName }})"
-                        }
-                        runOnUiThread {
-                            jvmStarted.set(false)
-                            managerOverlay.visibility = View.VISIBLE
-                            playOverlay.visibility = View.GONE
-                            menuPill.visibility = View.GONE
-                            AlertDialog.Builder(this)
-                                .setTitle("Chữ ký launchJvm khác dự kiến")
-                                .setMessage("Các hàm tìm thấy:\n$sigs\n\nGửi GameBridge.kt để mình nối đúng 100% nhé.")
-                                .setPositiveButton("OK", null)
-                                .show()
-                        }
-                    }
-                }
-            } catch (t: Throwable) {
+                argsList.add("-cp")
+                argsList.add(cp)
+                argsList.add(mainClass)
+
+                runOnUiThread { showStatus("Đang mở $mainClass...") }
+
+                val exitCode = GameBridge.launchJvm(
+                    jre.jreHome,
+                    jre.archDir,
+                    jre.jliPath,
+                    jre.jvmPath,
+                    nativeDir.absolutePath,
+                    chosenGl.absolutePath,
+                    openalSo?.absolutePath ?: "",
+                    opsuDir.absolutePath,
+                    tmpDir.absolutePath,
+                    logFile.absolutePath,
+                    argsList.toTypedArray()
+                )
+                appendLog("[OPSU] JVM kết thúc với mã: $exitCode")
                 runOnUiThread {
                     jvmStarted.set(false)
                     managerOverlay.visibility = View.VISIBLE
                     playOverlay.visibility = View.GONE
                     menuPill.visibility = View.GONE
-                    Toast.makeText(this, "Lỗi chạy opsu!: ${t.cause?.message ?: t.message}", Toast.LENGTH_LONG).show()
+                    showStatus("opsu! đã dừng (mã $exitCode)")
+                    refreshManagerUi()
+                }
+            } catch (t: Throwable) {
+                val msg = "${t.javaClass.simpleName}: ${t.message}"
+                appendLog("[OPSU-ERR] $msg")
+                runOnUiThread {
+                    jvmStarted.set(false)
+                    managerOverlay.visibility = View.VISIBLE
+                    playOverlay.visibility = View.GONE
+                    menuPill.visibility = View.GONE
+                    statusBanner.visibility = View.GONE
+                    refreshManagerUi()
+                    AlertDialog.Builder(this@OpsuActivity)
+                        .setTitle("Lỗi khởi chạy opsu!")
+                        .setMessage(msg)
+                        .setPositiveButton("Xem log") { _, _ -> showLogDialog() }
+                        .setNegativeButton("Đóng", null)
+                        .setOnDismissListener { applyImmersive() }
+                        .show()
                 }
             }
-        }, "HinaOpsuJvm").start()
+        }, "HinaOpsuJvm", 4L * 1024L * 1024L).start()
+    }
+
+    private fun showLogDialog() {
+        val text = try {
+            if (logFile.exists() && logFile.length() > 0L) {
+                logFile.readLines().takeLast(180).joinToString("\n")
+            } else {
+                "Chưa có log (hãy thử bấm CHẠY opsu! trước)."
+            }
+        } catch (e: Exception) {
+            "Không đọc được log: ${e.message}"
+        }
+
+        val tv = TextView(this).apply {
+            this.text = text
+            textSize = 10.5f
+            typeface = Typeface.MONOSPACE
+            setTextColor(Color.parseColor("#E2E8F0"))
+            setTextIsSelectable(true)
+            setPadding(px(12), px(10), px(12), px(10))
+        }
+        val scroll = ScrollView(this).apply {
+            setBackgroundColor(Color.parseColor("#0F172A"))
+            addView(tv)
+        }
+
+        AlertDialog.Builder(this)
+            .setTitle("Nhật ký opsu! (opsu_latest.log)")
+            .setView(scroll)
+            .setPositiveButton("Chép log") { _, _ ->
+                val full = try {
+                    if (logFile.exists()) logFile.readText() else text
+                } catch (_: Exception) {
+                    text
+                }
+                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                cm.setPrimaryClip(ClipData.newPlainText("HinaOpsuLog", full))
+                Toast.makeText(this, "Đã chép toàn bộ log!", Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton("Đóng", null)
+            .setOnDismissListener { applyImmersive() }
+            .show()
     }
 
     private fun openGameMenu() {
         val items = arrayOf(
             if (controlsVisible) "Ẩn nút Z/X/SPACE/ESC" else "Hiện nút Z/X/SPACE/ESC",
+            if (rightClickMode) "Tắt chuột phải (RC: ON)" else "Bật chuột phải (RC: OFF)",
+            "Gửi phím SPACE",
             "Gửi phím ESC (Back trong game)",
+            "Xem / Chép log",
             "Thoát về sảnh chính"
         )
         AlertDialog.Builder(this)
@@ -841,10 +872,20 @@ class OpsuActivity : AppCompatActivity(), SurfaceHolder.Callback {
                         playOverlay.visibility = if (controlsVisible) View.VISIBLE else View.GONE
                     }
                     1 -> {
+                        rightClickMode = !rightClickMode
+                        syncRightClickPill()
+                    }
+                    2 -> {
+                        sendKey(GLFW_KEY_SPACE, true)
+                        uiHandler.postDelayed({ sendKey(GLFW_KEY_SPACE, false) }, 60L)
+                    }
+                    3 -> {
                         sendKey(GLFW_KEY_ESCAPE, true)
                         uiHandler.postDelayed({ sendKey(GLFW_KEY_ESCAPE, false) }, 60L)
                     }
-                    2 -> {
+                    4 -> showLogDialog()
+                    5 -> {
+                        GameBridge.nativeClearSurface()
                         finish()
                         if (jvmStarted.get()) {
                             // JVM don tiến trình trong Android nen thoat sach tien trinh game sau khi finish
@@ -857,11 +898,11 @@ class OpsuActivity : AppCompatActivity(), SurfaceHolder.Callback {
             .show()
     }
 
-    private fun showStatus(message: String) {
+    private fun showStatus(message: String, autoHide: Boolean = true) {
         uiHandler.removeCallbacks(hideStatusRunnable)
         statusBanner.text = message
         statusBanner.visibility = View.VISIBLE
-        uiHandler.postDelayed(hideStatusRunnable, 2400L)
+        if (autoHide) uiHandler.postDelayed(hideStatusRunnable, 2400L)
     }
 
     override fun surfaceCreated(holder: SurfaceHolder) {}
@@ -870,12 +911,12 @@ class OpsuActivity : AppCompatActivity(), SurfaceHolder.Callback {
         surfaceReady = true
         surfaceW = if (width > 0) width else 1280
         surfaceH = if (height > 0) height else 720
-        try { mSetSurface?.invoke(null, holder.surface, surfaceW, surfaceH) } catch (_: Throwable) {}
+        GameBridge.nativeSetSurface(holder.surface, surfaceW, surfaceH)
     }
 
     override fun surfaceDestroyed(holder: SurfaceHolder) {
         surfaceReady = false
-        try { mClearSurface?.invoke(null) } catch (_: Throwable) {}
+        GameBridge.nativeClearSurface()
     }
 
     override fun onResume() {
