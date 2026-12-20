@@ -97,6 +97,7 @@ class MainActivity : AppCompatActivity() {
     private val iconCache = HashMap<String, Bitmap>()
     private var startDotPulseAnim: ObjectAnimator? = null
     private var campaignHub: CampaignHubUi? = null
+    private var momoTalk: MomoTalkOverlayUi? = null
 
     private val statsTicker = object : Runnable {
         override fun run() {
@@ -836,7 +837,7 @@ class MainActivity : AppCompatActivity() {
 
             addView(iconView, LinearLayout.LayoutParams(dp(38), dp(38)))
             addView(TextView(this@MainActivity).apply {
-                text = "Sắp tới"
+                text = if (slotId == "momotalk") "MomoTalk" else "Sắp tới"
                 textSize = 9.2f
                 gravity = Gravity.CENTER
                 maxLines = 1
@@ -855,6 +856,17 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun onComingSoonClicked(slotId: String) {
+        if (slotId == "momotalk") {
+            if (momoTalk == null) {
+                momoTalk = MomoTalkOverlayUi(this, rootFrame, object : MomoTalkOverlayUi.Callbacks {
+                    override fun onDismissed() {
+                        enableImmersiveMode()
+                    }
+                })
+            }
+            momoTalk?.show()
+            return
+        }
         Toast.makeText(this, "Tính năng \"$slotId\" đang sắp tới!", Toast.LENGTH_SHORT).show()
     }
 
@@ -1809,6 +1821,10 @@ class MainActivity : AppCompatActivity() {
 
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
+        if (momoTalk?.isShowing == true) {
+            momoTalk?.dismiss()
+            return
+        }
         if (campaignHub?.isShowing == true) {
             campaignHub?.dismiss()
             return
@@ -1820,6 +1836,7 @@ class MainActivity : AppCompatActivity() {
         stopIdlePulse()
         uiHandler.removeCallbacksAndMessages(null)
         flushSessionUsage()
+        momoTalk?.release()
         campaignHub?.release()
         musicWidget.release()
         releaseVideoPlayer()
@@ -2446,6 +2463,7 @@ class MainActivity : AppCompatActivity() {
         super.onActivityResult(requestCode, resultCode, data)
         enableImmersiveMode()
         if (HinaBackupUi.handleActivityResult(this, requestCode, resultCode, data)) return
+        if (momoTalk?.handleActivityResult(requestCode, resultCode, data) == true) return
         if (resultCode != RESULT_OK) {
             if (requestCode == REQ_EXPORT_WORLD) pendingExportWorldDir = null
             return
