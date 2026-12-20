@@ -1097,8 +1097,20 @@ class MainActivity : AppCompatActivity() {
             dialog.dismiss()
         }.apply { layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(34)) })
 
-        val scrollWrap = ScrollView(this).apply { addView(shell) }
-        dialog = ModManagerUi.showStyledDialog(this, scrollWrap)
+        val dialogRoot = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(
+                ScrollView(this@MainActivity).apply {
+                    isVerticalScrollBarEnabled = false
+                    addView(shell)
+                },
+                LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                )
+            )
+        }
+        dialog = ModManagerUi.showStyledDialog(this, dialogRoot)
         activeStartDialog = dialog
         dialog.setOnDismissListener {
             activeStartDialog = null
