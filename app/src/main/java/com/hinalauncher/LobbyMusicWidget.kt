@@ -13,6 +13,8 @@ import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.view.animation.DecelerateInterpolator
+import android.view.animation.OvershootInterpolator
 import android.widget.LinearLayout
 import android.widget.TextView
 import kotlin.math.abs
@@ -32,41 +34,41 @@ internal class LobbyMusicWidget(context: Context) : LinearLayout(context) {
         val d = resources.displayMetrics.density
         orientation = VERTICAL
         background = GradientDrawable().apply {
-            setColor(Color.parseColor("#E6F8FBFF"))
-            cornerRadius = 11f * d
-            setStroke((1.5f * d).toInt().coerceAtLeast(1), Color.parseColor("#CC7DD3FC"))
+            setColor(Color.parseColor("#ECFAFDFF"))
+            cornerRadius = 10f * d
+            setStroke((1.4f * d).toInt().coerceAtLeast(1), Color.parseColor("#D97DD3FC"))
         }
         elevation = 4f * d
-        setPadding(px(8), px(6), px(9), px(6))
+        setPadding(px(7), px(5), px(8), px(5))
 
         val topRow = LinearLayout(context).apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             layoutParams = LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-                .apply { bottomMargin = px(4) }
+                .apply { bottomMargin = px(3) }
         }
 
         discView = VinylDiscView(context).apply {
-            layoutParams = LayoutParams(px(28), px(28)).apply { marginEnd = px(7) }
-            ModManagerUi.attachPressAnim(this)
-            setOnClickListener { onDiscClick?.invoke() }
+            layoutParams = LayoutParams(px(26), px(26)).apply { marginEnd = px(6) }
+            setOnClickListener {
+                playToggleBounce()
+                onDiscClick?.invoke()
+            }
         }
         topRow.addView(discView)
 
         val metaCol = LinearLayout(context).apply {
             orientation = VERTICAL
             layoutParams = LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-            ModManagerUi.attachPressAnim(this)
-            setOnClickListener { onSkipClick?.invoke() }
+            setOnClickListener {
+                playSkipNudge()
+                onSkipClick?.invoke()
+            }
         }
 
-        val tagRow = LinearLayout(context).apply {
-            orientation = HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
         statusChip = TextView(context).apply {
-            text = "PLAYING"
-            textSize = 7.5f
+            text = "♪ BGM"
+            textSize = 7.2f
             letterSpacing = 0.08f
             setTypeface(null, Typeface.BOLD)
             setTextColor(Color.WHITE)
@@ -76,12 +78,15 @@ internal class LobbyMusicWidget(context: Context) : LinearLayout(context) {
             }
             setPadding(px(5), px(1), px(5), px(1))
         }
-        tagRow.addView(statusChip)
-        metaCol.addView(tagRow)
+        metaCol.addView(LinearLayout(context).apply {
+            orientation = HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(statusChip)
+        })
 
         titleText = TextView(context).apply {
             text = "Chưa có nhạc sảnh"
-            textSize = 10f
+            textSize = 9.8f
             setTextColor(Color.parseColor("#16325C"))
             setTypeface(null, Typeface.BOLD)
             isSingleLine = true
@@ -99,9 +104,11 @@ internal class LobbyMusicWidget(context: Context) : LinearLayout(context) {
         addView(topRow)
 
         waveView = SoundWaveView(context).apply {
-            layoutParams = LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, px(22))
-            ModManagerUi.attachPressAnim(this)
-            setOnClickListener { onSkipClick?.invoke() }
+            layoutParams = LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, px(17))
+            setOnClickListener {
+                playSkipNudge()
+                onSkipClick?.invoke()
+            }
         }
         addView(waveView)
     }
@@ -109,11 +116,7 @@ internal class LobbyMusicWidget(context: Context) : LinearLayout(context) {
     fun updateState(trackName: String?, isPlaying: Boolean) {
         val d = resources.displayMetrics.density
         val clean = trackName?.trim().orEmpty()
-        titleText.text = when {
-            clean.isEmpty() -> "Chưa có nhạc sảnh"
-            isPlaying -> clean
-            else -> clean
-        }
+        titleText.text = if (clean.isEmpty()) "Chưa có nhạc sảnh" else clean
         titleText.isSelected = true
 
         statusChip.text = when {
@@ -137,7 +140,50 @@ internal class LobbyMusicWidget(context: Context) : LinearLayout(context) {
         waveView.setPlaying(isPlaying, clean.hashCode())
     }
 
+    fun playToggleBounce() {
+        discView.animate().cancel()
+        discView.scaleX = 0.8f
+        discView.scaleY = 0.8f
+        discView.animate()
+            .scaleX(1f)
+            .scaleY(1f)
+            .setDuration(260L)
+            .setInterpolator(OvershootInterpolator(2.8f))
+            .start()
+
+        animate().cancel()
+        scaleX = 0.96f
+        scaleY = 0.95f
+        animate()
+            .scaleX(1f)
+            .scaleY(1f)
+            .setDuration(240L)
+            .setInterpolator(OvershootInterpolator(2.0f))
+            .start()
+    }
+
+    fun playSkipNudge() {
+        animate().cancel()
+        val nudge = px(9).toFloat()
+        animate()
+            .translationX(nudge)
+            .alpha(0.86f)
+            .setDuration(85L)
+            .setInterpolator(DecelerateInterpolator())
+            .withEndAction {
+                animate()
+                    .translationX(0f)
+                    .alpha(1f)
+                    .setDuration(240L)
+                    .setInterpolator(OvershootInterpolator(2.4f))
+                    .start()
+            }
+            .start()
+    }
+
     fun release() {
+        animate().cancel()
+        discView.animate().cancel()
         discView.stopAnim()
         waveView.stopAnim()
     }
@@ -216,7 +262,7 @@ internal class LobbyMusicWidget(context: Context) : LinearLayout(context) {
             val dt = ((now - lastMs).coerceIn(0L, 60L)) / 1000f
             lastMs = now
 
-            val targetSpeed = if (playing) 86f else 0f
+            val targetSpeed = if (playing) 88f else 0f
             speed += (targetSpeed - speed) * (dt * 6f).coerceAtMost(1f)
             if (!playing && speed < 0.8f) speed = 0f
             angle = (angle + speed * dt) % 360f
@@ -265,7 +311,7 @@ internal class LobbyMusicWidget(context: Context) : LinearLayout(context) {
 
         private val trackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.FILL
-            color = Color.parseColor("#1A0284C7")
+            color = Color.parseColor("#180284C7")
         }
         private val barPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.FILL
@@ -326,7 +372,6 @@ internal class LobbyMusicWidget(context: Context) : LinearLayout(context) {
             val gap = (w * 0.022f).coerceAtLeast(1.8f * resources.displayMetrics.density)
             val barW = ((w - gap * (barCount - 1)) / barCount).coerceAtLeast(2.2f)
             val radius = barW * 0.5f
-
             val beatPulse = 0.65f + 0.35f * sin(phase * 1.45f + seed * 0.1f).toFloat()
 
             for (i in 0 until barCount) {
@@ -350,7 +395,7 @@ internal class LobbyMusicWidget(context: Context) : LinearLayout(context) {
                     stillSettling = true
                 }
 
-                val barH = (levels[i] * h).coerceAtLeast(2.6f * resources.displayMetrics.density)
+                val barH = (levels[i] * h).coerceAtLeast(2.4f * resources.displayMetrics.density)
                 barRect.set(left, h - barH, left + barW, h)
                 canvas.drawRoundRect(barRect, radius, radius, barPaint)
             }
