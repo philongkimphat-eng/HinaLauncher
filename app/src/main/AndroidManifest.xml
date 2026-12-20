@@ -28,6 +28,7 @@
             android:name=".MainActivity"
             android:exported="false"
             android:screenOrientation="landscape"
+            android:windowSoftInputMode="adjustResize"
             android:configChanges="orientation|screenSize|keyboardHidden|keyboard" />
 
         <activity
