@@ -14,6 +14,7 @@ internal class LobbyMusicPlayer(
     initialVolume: Float
 ) {
     private val supportedExt = setOf("mp3", "ogg", "wav", "m4a", "aac", "flac")
+    private val excludedStems = setOf("ps1_bgm")
     private val tracks = mutableListOf<String>()
     private val mainHandler = Handler(Looper.getMainLooper())
     private var player: MediaPlayer? = null
@@ -34,8 +35,9 @@ internal class LobbyMusicPlayer(
             emptyList()
         }
         for (name in list) {
+            val stem = name.substringBeforeLast('.').lowercase(Locale.US)
             val ext = name.substringAfterLast('.', "").lowercase(Locale.US)
-            if (ext in supportedExt) {
+            if (ext in supportedExt && stem !in excludedStems) {
                 tracks.add(name)
             }
         }
