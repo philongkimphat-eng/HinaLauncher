@@ -36,7 +36,11 @@ import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import java.io.File
 import java.io.FileOutputStream
+import java.io.RandomAccessFile
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
+import java.util.jar.JarFile
 import java.util.zip.ZipFile
 
 class GameFolderActivity : AppCompatActivity() {
@@ -45,17 +49,39 @@ class GameFolderActivity : AppCompatActivity() {
         const val EXTRA_GAME_DIR = "extra_game_dir"
         private const val REQ_IMPORT_FILES = 7101
         private const val REQ_IMPORT_ZIP = 7102
+        private const val REQ_EXPORT_FILE = 7103
 
-        private val EDITABLE_EXTS = setOf(
-            "json", "txt", "toml", "cfg", "properties", "lua", "mcmeta", "yml", "yaml", "ini", "log"
+        private const val EDITABLE_MAX_BYTES = 256 * 1024L
+        private const val TAIL_PREVIEW_BYTES = 128 * 1024
+        private const val CLIPBOARD_MAX_CHARS = 180_000
+
+        private val TEXT_EXACT_NAMES = setOf(
+            "manifest.mf", "readme", "license", "changelog", "makefile", ".nomedia", ".gitignore"
         )
+        private val EDITABLE_EXTS = setOf(
+            "json", "txt", "toml", "cfg", "properties", "lua", "mcmeta",
+            "yml", "yaml", "ini", "log", "xml", "md", "csv", "cue",
+            "sh", "kt", "java", "py", "js", "ts", "html", "css", "sql", "gradle", "err"
+        )
+        private val IMAGE_EXTS = setOf("png", "jpg", "jpeg", "webp", "bmp", "gif")
+        private val ARCHIVE_EXTS = setOf("zip", "jar", "osz", "osk", "mrpack", "apk")
         private val PURPLE_EXTS = setOf(
-            "jar", "mrpack", "bbmodel", "cpmmodel", "obj", "gltf", "glb", "litematic", "schem", "schematic"
+            "jar", "apk", "mrpack", "bbmodel", "cpmmodel", "obj", "gltf", "glb",
+            "litematic", "schem", "schematic",
+            "chd", "pbp", "iso", "bin", "cue", "img",
+            "gba", "nds", "nes", "sfc", "smc", "n64", "z64", "psp", "cso", "so"
         )
         private val GOLD_EXTS = setOf(
-            "zip", "rar", "7z", "lua", "json", "mcmeta",
+            "zip", "osz", "osk", "rar", "7z", "tar", "xz", "gz",
+            "lua", "json", "mcmeta", "cfg", "xml", "yaml", "yml", "toml", "ini",
             "png", "jpg", "jpeg", "webp", "bmp", "gif",
-            "ogg", "mp3", "wav"
+            "ogg", "mp3", "wav", "flac", "mp4", "webm"
+        )
+        private val HARD_PROTECTED_DATA_CHILDREN = setOf(
+            "files", "cache", "lib", "code_cache", "no_backup"
+        )
+        private val SOFT_WARN_ROOT_NAMES = setOf(
+            "runtimes", "shared_prefs", "databases", "retro", "opsu"
         )
     }
 
@@ -66,56 +92,76 @@ class GameFolderActivity : AppCompatActivity() {
         BLUE("file_blue")
     }
 
-    private lateinit var gameRoots: List<File>
+    private enum class SortMode(val label: String) {
+        NAME("Tên"),
+        NEWEST("Mới nhất"),
+        SIZE("Cỡ lớn")
+    }
+
+    private data class RootEntry(val label: String, val dir: File, val isSystem: Boolean = false)
+    private data class ShortcutItem(val label: String, val target: File, val createIfMissing: Boolean = false)
+
+    private lateinit var appDataDir: File
+    private var extFilesDir: File? = null
+    private var systemRoots: List<RootEntry> = emptyList()
+    private var moduleRoots: List<RootEntry> = emptyList()
     private lateinit var rootDir: File
     private lateinit var currentDir: File
 
     private val backStack = mutableListOf<File>()
     private val forwardStack = mutableListOf<File>()
     private var isGridView = true
+    private var showHiddenFiles = true
+    private var sortMode = SortMode.NAME
+    private var searchQuery = ""
+
+    private var clipboardFile: File? = null
+    private var clipboardIsMove = false
+    private var pendingExportFile: File? = null
 
     private val iconCache = HashMap<String, Bitmap>()
 
     private lateinit var backBtn: TextView
     private lateinit var forwardBtn: TextView
     private lateinit var upBtn: TextView
+    private lateinit var searchToggleBtn: Button
+    private lateinit var sortToggleBtn: Button
+    private lateinit var hiddenToggleBtn: Button
     private lateinit var viewModeBtn: Button
+    private lateinit var filterBar: LinearLayout
+    private lateinit var filterLabel: TextView
+    private lateinit var clipboardBar: LinearLayout
+    private lateinit var clipboardLabel: TextView
     private lateinit var addressRow: LinearLayout
     private lateinit var addressScroll: HorizontalScrollView
-    private lateinit var sidebarInstances: LinearLayout
+    private lateinit var sidebarSystem: LinearLayout
+    private lateinit var sidebarModules: LinearLayout
     private lateinit var sidebarShortcuts: LinearLayout
     private lateinit var contentContainer: LinearLayout
     private lateinit var contentScroll: ScrollView
     private lateinit var statusLeftLabel: TextView
     private lateinit var statusRightLabel: TextView
 
-    private val shortcuts = listOf(
-        "Gốc" to "",
-        "Figura" to "figura/avatars",
-        "CPM" to "player_models",
-        "Mods" to "mods",
-        "Config" to "config",
-        "Resourcepacks" to "resourcepacks",
-        "Saves" to "saves",
-        "Schematics" to "schematics"
-    )
-
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableImmersiveMode()
 
-        gameRoots = discoverGameRoots()
+        appDataDir = filesDir.parentFile ?: filesDir
+        extFilesDir = getExternalFilesDir(null)
+        reloadRoots()
+
         val requestedPath = intent.getStringExtra(EXTRA_GAME_DIR)
-        val requestedFile = requestedPath?.let { File(it) }
+        val requestedFile = requestedPath?.takeIf { it.isNotBlank() }?.let { File(it) }
         rootDir = when {
             requestedFile != null -> {
                 requestedFile.mkdirs()
-                if (gameRoots.none { it.absolutePath == requestedFile.absolutePath }) {
-                    gameRoots = listOf(requestedFile) + gameRoots
-                }
+                reloadRoots()
                 requestedFile
             }
-            else -> gameRoots.first()
+            else -> filesDir
+        }
+        if (allKnownRoots().none { it.dir.absolutePath == rootDir.absolutePath }) {
+            moduleRoots = listOf(RootEntry(friendlyRootName(rootDir), rootDir)) + moduleRoots
         }
         currentDir = rootDir
 
@@ -144,6 +190,8 @@ class GameFolderActivity : AppCompatActivity() {
         windowFrame.addView(buildWindowTitleBar())
         windowFrame.addView(buildNavigationAndAddressBar())
         windowFrame.addView(buildActionToolbar())
+        windowFrame.addView(buildFilterBanner())
+        windowFrame.addView(buildClipboardBanner())
         windowFrame.addView(makeDivider("#CBD5E1", 1))
         windowFrame.addView(buildSplitExplorerBody())
         windowFrame.addView(makeDivider("#CBD5E1", 1))
@@ -177,7 +225,7 @@ class GameFolderActivity : AppCompatActivity() {
         })
 
         bar.addView(TextView(this).apply {
-            text = "THƯ MỤC GAME"
+            text = "HINA STUDIO"
             textSize = 9.5f
             setTypeface(null, Typeface.BOLD)
             setTextColor(Color.parseColor("#FDE047"))
@@ -227,8 +275,8 @@ class GameFolderActivity : AppCompatActivity() {
 
         backBtn = makeNavBtn("‹") { goBackHistory() }
         forwardBtn = makeNavBtn("›") { goForwardHistory() }
-        upBtn = makeNavBtn("↑") { goUpDirectory() }
-        val refreshBtn = makeNavBtn("↻") { refreshContent() }
+        upBtn = makeNavBtn("↑") { goUpDirectory(allowZoomOut = true) }
+        val refreshBtn = makeNavBtn("↻") { refreshAll() }
 
         row.addView(backBtn)
         row.addView(forwardBtn)
@@ -271,10 +319,12 @@ class GameFolderActivity : AppCompatActivity() {
                 ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply { marginStart = px(4) }
             setOnClickListener {
-                val displayPath = buildWindowsPathString()
-                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                cm?.setPrimaryClip(ClipData.newPlainText("path", displayPath))
-                Toast.makeText(this@GameFolderActivity, "Đã sao chép: $displayPath", Toast.LENGTH_SHORT).show()
+                copyTextToClipboard("path", currentDir.absolutePath, "Đã chép đường dẫn thật: ${currentDir.absolutePath}")
+            }
+            setOnLongClickListener {
+                val virtualPath = buildWindowsPathString()
+                copyTextToClipboard("vpath", virtualPath, "Đã chép: $virtualPath")
+                true
             }
         })
 
@@ -290,37 +340,163 @@ class GameFolderActivity : AppCompatActivity() {
             setPadding(px(10), px(5), px(10), px(5))
         }
 
-        bar.addView(makeToolbarBtn("+ Nhập tệp", "#5CD2FA", "#0F2942", "#0284C7") {
+        val leftActions = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        leftActions.addView(makeToolbarBtn("+ Nhập tệp", "#5CD2FA", "#0F2942", "#0284C7") {
             pickFilesToImport()
         })
-        bar.addView(makeToolbarBtn("+ Bung ZIP", "#DCFCE7", "#166534", "#4ADE80") {
+        leftActions.addView(makeToolbarBtn("+ Bung ZIP", "#DCFCE7", "#166534", "#4ADE80") {
             pickZipToExtract()
         }.apply {
-            (layoutParams as LinearLayout.LayoutParams).marginStart = px(6)
+            (layoutParams as LinearLayout.LayoutParams).marginStart = px(5)
         })
-        bar.addView(makeToolbarBtn("+ Thư mục", "#F8FAFC", "#1E3A5F", "#94A3B8") {
+        leftActions.addView(makeToolbarBtn("+ Thư mục", "#F8FAFC", "#1E3A5F", "#94A3B8") {
             showCreateFolderDialog()
         }.apply {
-            (layoutParams as LinearLayout.LayoutParams).marginStart = px(6)
+            (layoutParams as LinearLayout.LayoutParams).marginStart = px(5)
+        })
+        leftActions.addView(makeToolbarBtn("+ Tệp mới", "#FEF9C3", "#854D0E", "#FACC15") {
+            showCreateFileDialog()
+        }.apply {
+            (layoutParams as LinearLayout.LayoutParams).marginStart = px(5)
         })
 
-        bar.addView(View(this).apply {
-            layoutParams = LinearLayout.LayoutParams(0, 1, 1f)
-        })
+        val leftScroll = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            addView(leftActions)
+        }
+        bar.addView(leftScroll)
+
+        searchToggleBtn = makeToolbarBtn("🔍", "#F8FAFC", "#1E3A5F", "#CBD5E1") {
+            showSearchDialog()
+        }.apply {
+            setPadding(px(9), 0, px(9), 0)
+            (layoutParams as LinearLayout.LayoutParams).marginStart = px(6)
+        }
+        bar.addView(searchToggleBtn)
+
+        sortToggleBtn = makeToolbarBtn("⇅", "#F8FAFC", "#1E3A5F", "#CBD5E1") {
+            cycleSortMode()
+        }.apply {
+            setPadding(px(9), 0, px(9), 0)
+            (layoutParams as LinearLayout.LayoutParams).marginStart = px(4)
+        }
+        bar.addView(sortToggleBtn)
+
+        hiddenToggleBtn = makeToolbarBtn(".*", "#E0F2FE", "#0369A1", "#7DD3FC") {
+            showHiddenFiles = !showHiddenFiles
+            updateToolbarToggles()
+            refreshContent()
+        }.apply {
+            setPadding(px(9), 0, px(9), 0)
+            (layoutParams as LinearLayout.LayoutParams).marginStart = px(4)
+        }
+        bar.addView(hiddenToggleBtn)
 
         viewModeBtn = makeToolbarBtn("⊞ Lưới", "#EFF6FF", "#0369A1", "#7DD3FC") {
             isGridView = !isGridView
-            updateViewModeButton()
+            updateToolbarToggles()
             refreshContent()
+        }.apply {
+            (layoutParams as LinearLayout.LayoutParams).marginStart = px(4)
         }
-        updateViewModeButton()
         bar.addView(viewModeBtn)
 
+        updateToolbarToggles()
         return bar
     }
 
-    private fun updateViewModeButton() {
+    private fun buildFilterBanner(): LinearLayout {
+        filterBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setBackgroundColor(Color.parseColor("#E0F2FE"))
+            setPadding(px(12), px(4), px(10), px(4))
+            visibility = View.GONE
+        }
+        filterLabel = TextView(this).apply {
+            textSize = 10.5f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.parseColor("#0369A1"))
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        filterBar.addView(filterLabel)
+        filterBar.addView(makeMiniBtn("Xóa lọc", "#FFFFFF", "#0284C7", "#7DD3FC") {
+            searchQuery = ""
+            updateToolbarToggles()
+            refreshContent()
+        })
+        return filterBar
+    }
+
+    private fun buildClipboardBanner(): LinearLayout {
+        clipboardBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setBackgroundColor(Color.parseColor("#FEF3C7"))
+            setPadding(px(12), px(4), px(10), px(4))
+            visibility = View.GONE
+        }
+        clipboardLabel = TextView(this).apply {
+            textSize = 10.5f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.parseColor("#92400E"))
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        clipboardBar.addView(clipboardLabel)
+        clipboardBar.addView(makeMiniBtn("Dán vào đây", "#2B3E5C", "#FDE047", "#38BDF8") {
+            pasteClipboardHere()
+        })
+        clipboardBar.addView(makeMiniBtn("Hủy", "#FFFFFF", "#475569", "#CBD5E1") {
+            clearClipboard()
+        }.apply {
+            (layoutParams as LinearLayout.LayoutParams).marginStart = px(5)
+        })
+        return clipboardBar
+    }
+
+    private fun updateToolbarToggles() {
         viewModeBtn.text = if (isGridView) "⊞ Lưới" else "☰ Chi tiết"
+
+        val hasFilter = searchQuery.isNotEmpty()
+        searchToggleBtn.background = cardBg(
+            if (hasFilter) "#E0F2FE" else "#F8FAFC",
+            8f,
+            if (hasFilter) "#0284C7" else "#CBD5E1",
+            1.1f
+        )
+        searchToggleBtn.setTextColor(Color.parseColor(if (hasFilter) "#0369A1" else "#1E3A5F"))
+
+        hiddenToggleBtn.background = cardBg(
+            if (showHiddenFiles) "#E0F2FE" else "#F8FAFC",
+            8f,
+            if (showHiddenFiles) "#7DD3FC" else "#CBD5E1",
+            1.1f
+        )
+        hiddenToggleBtn.setTextColor(Color.parseColor(if (showHiddenFiles) "#0369A1" else "#64748B"))
+
+        val clip = clipboardFile
+        if (clip != null && clip.exists()) {
+            val action = if (clipboardIsMove) "Cắt" else "Sao chép"
+            clipboardLabel.text = "$action: ${clip.name}"
+            clipboardBar.visibility = View.VISIBLE
+        } else {
+            clipboardBar.visibility = View.GONE
+        }
+    }
+
+    private fun cycleSortMode() {
+        val values = SortMode.values()
+        sortMode = values[(sortMode.ordinal + 1) % values.size]
+        Toast.makeText(this, "Sắp xếp: ${sortMode.label}", Toast.LENGTH_SHORT).show()
+        refreshContent()
     }
 
     private fun buildSplitExplorerBody(): LinearLayout {
@@ -336,38 +512,26 @@ class GameFolderActivity : AppCompatActivity() {
             setPadding(px(8), px(8), px(8), px(8))
         }
 
-        sidebarContent.addView(TextView(this).apply {
-            text = "PHIÊN BẢN"
-            textSize = 9.5f
-            letterSpacing = 0.06f
-            setTypeface(null, Typeface.BOLD)
-            setTextColor(Color.parseColor("#64748B"))
-            setPadding(px(4), 0, 0, px(4))
-        })
-        sidebarInstances = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        sidebarContent.addView(sidebarInstances)
+        sidebarContent.addView(makeSidebarHeader("HỆ THỐNG"))
+        sidebarSystem = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        sidebarContent.addView(sidebarSystem)
 
-        sidebarContent.addView(View(this).apply {
-            setBackgroundColor(Color.parseColor("#CBD5E1"))
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, px(1))
-                .apply { topMargin = px(7); bottomMargin = px(7) }
-        })
+        sidebarContent.addView(makeSidebarDivider())
 
-        sidebarContent.addView(TextView(this).apply {
-            text = "TRUY CẬP NHANH"
-            textSize = 9.5f
-            letterSpacing = 0.06f
-            setTypeface(null, Typeface.BOLD)
-            setTextColor(Color.parseColor("#64748B"))
-            setPadding(px(4), 0, 0, px(4))
-        })
+        sidebarContent.addView(makeSidebarHeader("GAME & MÔ-ĐUN"))
+        sidebarModules = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        sidebarContent.addView(sidebarModules)
+
+        sidebarContent.addView(makeSidebarDivider())
+
+        sidebarContent.addView(makeSidebarHeader("TRUY CẬP NHANH"))
         sidebarShortcuts = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         sidebarContent.addView(sidebarShortcuts)
 
         val sidebarScroll = ScrollView(this).apply {
             isVerticalScrollBarEnabled = false
             setBackgroundColor(Color.parseColor("#F1F5F9"))
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 0.23f)
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 0.25f)
             addView(sidebarContent)
         }
         split.addView(sidebarScroll)
@@ -383,12 +547,27 @@ class GameFolderActivity : AppCompatActivity() {
         }
         contentScroll = ScrollView(this).apply {
             setBackgroundColor(Color.parseColor("#FFFFFF"))
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 0.77f)
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 0.75f)
             addView(contentContainer)
         }
         split.addView(contentScroll)
 
         return split
+    }
+
+    private fun makeSidebarHeader(title: String): TextView = TextView(this).apply {
+        text = title
+        textSize = 9f
+        letterSpacing = 0.06f
+        setTypeface(null, Typeface.BOLD)
+        setTextColor(Color.parseColor("#64748B"))
+        setPadding(px(4), 0, 0, px(4))
+    }
+
+    private fun makeSidebarDivider(): View = View(this).apply {
+        setBackgroundColor(Color.parseColor("#CBD5E1"))
+        layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, px(1))
+            .apply { topMargin = px(7); bottomMargin = px(7) }
     }
 
     private fun buildWindowStatusBar(): LinearLayout {
@@ -414,35 +593,134 @@ class GameFolderActivity : AppCompatActivity() {
         return bar
     }
 
-    private fun discoverGameRoots(): List<File> {
-        val found = filesDir.listFiles { f ->
-            f.isDirectory && f.name.lowercase(Locale.US).startsWith("minecraft")
-        }?.sortedBy { dir ->
-            when {
-                dir.name.contains("26") -> 0
-                dir.name.contains("121") -> 1
-                dir.name.contains("1201") || dir.name.contains("fabric") -> 2
-                dir.name.contains("1122") || dir.name.contains("forge") -> 3
-                else -> 4
-            }
-        }?.toMutableList() ?: mutableListOf()
-
-        if (found.isEmpty()) {
-            val def = File(filesDir, "minecraft_fabric_1201").apply { mkdirs() }
-            found.add(def)
+    private fun reloadRoots() {
+        val sys = mutableListOf(RootEntry("Toàn cảnh (files)", filesDir, isSystem = true))
+        if (appDataDir.absolutePath != filesDir.absolutePath) {
+            sys.add(RootEntry("Dữ liệu App", appDataDir, isSystem = true))
         }
-        return found
+        if (cacheDir.absolutePath != filesDir.absolutePath) {
+            sys.add(RootEntry("Bộ đệm (cache)", cacheDir, isSystem = true))
+        }
+        extFilesDir?.takeIf { it.exists() && it.absolutePath != filesDir.absolutePath }?.let {
+            sys.add(RootEntry("Ngoài (ext)", it, isSystem = true))
+        }
+        systemRoots = sys
+
+        val dirs = safeListFiles(filesDir).filter { it.isDirectory }
+        val sortedDirs = dirs.sortedWith(
+            compareBy<File> { moduleSortOrder(it) }.thenBy { it.name.lowercase(Locale.US) }
+        )
+        moduleRoots = sortedDirs.map { RootEntry(friendlyRootName(it), it, isSystem = false) }
+    }
+
+    private fun allKnownRoots(): List<RootEntry> = systemRoots + moduleRoots
+
+    private fun moduleSortOrder(dir: File): Int {
+        val n = dir.name.lowercase(Locale.US)
+        return when {
+            n.startsWith("minecraft") && n.contains("26") -> 0
+            n.startsWith("minecraft") && n.contains("121") -> 1
+            n.startsWith("minecraft") && (n.contains("1201") || n.contains("fabric")) -> 2
+            n.startsWith("minecraft") && (n.contains("1122") || n.contains("forge")) -> 3
+            n.startsWith("minecraft") -> 4
+            n == "opsu" -> 5
+            n == "retro" -> 6
+            n == "runtimes" -> 7
+            n.contains("backup") -> 8
+            else -> 10
+        }
     }
 
     private fun friendlyRootName(dir: File): String {
+        val abs = dir.absolutePath
+        if (abs == filesDir.absolutePath) return "files"
+        if (abs == appDataDir.absolutePath) return "data"
+        if (abs == cacheDir.absolutePath) return "cache"
+        if (extFilesDir != null && abs == extFilesDir?.absolutePath) return "ext"
+
         val n = dir.name.lowercase(Locale.US)
         return when {
-            n == "minecraft_26" || n.contains("_26") -> "MC 26.x"
-            n == "minecraft_121" || n.contains("121") -> "MC 1.21.x"
-            n.contains("fabric") && n.contains("1201") -> "Fabric 1.20.1"
-            n.contains("forge") && n.contains("1122") -> "Forge 1.12.2"
+            n == "minecraft_26" || (n.startsWith("minecraft") && n.contains("_26")) -> "MC 26.x"
+            n == "minecraft_121" || (n.startsWith("minecraft") && n.contains("121")) -> "MC 1.21.x"
+            n.startsWith("minecraft") && n.contains("fabric") && n.contains("1201") -> "Fabric 1.20.1"
+            n.startsWith("minecraft") && n.contains("forge") && n.contains("1122") -> "Forge 1.12.2"
             n == "minecraft" -> "Vanilla"
-            else -> dir.name.removePrefix("minecraft_")
+            n.startsWith("minecraft_") -> dir.name.removePrefix("minecraft_")
+            n == "opsu" -> "opsu!"
+            n == "retro" -> "Retro / PS1"
+            n == "runtimes" -> "Runtimes"
+            else -> dir.name
+        }
+    }
+
+    private fun buildContextShortcuts(): List<ShortcutItem> {
+        val list = mutableListOf(ShortcutItem("Gốc", rootDir))
+        val nameLower = rootDir.name.lowercase(Locale.US)
+        val abs = rootDir.absolutePath
+
+        when {
+            abs == filesDir.absolutePath -> {
+                addIfExists(list, "opsu!", File(filesDir, "opsu"))
+                addIfExists(list, "opsu Songs", File(filesDir, "opsu/Songs"))
+                addIfExists(list, "PS1 ROMs", File(filesDir, "retro/ps1/roms"))
+                addIfExists(list, "PS1 BIOS", File(filesDir, "retro/ps1/bios"))
+                addIfExists(list, "Runtimes", File(filesDir, "runtimes"))
+                addIfExists(list, "JRE 8", File(filesDir, "runtimes/jre8"))
+                addIfExists(list, "JRE 17", File(filesDir, "runtimes/jre17"))
+                addIfExists(list, "LWJGL 3", File(filesDir, "runtimes/lwjgl3"))
+            }
+            abs == appDataDir.absolutePath -> {
+                addIfExists(list, "files", File(appDataDir, "files"))
+                addIfExists(list, "cache", File(appDataDir, "cache"))
+                addIfExists(list, "shared_prefs", File(appDataDir, "shared_prefs"))
+                addIfExists(list, "databases", File(appDataDir, "databases"))
+                addIfExists(list, "no_backup", File(appDataDir, "no_backup"))
+                addIfExists(list, "code_cache", File(appDataDir, "code_cache"))
+            }
+            nameLower.startsWith("minecraft") -> {
+                list.add(ShortcutItem("Mods", File(rootDir, "mods"), createIfMissing = true))
+                list.add(ShortcutItem("Config", File(rootDir, "config"), createIfMissing = true))
+                list.add(ShortcutItem("Saves", File(rootDir, "saves"), createIfMissing = true))
+                list.add(ShortcutItem("Resourcepacks", File(rootDir, "resourcepacks"), createIfMissing = true))
+                addIfExists(list, "Shaderpacks", File(rootDir, "shaderpacks"))
+                list.add(ShortcutItem("Figura", File(rootDir, "figura/avatars"), createIfMissing = true))
+                list.add(ShortcutItem("CPM", File(rootDir, "player_models"), createIfMissing = true))
+                list.add(ShortcutItem("Schematics", File(rootDir, "schematics"), createIfMissing = true))
+                addIfExists(list, "Logs", File(rootDir, "logs"))
+            }
+            nameLower == "opsu" -> {
+                addIfExists(list, "Songs", File(rootDir, "Songs"))
+                addIfExists(list, "Skins", File(rootDir, "Skins"))
+                addIfExists(list, "Import", File(rootDir, "Import"))
+                addIfExists(list, "Replays", File(rootDir, "Replays"))
+                addIfExists(list, "Screenshots", File(rootDir, "Screenshots"))
+            }
+            nameLower == "retro" -> {
+                addIfExists(list, "PS1", File(rootDir, "ps1"))
+                addIfExists(list, "ROMs PS1", File(rootDir, "ps1/roms"))
+                addIfExists(list, "BIOS PS1", File(rootDir, "ps1/bios"))
+                addIfExists(list, "Saves PS1", File(rootDir, "ps1/saves"))
+                addIfExists(list, "States PS1", File(rootDir, "ps1/states"))
+                safeListFiles(rootDir)
+                    .filter { it.isDirectory && !it.name.equals("ps1", ignoreCase = true) }
+                    .sortedBy { it.name.lowercase(Locale.US) }
+                    .take(8)
+                    .forEach { list.add(ShortcutItem(it.name, it)) }
+            }
+            else -> {
+                safeListFiles(rootDir)
+                    .filter { it.isDirectory }
+                    .sortedBy { it.name.lowercase(Locale.US) }
+                    .take(10)
+                    .forEach { list.add(ShortcutItem(it.name, it)) }
+            }
+        }
+        return list
+    }
+
+    private fun addIfExists(targetList: MutableList<ShortcutItem>, label: String, dir: File) {
+        if (dir.exists() && dir.isDirectory) {
+            targetList.add(ShortcutItem(label, dir))
         }
     }
 
@@ -463,20 +741,24 @@ class GameFolderActivity : AppCompatActivity() {
             if (backStack.size > 40) backStack.removeAt(0)
             forwardStack.clear()
         }
+        searchQuery = ""
         currentDir = target
+        updateToolbarToggles()
         rebuildSidebar()
         refreshContent()
     }
 
-    private fun switchInstance(newRoot: File) {
+    private fun switchRoot(newRoot: File) {
         if (newRoot.absolutePath == rootDir.absolutePath) {
             navigateTo(newRoot)
             return
         }
         backStack.clear()
         forwardStack.clear()
+        searchQuery = ""
         rootDir = newRoot
         currentDir = newRoot
+        updateToolbarToggles()
         rebuildSidebar()
         refreshContent()
     }
@@ -485,7 +767,12 @@ class GameFolderActivity : AppCompatActivity() {
         if (backStack.isEmpty()) return
         val prev = backStack.removeAt(backStack.lastIndex)
         forwardStack.add(currentDir)
+        if (!prev.absolutePath.startsWith(rootDir.absolutePath)) {
+            rootDir = pickBestRootFor(prev)
+        }
         currentDir = prev
+        searchQuery = ""
+        updateToolbarToggles()
         rebuildSidebar()
         refreshContent()
     }
@@ -494,17 +781,71 @@ class GameFolderActivity : AppCompatActivity() {
         if (forwardStack.isEmpty()) return
         val next = forwardStack.removeAt(forwardStack.lastIndex)
         backStack.add(currentDir)
+        if (!next.absolutePath.startsWith(rootDir.absolutePath)) {
+            rootDir = pickBestRootFor(next)
+        }
         currentDir = next
+        searchQuery = ""
+        updateToolbarToggles()
         rebuildSidebar()
         refreshContent()
     }
 
-    private fun goUpDirectory() {
-        if (currentDir.absolutePath == rootDir.absolutePath) return
-        val parent = currentDir.parentFile ?: return
-        if (parent.absolutePath.startsWith(rootDir.absolutePath)) {
-            navigateTo(parent)
+    private fun pickBestRootFor(dir: File): File {
+        val abs = dir.absolutePath
+        return when {
+            abs.startsWith(filesDir.absolutePath) -> filesDir
+            abs.startsWith(cacheDir.absolutePath) -> cacheDir
+            extFilesDir != null && abs.startsWith(extFilesDir!!.absolutePath) -> extFilesDir!!
+            abs.startsWith(appDataDir.absolutePath) -> appDataDir
+            else -> dir
         }
+    }
+
+    private fun canGoUp(allowZoomOut: Boolean): Boolean {
+        val cur = currentDir.absolutePath
+        if (cur != rootDir.absolutePath) return true
+        if (!allowZoomOut) return false
+        return when {
+            cur != filesDir.absolutePath && cur.startsWith(filesDir.absolutePath) -> true
+            cur == filesDir.absolutePath && appDataDir.absolutePath != filesDir.absolutePath -> true
+            cur.startsWith(cacheDir.absolutePath) && cur == cacheDir.absolutePath && appDataDir.absolutePath != cacheDir.absolutePath -> true
+            else -> false
+        }
+    }
+
+    private fun goUpDirectory(allowZoomOut: Boolean) {
+        val cur = currentDir.absolutePath
+        if (cur != rootDir.absolutePath) {
+            val parent = currentDir.parentFile ?: return
+            if (parent.absolutePath.startsWith(rootDir.absolutePath)) {
+                navigateTo(parent)
+            }
+            return
+        }
+        if (!allowZoomOut) return
+        when {
+            cur != filesDir.absolutePath && cur.startsWith(filesDir.absolutePath) -> {
+                val parent = currentDir.parentFile ?: filesDir
+                rootDir = filesDir
+                navigateTo(parent)
+            }
+            cur == filesDir.absolutePath && appDataDir.absolutePath != filesDir.absolutePath -> {
+                rootDir = appDataDir
+                navigateTo(appDataDir)
+            }
+            cur == cacheDir.absolutePath && appDataDir.absolutePath != cacheDir.absolutePath -> {
+                rootDir = appDataDir
+                navigateTo(appDataDir)
+            }
+        }
+    }
+
+    private fun refreshAll() {
+        reloadRoots()
+        updateToolbarToggles()
+        rebuildSidebar()
+        refreshContent()
     }
 
     private fun rebuildAddressBar() {
@@ -516,14 +857,13 @@ class GameFolderActivity : AppCompatActivity() {
             setTypeface(Typeface.MONOSPACE, Typeface.BOLD)
             setTextColor(Color.parseColor("#0284C7"))
             setPadding(px(2), px(2), px(2), px(2))
-            setOnClickListener { navigateTo(rootDir) }
+            setOnClickListener { switchRoot(filesDir) }
         })
 
         val rel = currentDir.absolutePath.removePrefix(rootDir.absolutePath).trimStart('/')
         val segments = if (rel.isEmpty()) emptyList() else rel.split('/').filter { it.isNotEmpty() }
 
-        val isAtRoot = segments.isEmpty()
-        addressRow.addView(makeAddressSegment(friendlyRootName(rootDir), isAtRoot) {
+        addressRow.addView(makeAddressSegment(friendlyRootName(rootDir), segments.isEmpty()) {
             navigateTo(rootDir)
         })
 
@@ -562,43 +902,29 @@ class GameFolderActivity : AppCompatActivity() {
     private fun rebuildSidebar() {
         val folderBmp = getOrCreateIcon("folder")
 
-        sidebarInstances.removeAllViews()
-        for (dir in gameRoots) {
-            val active = dir.absolutePath == rootDir.absolutePath
-            val item = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                background = cardBg(
-                    if (active) "#2B3E5C" else "#FFFFFF",
-                    8f,
-                    if (active) "#38BDF8" else "#E2E8F0",
-                    if (active) 1.3f else 1f
-                )
-                setPadding(px(8), px(6), px(8), px(6))
-                layoutParams = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply { bottomMargin = px(4) }
-                setOnClickListener { switchInstance(dir) }
+        sidebarSystem.removeAllViews()
+        for (entry in systemRoots) {
+            sidebarSystem.addView(makeSidebarRootItem(entry, folderBmp))
+        }
+
+        sidebarModules.removeAllViews()
+        if (moduleRoots.isEmpty()) {
+            sidebarModules.addView(TextView(this).apply {
+                text = "(chưa có mô-đun)"
+                textSize = 10f
+                setTextColor(Color.parseColor("#94A3B8"))
+                setPadding(px(6), px(2), px(4), px(4))
+            })
+        } else {
+            for (entry in moduleRoots) {
+                sidebarModules.addView(makeSidebarRootItem(entry, folderBmp))
             }
-            item.addView(makeIconView(folderBmp, 20).apply {
-                (layoutParams as LinearLayout.LayoutParams).marginEnd = px(6)
-            })
-            item.addView(TextView(this).apply {
-                text = friendlyRootName(dir)
-                textSize = 11f
-                setTypeface(null, Typeface.BOLD)
-                setTextColor(Color.parseColor(if (active) "#FDE047" else "#1E3A5F"))
-                maxLines = 1
-                ellipsize = TextUtils.TruncateAt.END
-            })
-            sidebarInstances.addView(item)
         }
 
         sidebarShortcuts.removeAllViews()
-        val currentRel = currentDir.absolutePath.removePrefix(rootDir.absolutePath).trimStart('/')
-        for ((label, rel) in shortcuts) {
-            val selected = currentRel.equals(rel, ignoreCase = true)
+        val shortcuts = buildContextShortcuts()
+        for (sc in shortcuts) {
+            val selected = currentDir.absolutePath == sc.target.absolutePath
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
@@ -614,9 +940,19 @@ class GameFolderActivity : AppCompatActivity() {
                     ViewGroup.LayoutParams.WRAP_CONTENT
                 ).apply { bottomMargin = px(2) }
                 setOnClickListener {
-                    val target = if (rel.isEmpty()) rootDir else File(rootDir, rel)
-                    if (!target.exists()) target.mkdirs()
-                    navigateTo(target)
+                    if (!sc.target.exists()) {
+                        if (sc.createIfMissing) {
+                            sc.target.mkdirs()
+                        } else {
+                            Toast.makeText(
+                                this@GameFolderActivity,
+                                "Thư mục '${sc.label}' chưa tồn tại",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                            return@setOnClickListener
+                        }
+                    }
+                    navigateTo(sc.target)
                 }
             }
             if (selected) {
@@ -625,12 +961,12 @@ class GameFolderActivity : AppCompatActivity() {
                     layoutParams = LinearLayout.LayoutParams(px(3), px(14)).apply { marginEnd = px(5) }
                 })
             }
-            row.addView(makeIconView(folderBmp, 19).apply {
+            row.addView(makeIconView(folderBmp, 18).apply {
                 (layoutParams as LinearLayout.LayoutParams).marginEnd = px(6)
             })
             row.addView(TextView(this).apply {
-                text = label
-                textSize = 11f
+                text = sc.label
+                textSize = 10.5f
                 setTypeface(null, if (selected) Typeface.BOLD else Typeface.NORMAL)
                 setTextColor(Color.parseColor(if (selected) "#0369A1" else "#334155"))
                 maxLines = 1
@@ -640,14 +976,70 @@ class GameFolderActivity : AppCompatActivity() {
         }
     }
 
+    private fun makeSidebarRootItem(entry: RootEntry, folderBmp: Bitmap): LinearLayout {
+        val active = entry.dir.absolutePath == rootDir.absolutePath
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = cardBg(
+                if (active) "#2B3E5C" else "#FFFFFF",
+                8f,
+                if (active) "#38BDF8" else "#E2E8F0",
+                if (active) 1.3f else 1f
+            )
+            setPadding(px(7), px(6), px(7), px(6))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = px(4) }
+            setOnClickListener { switchRoot(entry.dir) }
+
+            addView(makeIconView(folderBmp, 19).apply {
+                (layoutParams as LinearLayout.LayoutParams).marginEnd = px(6)
+            })
+            addView(TextView(this@GameFolderActivity).apply {
+                text = entry.label
+                textSize = 10.5f
+                setTypeface(null, Typeface.BOLD)
+                setTextColor(Color.parseColor(if (active) "#FDE047" else "#1E3A5F"))
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+            })
+        }
+    }
+
+    private fun safeListFiles(dir: File): List<File> {
+        return try {
+            dir.listFiles()?.toList() ?: emptyList()
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
     private fun refreshContent() {
         rebuildAddressBar()
         updateNavButtonsState()
         contentContainer.removeAllViews()
 
-        val items = currentDir.listFiles()
-            ?.sortedWith(compareBy<File> { !it.isDirectory }.thenBy { it.name.lowercase(Locale.US) })
-            ?: emptyList()
+        val rawItems = safeListFiles(currentDir)
+        val filtered = rawItems.filter { f ->
+            (showHiddenFiles || !f.name.startsWith(".")) &&
+                (searchQuery.isEmpty() || f.name.contains(searchQuery, ignoreCase = true))
+        }
+        val items = filtered.sortedWith(
+            when (sortMode) {
+                SortMode.NAME -> compareBy<File> { !it.isDirectory }.thenBy { it.name.lowercase(Locale.US) }
+                SortMode.NEWEST -> compareBy<File> { !it.isDirectory }.thenByDescending { it.lastModified() }.thenBy { it.name.lowercase(Locale.US) }
+                SortMode.SIZE -> compareBy<File> { !it.isDirectory }.thenByDescending { if (it.isDirectory) 0L else it.length() }.thenBy { it.name.lowercase(Locale.US) }
+            }
+        )
+
+        if (searchQuery.isNotEmpty()) {
+            filterLabel.text = "Đang lọc \"$searchQuery\" • ${items.size}/${rawItems.size} mục"
+            filterBar.visibility = View.VISIBLE
+        } else {
+            filterBar.visibility = View.GONE
+        }
 
         if (items.isEmpty()) {
             val emptyBox = LinearLayout(this).apply {
@@ -664,13 +1056,21 @@ class GameFolderActivity : AppCompatActivity() {
                 (layoutParams as LinearLayout.LayoutParams).bottomMargin = px(10)
             })
             emptyBox.addView(TextView(this).apply {
-                text = "Thư mục này đang trống"
+                text = if (searchQuery.isNotEmpty()) {
+                    "Không tìm thấy mục khớp \"$searchQuery\""
+                } else {
+                    "Thư mục này đang trống"
+                }
                 textSize = 13.5f
                 setTypeface(null, Typeface.BOLD)
                 setTextColor(Color.parseColor("#334155"))
             })
             emptyBox.addView(TextView(this).apply {
-                text = "Dùng thanh công cụ phía trên để nhập tệp, giải nén ZIP hoặc tạo thư mục mới."
+                text = if (searchQuery.isNotEmpty()) {
+                    "Bấm \"Xóa lọc\" phía trên để hiện lại toàn bộ tệp."
+                } else {
+                    "Dùng thanh công cụ phía trên để nhập tệp, giải nén ZIP hoặc tạo tệp/thư mục mới."
+                }
                 textSize = 11f
                 gravity = Gravity.CENTER
                 setTextColor(Color.parseColor("#64748B"))
@@ -686,7 +1086,11 @@ class GameFolderActivity : AppCompatActivity() {
         val folderCount = items.count { it.isDirectory }
         val fileCount = items.size - folderCount
         val totalBytes = items.filter { it.isFile }.sumOf { it.length() }
-        statusLeftLabel.text = "$folderCount thư mục  •  $fileCount tệp"
+        val hiddenSuffix = if (!showHiddenFiles) {
+            val hid = rawItems.count { it.name.startsWith(".") }
+            if (hid > 0) "  (ẩn $hid)" else ""
+        } else ""
+        statusLeftLabel.text = "$folderCount thư mục  •  $fileCount tệp$hiddenSuffix  •  ${sortMode.label}"
         statusRightLabel.text = if (fileCount > 0) "Tổng tệp: ${formatSize(totalBytes)}" else friendlyRootName(rootDir)
         contentScroll.post { contentScroll.scrollTo(0, 0) }
     }
@@ -723,7 +1127,6 @@ class GameFolderActivity : AppCompatActivity() {
         }
     }
 
-    // Giao dien icon lon khong vien kieu Windows Explorer
     private fun makeGridTile(file: File): View {
         val isDir = file.isDirectory
         val rarity = rarityFor(file)
@@ -749,6 +1152,7 @@ class GameFolderActivity : AppCompatActivity() {
         }
 
         inner.addView(makeIconView(getOrCreateIcon(rarity.iconKey), 74).apply {
+            if (file.name.startsWith(".")) alpha = 0.85f
             (layoutParams as LinearLayout.LayoutParams).apply {
                 topMargin = px(2)
                 bottomMargin = px(5)
@@ -768,7 +1172,7 @@ class GameFolderActivity : AppCompatActivity() {
 
         inner.addView(TextView(this).apply {
             text = if (isDir) {
-                val cnt = file.listFiles()?.size ?: 0
+                val cnt = safeListFiles(file).size
                 "$cnt mục"
             } else {
                 formatSize(file.length())
@@ -781,7 +1185,6 @@ class GameFolderActivity : AppCompatActivity() {
 
         tile.addView(inner)
 
-        // Nut 3 cham khong khung vien de doi ten / xoa nhanh
         val moreBtn = TextView(this).apply {
             text = "⋮"
             textSize = 14f
@@ -793,7 +1196,7 @@ class GameFolderActivity : AppCompatActivity() {
         }
         tile.addView(
             moreBtn,
-            FrameLayout.LayoutParams(px(24), px(24), Gravity.TOP or Gravity.END)
+            FrameLayout.LayoutParams(px(28), px(28), Gravity.TOP or Gravity.END)
         )
 
         return tile
@@ -818,12 +1221,12 @@ class GameFolderActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         })
         head.addView(TextView(this).apply {
-            text = "Loại / Cỡ"
+            text = "Cập nhật / Cỡ"
             textSize = 10.5f
             setTypeface(null, Typeface.BOLD)
             setTextColor(Color.parseColor("#475569"))
             gravity = Gravity.END
-            layoutParams = LinearLayout.LayoutParams(px(95), ViewGroup.LayoutParams.WRAP_CONTENT)
+            layoutParams = LinearLayout.LayoutParams(px(120), ViewGroup.LayoutParams.WRAP_CONTENT)
                 .apply { marginEnd = px(10) }
         })
         head.addView(TextView(this).apply {
@@ -832,7 +1235,7 @@ class GameFolderActivity : AppCompatActivity() {
             setTypeface(null, Typeface.BOLD)
             setTextColor(Color.parseColor("#475569"))
             gravity = Gravity.CENTER
-            layoutParams = LinearLayout.LayoutParams(px(110), ViewGroup.LayoutParams.WRAP_CONTENT)
+            layoutParams = LinearLayout.LayoutParams(px(90), ViewGroup.LayoutParams.WRAP_CONTENT)
         })
         contentContainer.addView(head)
         contentContainer.addView(makeDivider("#E2E8F0", 1))
@@ -864,8 +1267,13 @@ class GameFolderActivity : AppCompatActivity() {
             setOnClickListener {
                 if (isDir) navigateTo(file) else onFileTapped(file)
             }
+            setOnLongClickListener {
+                showItemActionDialog(file)
+                true
+            }
         }
         leftClick.addView(makeIconView(getOrCreateIcon(rarity.iconKey), 34).apply {
+            if (file.name.startsWith(".")) alpha = 0.85f
             (layoutParams as LinearLayout.LayoutParams).marginEnd = px(10)
         })
         leftClick.addView(TextView(this).apply {
@@ -879,27 +1287,29 @@ class GameFolderActivity : AppCompatActivity() {
         })
         row.addView(leftClick)
 
+        val metaText = if (isDir) {
+            val cnt = safeListFiles(file).size
+            "$cnt mục • ${formatShortDate(file.lastModified())}"
+        } else {
+            "${formatSize(file.length())} • ${formatShortDate(file.lastModified())}"
+        }
         row.addView(TextView(this).apply {
-            text = if (isDir) {
-                val cnt = file.listFiles()?.size ?: 0
-                "Thư mục ($cnt)"
-            } else {
-                formatSize(file.length())
-            }
-            textSize = 10.5f
+            text = metaText
+            textSize = 9.5f
             gravity = Gravity.END
             setTextColor(Color.parseColor("#64748B"))
-            layoutParams = LinearLayout.LayoutParams(px(95), ViewGroup.LayoutParams.WRAP_CONTENT)
+            maxLines = 1
+            layoutParams = LinearLayout.LayoutParams(px(120), ViewGroup.LayoutParams.WRAP_CONTENT)
                 .apply { marginEnd = px(8) }
         })
 
-        row.addView(makeMiniBtn("Đổi tên", "#F1F5F9", "#334155", "#CBD5E1") {
-            showRenameDialog(file)
+        row.addView(makeMiniBtn("Menu", "#EFF6FF", "#1E3A5F", "#93C5FD") {
+            showItemActionDialog(file)
         })
         row.addView(makeMiniBtn("Xóa", "#FEE2E2", "#B91C1C", "#FCA5A5") {
             showDeleteDialog(file)
         }.apply {
-            (layoutParams as LinearLayout.LayoutParams).marginStart = px(5)
+            (layoutParams as LinearLayout.LayoutParams).marginStart = px(4)
         })
 
         return row
@@ -908,7 +1318,7 @@ class GameFolderActivity : AppCompatActivity() {
     private fun updateNavButtonsState() {
         val canBack = backStack.isNotEmpty()
         val canFwd = forwardStack.isNotEmpty()
-        val canUp = currentDir.absolutePath != rootDir.absolutePath
+        val canUp = canGoUp(allowZoomOut = true)
 
         backBtn.isEnabled = canBack
         backBtn.alpha = if (canBack) 1f else 0.35f
@@ -918,121 +1328,548 @@ class GameFolderActivity : AppCompatActivity() {
         upBtn.alpha = if (canUp) 1f else 0.35f
     }
 
-    private fun showItemActionDialog(file: File) {
+    private fun showSearchDialog() {
         lateinit var dialog: AlertDialog
-        val isDir = file.isDirectory
-        val shell = makeLightDialogShell(file.name, if (isDir) "Thư mục" else formatSize(file.length()))
-
-        val btnRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = px(8) }
-        }
-        btnRow.addView(makeToolbarBtn(if (isDir) "Mở" else "Xem", "#5CD2FA", "#0F2942", "#0284C7") {
-            dialog.dismiss()
-            if (isDir) navigateTo(file) else onFileTapped(file)
-        }.apply {
-            layoutParams = LinearLayout.LayoutParams(0, px(36), 1f).apply { marginEnd = px(6) }
-        })
-        btnRow.addView(makeToolbarBtn("Đổi tên", "#EFF6FF", "#1E3A5F", "#93C5FD") {
-            dialog.dismiss()
-            showRenameDialog(file)
-        }.apply {
-            layoutParams = LinearLayout.LayoutParams(0, px(36), 1f).apply { marginEnd = px(6) }
-        })
-        btnRow.addView(makeToolbarBtn("Xóa", "#FEE2E2", "#B91C1C", "#FCA5A5") {
-            dialog.dismiss()
-            showDeleteDialog(file)
-        }.apply {
-            layoutParams = LinearLayout.LayoutParams(0, px(36), 1f)
-        })
-        shell.addView(btnRow)
-
-        shell.addView(makeToolbarBtn("Đóng", "#F1F5F9", "#475569", "#CBD5E1") {
-            dialog.dismiss()
-        }.apply {
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, px(34))
-        })
-
-        dialog = showLightDialog(shell)
-    }
-
-    private fun onFileTapped(file: File) {
-        val ext = file.extension.lowercase(Locale.US)
-        if (ext in EDITABLE_EXTS && file.length() <= 256 * 1024L) {
-            showTextEditorDialog(file)
-        } else {
-            lateinit var dialog: AlertDialog
-            val shell = makeLightDialogShell(file.name, "Thông tin tệp")
-            shell.addView(TextView(this).apply {
-                text = "Kích thước: ${formatSize(file.length())}\nĐường dẫn: ${buildWindowsPathString()}\\${file.name}"
-                textSize = 11.5f
-                setTextColor(Color.parseColor("#334155"))
-                setPadding(0, 0, 0, px(12))
-            })
-            val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-            row.addView(makeToolbarBtn("Đổi tên", "#EFF6FF", "#1E3A5F", "#93C5FD") {
-                dialog.dismiss()
-                showRenameDialog(file)
-            }.apply { layoutParams = LinearLayout.LayoutParams(0, px(34), 1f).apply { marginEnd = px(6) } })
-            row.addView(makeToolbarBtn("Xóa", "#FEE2E2", "#B91C1C", "#FCA5A5") {
-                dialog.dismiss()
-                showDeleteDialog(file)
-            }.apply { layoutParams = LinearLayout.LayoutParams(0, px(34), 1f).apply { marginEnd = px(6) } })
-            row.addView(makeToolbarBtn("Đóng", "#F1F5F9", "#475569", "#CBD5E1") {
-                dialog.dismiss()
-            }.apply { layoutParams = LinearLayout.LayoutParams(0, px(34), 1f) })
-            shell.addView(row)
-            dialog = showLightDialog(shell)
-        }
-    }
-
-    private fun showTextEditorDialog(file: File) {
-        val content = try {
-            file.readText(Charsets.UTF_8)
-        } catch (e: Exception) {
-            Toast.makeText(this, "Không đọc được tệp: ${e.message}", Toast.LENGTH_SHORT).show()
-            return
-        }
-        lateinit var dialog: AlertDialog
-        val shell = makeLightDialogShell(file.name, "Xem / Sửa tệp văn bản")
-        val editor = EditText(this).apply {
-            setText(content)
-            textSize = 11.5f
-            typeface = Typeface.MONOSPACE
+        val shell = makeLightDialogShell("Lọc nhanh trong thư mục", friendlyRootName(rootDir))
+        val input = EditText(this).apply {
+            setText(searchQuery)
+            hint = "Nhập tên tệp, đuôi (.log, .chd, .json...)..."
+            textSize = 12.5f
             setTextColor(Color.parseColor("#0F172A"))
-            background = cardBg("#F8FAFC", 9f, "#CBD5E1", 1.1f)
+            setHintTextColor(Color.parseColor("#94A3B8"))
+            background = cardBg("#F8FAFC", 9f, "#93C5FD", 1.2f)
             setPadding(px(10), px(8), px(10), px(8))
-            gravity = Gravity.TOP or Gravity.START
-            setMinLines(7)
-            setMaxLines(12)
-            imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI
+            isSingleLine = true
+            imeOptions = EditorInfo.IME_ACTION_DONE or EditorInfo.IME_FLAG_NO_EXTRACT_UI
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply { bottomMargin = px(10) }
         }
-        shell.addView(editor)
+        shell.addView(input)
 
         val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        row.addView(makeToolbarBtn("Đóng", "#F1F5F9", "#475569", "#CBD5E1") {
+        row.addView(makeToolbarBtn("Xóa lọc", "#F1F5F9", "#475569", "#CBD5E1") {
+            searchQuery = ""
+            updateToolbarToggles()
+            refreshContent()
             dialog.dismiss()
         }.apply { layoutParams = LinearLayout.LayoutParams(0, px(36), 1f).apply { marginEnd = px(8) } })
-        row.addView(makeToolbarBtn("Lưu thay đổi", "#2B3E5C", "#FDE047", "#38BDF8") {
-            try {
-                file.writeText(editor.text.toString(), Charsets.UTF_8)
-                Toast.makeText(this, "Đã lưu ${file.name}", Toast.LENGTH_SHORT).show()
-                refreshContent()
-                dialog.dismiss()
-            } catch (e: Exception) {
-                Toast.makeText(this, "Lỗi lưu tệp: ${e.message}", Toast.LENGTH_LONG).show()
-            }
-        }.apply { layoutParams = LinearLayout.LayoutParams(0, px(36), 1.3f) })
+        row.addView(makeToolbarBtn("Áp dụng", "#5CD2FA", "#0F2942", "#0284C7") {
+            searchQuery = input.text.toString().trim()
+            updateToolbarToggles()
+            refreshContent()
+            dialog.dismiss()
+        }.apply { layoutParams = LinearLayout.LayoutParams(0, px(36), 1.2f) })
         shell.addView(row)
 
         dialog = showLightDialog(shell)
+    }
+
+    private fun showItemActionDialog(file: File) {
+        lateinit var dialog: AlertDialog
+        val isDir = file.isDirectory
+        val ext = file.extension.lowercase(Locale.US)
+        val sub = if (isDir) {
+            "Thư mục • ${safeListFiles(file).size} mục • ${formatShortDate(file.lastModified())}"
+        } else {
+            "${formatSize(file.length())} • ${formatShortDate(file.lastModified())}"
+        }
+        val shell = makeLightDialogShell(file.name, sub)
+
+        shell.addView(TextView(this).apply {
+            text = file.absolutePath
+            textSize = 9.5f
+            typeface = Typeface.MONOSPACE
+            setTextColor(Color.parseColor("#64748B"))
+            setPadding(0, 0, 0, px(8))
+        })
+
+        val row1 = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = px(6) }
+        }
+        row1.addView(makeToolbarBtn(if (isDir) "Mở" else "Xem", "#5CD2FA", "#0F2942", "#0284C7") {
+            dialog.dismiss()
+            if (isDir) navigateTo(file) else onFileTapped(file)
+        }.apply { layoutParams = LinearLayout.LayoutParams(0, px(34), 1f).apply { marginEnd = px(6) } })
+        row1.addView(makeToolbarBtn("Sao chép", "#EFF6FF", "#1E3A5F", "#93C5FD") {
+            setClipboard(file, isMove = false)
+            dialog.dismiss()
+        }.apply { layoutParams = LinearLayout.LayoutParams(0, px(34), 1f).apply { marginEnd = px(6) } })
+        row1.addView(makeToolbarBtn("Cắt", "#FEF3C7", "#92400E", "#FBBF24") {
+            setClipboard(file, isMove = true)
+            dialog.dismiss()
+        }.apply { layoutParams = LinearLayout.LayoutParams(0, px(34), 1f) })
+        shell.addView(row1)
+
+        val row2 = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = px(6) }
+        }
+        row2.addView(makeToolbarBtn("Đổi tên", "#F8FAFC", "#1E3A5F", "#CBD5E1") {
+            dialog.dismiss()
+            showRenameDialog(file)
+        }.apply { layoutParams = LinearLayout.LayoutParams(0, px(34), 1f).apply { marginEnd = px(6) } })
+        row2.addView(makeToolbarBtn("Chép path", "#E0F2FE", "#0369A1", "#7DD3FC") {
+            copyTextToClipboard("path", file.absolutePath, "Đã chép đường dẫn thật!")
+            dialog.dismiss()
+        }.apply { layoutParams = LinearLayout.LayoutParams(0, px(34), 1f).apply { marginEnd = px(6) } })
+        row2.addView(makeToolbarBtn("Xóa", "#FEE2E2", "#B91C1C", "#FCA5A5") {
+            dialog.dismiss()
+            showDeleteDialog(file)
+        }.apply { layoutParams = LinearLayout.LayoutParams(0, px(34), 1f) })
+        shell.addView(row2)
+
+        if (!isDir) {
+            val row3 = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = px(6) }
+            }
+            if (ext in ARCHIVE_EXTS) {
+                row3.addView(makeToolbarBtn("Giải nén tại đây", "#DCFCE7", "#166534", "#4ADE80") {
+                    dialog.dismiss()
+                    extractLocalArchive(file)
+                }.apply { layoutParams = LinearLayout.LayoutParams(0, px(34), 1f).apply { marginEnd = px(6) } })
+            }
+            row3.addView(makeToolbarBtn("Xuất / Lưu ra máy", "#F3E8FF", "#6B21A8", "#C084FC") {
+                dialog.dismiss()
+                startExportFile(file)
+            }.apply { layoutParams = LinearLayout.LayoutParams(0, px(34), 1f) })
+            shell.addView(row3)
+        }
+
+        shell.addView(makeToolbarBtn("Đóng", "#F1F5F9", "#475569", "#CBD5E1") {
+            dialog.dismiss()
+        }.apply { layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, px(32)) })
+
+        dialog = showLightDialog(wrapDialogScroll(shell))
+    }
+
+    private fun setClipboard(file: File, isMove: Boolean) {
+        clipboardFile = file
+        clipboardIsMove = isMove
+        updateToolbarToggles()
+        Toast.makeText(
+            this,
+            "Đã ${if (isMove) "cắt" else "sao chép"} '${file.name}' — đi tới thư mục đích rồi bấm 'Dán vào đây'.",
+            Toast.LENGTH_SHORT
+        ).show()
+    }
+
+    private fun clearClipboard() {
+        clipboardFile = null
+        clipboardIsMove = false
+        updateToolbarToggles()
+    }
+
+    private fun pasteClipboardHere() {
+        val src = clipboardFile
+        if (src == null || !src.exists()) {
+            Toast.makeText(this, "Tệp nguồn không còn tồn tại!", Toast.LENGTH_SHORT).show()
+            clearClipboard()
+            return
+        }
+        val destDir = currentDir
+        val isMove = clipboardIsMove
+
+        val sameParent = src.parentFile?.absolutePath == destDir.absolutePath
+        if (sameParent && isMove) {
+            Toast.makeText(this, "'${src.name}' đã ở sẵn trong thư mục này!", Toast.LENGTH_SHORT).show()
+            return
+        }
+
+        val defaultTarget = if (sameParent) resolveUniqueCopyTarget(destDir, src) else File(destDir, src.name)
+        if (!isSafeTransfer(src, defaultTarget)) {
+            Toast.makeText(this, "Không thể dán thư mục vào chính bên trong nó!", Toast.LENGTH_LONG).show()
+            return
+        }
+
+        if (!sameParent && defaultTarget.exists()) {
+            lateinit var dialog: AlertDialog
+            val shell = makeLightDialogShell("Trùng tên tệp", defaultTarget.name)
+            shell.addView(TextView(this).apply {
+                text = "'${defaultTarget.name}' đã có trong thư mục này. Bạn muốn ghi đè hay giữ cả hai?"
+                textSize = 11.5f
+                setTextColor(Color.parseColor("#334155"))
+                setPadding(0, 0, 0, px(10))
+            })
+            val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            row.addView(makeToolbarBtn("Hủy", "#F1F5F9", "#475569", "#CBD5E1") {
+                dialog.dismiss()
+            }.apply { layoutParams = LinearLayout.LayoutParams(0, px(34), 1f).apply { marginEnd = px(5) } })
+            row.addView(makeToolbarBtn("Giữ cả hai", "#E0F2FE", "#0369A1", "#7DD3FC") {
+                dialog.dismiss()
+                executeTransfer(src, resolveUniqueCopyTarget(destDir, src), isMove)
+            }.apply { layoutParams = LinearLayout.LayoutParams(0, px(34), 1.1f).apply { marginEnd = px(5) } })
+            row.addView(makeToolbarBtn("Ghi đè", "#EF4444", "#FFFFFF", "#DC2626") {
+                dialog.dismiss()
+                executeTransfer(src, defaultTarget, isMove)
+            }.apply { layoutParams = LinearLayout.LayoutParams(0, px(34), 1f) })
+            shell.addView(row)
+            dialog = showLightDialog(shell)
+            return
+        }
+
+        executeTransfer(src, defaultTarget, isMove)
+    }
+
+    private fun isSafeTransfer(src: File, target: File): Boolean {
+        if (!src.isDirectory) return true
+        return try {
+            val s = src.canonicalPath
+            val t = target.canonicalPath
+            t != s && !t.startsWith(s + File.separator)
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun resolveUniqueCopyTarget(dir: File, src: File): File {
+        val baseName = if (src.isDirectory || src.extension.isEmpty()) src.name else src.nameWithoutExtension
+        val extSuffix = if (src.isDirectory || src.extension.isEmpty()) "" else ".${src.extension}"
+        var idx = 1
+        while (true) {
+            val suffix = if (idx == 1) "_copy" else "_copy$idx"
+            val candidate = File(dir, "$baseName$suffix$extSuffix")
+            if (!candidate.exists()) return candidate
+            idx++
+        }
+    }
+
+    private fun executeTransfer(src: File, target: File, isMove: Boolean) {
+        statusLeftLabel.text = if (isMove) "Đang di chuyển ${src.name}..." else "Đang sao chép ${src.name}..."
+        Thread {
+            var errMsg: String? = null
+            try {
+                if (!isSafeTransfer(src, target)) {
+                    throw IllegalStateException("Đường dẫn đích không hợp lệ")
+                }
+                if (isMove) {
+                    if (target.exists() && target.absolutePath != src.absolutePath) {
+                        if (target.isDirectory) target.deleteRecursively() else target.delete()
+                    }
+                    if (!src.renameTo(target)) {
+                        src.copyRecursively(target, overwrite = true)
+                        if (src.isDirectory) src.deleteRecursively() else src.delete()
+                    }
+                } else {
+                    if (src.isDirectory) {
+                        src.copyRecursively(target, overwrite = true)
+                    } else {
+                        target.parentFile?.mkdirs()
+                        src.inputStream().use { inp ->
+                            FileOutputStream(target).use { fos -> inp.copyTo(fos) }
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                errMsg = e.message
+            }
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                if (errMsg == null) {
+                    Toast.makeText(
+                        this,
+                        if (isMove) "Đã chuyển '${target.name}'!" else "Đã sao chép '${target.name}'!",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                    if (isMove) clearClipboard()
+                } else {
+                    Toast.makeText(this, "Thao tác lỗi: $errMsg", Toast.LENGTH_LONG).show()
+                }
+                refreshAll()
+            }
+        }.start()
+    }
+
+    private fun onFileTapped(file: File) {
+        val ext = file.extension.lowercase(Locale.US)
+        when {
+            isTextLikeFile(file) -> showTextEditorDialog(file)
+            ext in IMAGE_EXTS -> showImagePreviewDialog(file)
+            ext in ARCHIVE_EXTS -> showZipPreviewDialog(file)
+            else -> showFileInfoDialog(file)
+        }
+    }
+
+    private fun isTextLikeFile(file: File): Boolean {
+        val name = file.name.lowercase(Locale.US)
+        if (name in TEXT_EXACT_NAMES) return true
+        val ext = file.extension.lowercase(Locale.US)
+        if (ext in EDITABLE_EXTS) return true
+        return name.startsWith(".opsu") && ext !in setOf("db", "sqlite")
+    }
+
+    private fun showFileInfoDialog(file: File) {
+        lateinit var dialog: AlertDialog
+        val shell = makeLightDialogShell(file.name, "Thông tin tệp")
+        shell.addView(TextView(this).apply {
+            text = "Kích thước: ${formatSize(file.length())}\nCập nhật: ${formatFullDate(file.lastModified())}\nẢo: ${buildWindowsPathString()}\\${file.name}\nThật: ${file.absolutePath}"
+            textSize = 11f
+            setTextColor(Color.parseColor("#334155"))
+            setTextIsSelectable(true)
+            setPadding(0, 0, 0, px(12))
+        })
+        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        row.addView(makeToolbarBtn("Xuất tệp", "#F3E8FF", "#6B21A8", "#C084FC") {
+            dialog.dismiss()
+            startExportFile(file)
+        }.apply { layoutParams = LinearLayout.LayoutParams(0, px(34), 1f).apply { marginEnd = px(6) } })
+        row.addView(makeToolbarBtn("Menu khác", "#EFF6FF", "#1E3A5F", "#93C5FD") {
+            dialog.dismiss()
+            showItemActionDialog(file)
+        }.apply { layoutParams = LinearLayout.LayoutParams(0, px(34), 1f).apply { marginEnd = px(6) } })
+        row.addView(makeToolbarBtn("Đóng", "#F1F5F9", "#475569", "#CBD5E1") {
+            dialog.dismiss()
+        }.apply { layoutParams = LinearLayout.LayoutParams(0, px(34), 1f) })
+        shell.addView(row)
+        dialog = showLightDialog(wrapDialogScroll(shell))
+    }
+
+    private fun showTextEditorDialog(file: File) {
+        val isLarge = file.length() > EDITABLE_MAX_BYTES
+        val content = try {
+            if (isLarge) readTailText(file, TAIL_PREVIEW_BYTES) else file.readText(Charsets.UTF_8)
+        } catch (e: Exception) {
+            Toast.makeText(this, "Không đọc được tệp: ${e.message}", Toast.LENGTH_SHORT).show()
+            return
+        }
+
+        lateinit var dialog: AlertDialog
+        val subtitle = if (isLarge) {
+            "Chỉ đọc (${formatSize(file.length())} — đang hiện ${TAIL_PREVIEW_BYTES / 1024} KB cuối)"
+        } else {
+            "Xem / Sửa • ${formatSize(file.length())}"
+        }
+        val shell = makeLightDialogShell(file.name, subtitle)
+
+        if (isLarge) {
+            val tv = TextView(this).apply {
+                text = content
+                textSize = 10.5f
+                typeface = Typeface.MONOSPACE
+                setTextColor(Color.parseColor("#0F172A"))
+                setTextIsSelectable(true)
+                setPadding(px(10), px(8), px(10), px(8))
+            }
+            val viewerScroll = ScrollView(this).apply {
+                background = cardBg("#F8FAFC", 9f, "#CBD5E1", 1.1f)
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    px(190)
+                ).apply { bottomMargin = px(10) }
+                addView(tv)
+            }
+            shell.addView(viewerScroll)
+
+            val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            row.addView(makeToolbarBtn("Đóng", "#F1F5F9", "#475569", "#CBD5E1") {
+                dialog.dismiss()
+            }.apply { layoutParams = LinearLayout.LayoutParams(0, px(36), 1f).apply { marginEnd = px(6) } })
+            row.addView(makeToolbarBtn("Chép đoạn này", "#E0F2FE", "#0369A1", "#7DD3FC") {
+                val safe = if (content.length > CLIPBOARD_MAX_CHARS) content.takeLast(CLIPBOARD_MAX_CHARS) else content
+                copyTextToClipboard(file.name, safe, "Đã chép nội dung!")
+            }.apply { layoutParams = LinearLayout.LayoutParams(0, px(36), 1.2f).apply { marginEnd = px(6) } })
+            row.addView(makeToolbarBtn("Xuất tệp", "#F3E8FF", "#6B21A8", "#C084FC") {
+                dialog.dismiss()
+                startExportFile(file)
+            }.apply { layoutParams = LinearLayout.LayoutParams(0, px(36), 1f) })
+            shell.addView(row)
+        } else {
+            val editor = EditText(this).apply {
+                setText(content)
+                textSize = 11f
+                typeface = Typeface.MONOSPACE
+                setTextColor(Color.parseColor("#0F172A"))
+                background = cardBg("#F8FAFC", 9f, "#CBD5E1", 1.1f)
+                setPadding(px(10), px(8), px(10), px(8))
+                gravity = Gravity.TOP or Gravity.START
+                setMinLines(6)
+                setMaxLines(10)
+                imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = px(10) }
+            }
+            shell.addView(editor)
+
+            val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            row.addView(makeToolbarBtn("Đóng", "#F1F5F9", "#475569", "#CBD5E1") {
+                dialog.dismiss()
+            }.apply { layoutParams = LinearLayout.LayoutParams(0, px(36), 1f).apply { marginEnd = px(6) } })
+            row.addView(makeToolbarBtn("Chép", "#E0F2FE", "#0369A1", "#7DD3FC") {
+                val txt = editor.text.toString()
+                val safe = if (txt.length > CLIPBOARD_MAX_CHARS) txt.takeLast(CLIPBOARD_MAX_CHARS) else txt
+                copyTextToClipboard(file.name, safe, "Đã chép toàn bộ nội dung!")
+            }.apply { layoutParams = LinearLayout.LayoutParams(0, px(36), 0.9f).apply { marginEnd = px(6) } })
+            row.addView(makeToolbarBtn("Lưu", "#2B3E5C", "#FDE047", "#38BDF8") {
+                try {
+                    file.writeText(editor.text.toString(), Charsets.UTF_8)
+                    Toast.makeText(this, "Đã lưu ${file.name}", Toast.LENGTH_SHORT).show()
+                    refreshContent()
+                    dialog.dismiss()
+                } catch (e: Exception) {
+                    Toast.makeText(this, "Lỗi lưu tệp: ${e.message}", Toast.LENGTH_LONG).show()
+                }
+            }.apply { layoutParams = LinearLayout.LayoutParams(0, px(36), 1.1f) })
+            shell.addView(row)
+        }
+
+        dialog = showLightDialog(wrapDialogScroll(shell))
+    }
+
+    private fun readTailText(file: File, maxBytes: Int): String {
+        val len = file.length()
+        if (len <= 0L) return ""
+        return RandomAccessFile(file, "r").use { raf ->
+            val toRead = minOf(len, maxBytes.toLong()).toInt()
+            val skipped = len > toRead.toLong()
+            if (skipped) raf.seek(len - toRead.toLong())
+            val buf = ByteArray(toRead)
+            raf.readFully(buf)
+            val body = String(buf, Charsets.UTF_8)
+            if (skipped) "...(đã cắt phần đầu, hiện ${toRead / 1024} KB cuối)...\n$body" else body
+        }
+    }
+
+    private fun showImagePreviewDialog(file: File) {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file.absolutePath, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+            showFileInfoDialog(file)
+            return
+        }
+        var sample = 1
+        while (bounds.outWidth / sample > 1280 || bounds.outHeight / sample > 1280) {
+            sample *= 2
+        }
+        val bmp = BitmapFactory.decodeFile(file.absolutePath, BitmapFactory.Options().apply { inSampleSize = sample })
+        if (bmp == null) {
+            showFileInfoDialog(file)
+            return
+        }
+
+        lateinit var dialog: AlertDialog
+        var darkBg = false
+        val shell = makeLightDialogShell(
+            file.name,
+            "${bounds.outWidth}×${bounds.outHeight} px • ${formatSize(file.length())}"
+        )
+        val imgBox = FrameLayout(this).apply {
+            background = cardBg("#F1F5F9", 10f, "#CBD5E1", 1f)
+            setPadding(px(8), px(8), px(8), px(8))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                px(185)
+            ).apply { bottomMargin = px(10) }
+        }
+        val iv = ImageView(this).apply {
+            setImageBitmap(bmp)
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        }
+        imgBox.addView(iv)
+        shell.addView(imgBox)
+
+        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val bgBtn = makeToolbarBtn("Nền tối", "#1E293B", "#FDE047", "#38BDF8") {
+            darkBg = !darkBg
+            imgBox.background = cardBg(if (darkBg) "#0F172A" else "#F1F5F9", 10f, "#CBD5E1", 1f)
+        }
+        row.addView(bgBtn.apply { layoutParams = LinearLayout.LayoutParams(0, px(34), 1f).apply { marginEnd = px(6) } })
+        row.addView(makeToolbarBtn("Xuất tệp", "#F3E8FF", "#6B21A8", "#C084FC") {
+            dialog.dismiss()
+            startExportFile(file)
+        }.apply { layoutParams = LinearLayout.LayoutParams(0, px(34), 1f).apply { marginEnd = px(6) } })
+        row.addView(makeToolbarBtn("Đóng", "#F1F5F9", "#475569", "#CBD5E1") {
+            dialog.dismiss()
+        }.apply { layoutParams = LinearLayout.LayoutParams(0, px(34), 1f) })
+        shell.addView(row)
+
+        dialog = showLightDialog(wrapDialogScroll(shell))
+    }
+
+    private fun showZipPreviewDialog(file: File) {
+        val report = try {
+            val isJar = file.extension.equals("jar", ignoreCase = true)
+            if (isJar) {
+                JarFile(file).use { jf ->
+                    val mfMain = jf.manifest?.mainAttributes?.getValue("Main-Class")?.trim()
+                    val mfCp = jf.manifest?.mainAttributes?.getValue("Class-Path")?.trim()
+                    val names = jf.entries().toList().map { it.name }
+                    buildString {
+                        appendLine("Tổng mục: ${names.size}")
+                        appendLine("Main-Class: ${mfMain ?: "(không có)"}")
+                        if (!mfCp.isNullOrEmpty()) appendLine("Class-Path: $mfCp")
+                        appendLine("────────────────────────")
+                        names.take(80).forEach { appendLine(it) }
+                        if (names.size > 80) append("...(còn ${names.size - 80} mục khác)...")
+                    }
+                }
+            } else {
+                ZipFile(file).use { zf ->
+                    val names = zf.entries().toList().map { it.name }
+                    buildString {
+                        appendLine("Tổng mục: ${names.size}")
+                        appendLine("────────────────────────")
+                        names.take(80).forEach { appendLine(it) }
+                        if (names.size > 80) append("...(còn ${names.size - 80} mục khác)...")
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            "Không đọc được nội dung nén: ${e.message}"
+        }
+
+        lateinit var dialog: AlertDialog
+        val shell = makeLightDialogShell(file.name, "Xem tệp nén • ${formatSize(file.length())}")
+        val tv = TextView(this).apply {
+            text = report
+            textSize = 10f
+            typeface = Typeface.MONOSPACE
+            setTextColor(Color.parseColor("#0F172A"))
+            setTextIsSelectable(true)
+            setPadding(px(10), px(8), px(10), px(8))
+        }
+        val scroll = ScrollView(this).apply {
+            background = cardBg("#F8FAFC", 9f, "#CBD5E1", 1.1f)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                px(180)
+            ).apply { bottomMargin = px(10) }
+            addView(tv)
+        }
+        shell.addView(scroll)
+
+        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        row.addView(makeToolbarBtn("Giải nén", "#DCFCE7", "#166534", "#4ADE80") {
+            dialog.dismiss()
+            extractLocalArchive(file)
+        }.apply { layoutParams = LinearLayout.LayoutParams(0, px(34), 1.1f).apply { marginEnd = px(6) } })
+        row.addView(makeToolbarBtn("Xuất tệp", "#F3E8FF", "#6B21A8", "#C084FC") {
+            dialog.dismiss()
+            startExportFile(file)
+        }.apply { layoutParams = LinearLayout.LayoutParams(0, px(34), 1f).apply { marginEnd = px(6) } })
+        row.addView(makeToolbarBtn("Đóng", "#F1F5F9", "#475569", "#CBD5E1") {
+            dialog.dismiss()
+        }.apply { layoutParams = LinearLayout.LayoutParams(0, px(34), 0.9f) })
+        shell.addView(row)
+
+        dialog = showLightDialog(wrapDialogScroll(shell))
     }
 
     private fun showCreateFolderDialog() {
@@ -1065,10 +1902,58 @@ class GameFolderActivity : AppCompatActivity() {
             if (folder.exists()) {
                 Toast.makeText(this, "Tên '$name' đã tồn tại!", Toast.LENGTH_SHORT).show()
             } else if (folder.mkdirs()) {
-                refreshContent()
+                refreshAll()
                 dialog.dismiss()
             } else {
                 Toast.makeText(this, "Không tạo được thư mục '$name'", Toast.LENGTH_SHORT).show()
+            }
+        }.apply { layoutParams = LinearLayout.LayoutParams(0, px(36), 1.2f) })
+        shell.addView(row)
+
+        dialog = showLightDialog(shell)
+    }
+
+    private fun showCreateFileDialog() {
+        lateinit var dialog: AlertDialog
+        val shell = makeLightDialogShell("Tạo tệp văn bản mới", buildWindowsPathString())
+        val input = EditText(this).apply {
+            hint = "Ví dụ: notes.txt, config.json, script.lua..."
+            textSize = 13f
+            setTextColor(Color.parseColor("#0F172A"))
+            setHintTextColor(Color.parseColor("#94A3B8"))
+            background = cardBg("#F8FAFC", 9f, "#93C5FD", 1.2f)
+            setPadding(px(10), px(8), px(10), px(8))
+            isSingleLine = true
+            imeOptions = EditorInfo.IME_ACTION_DONE or EditorInfo.IME_FLAG_NO_EXTRACT_UI
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = px(10) }
+        }
+        shell.addView(input)
+
+        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        row.addView(makeToolbarBtn("Hủy", "#F1F5F9", "#475569", "#CBD5E1") {
+            dialog.dismiss()
+        }.apply { layoutParams = LinearLayout.LayoutParams(0, px(36), 1f).apply { marginEnd = px(8) } })
+        row.addView(makeToolbarBtn("Tạo & Mở", "#FEF08A", "#854D0E", "#EAB308") {
+            val name = sanitizeName(input.text.toString().trim())
+            if (name.isEmpty()) return@makeToolbarBtn
+            val file = File(currentDir, name)
+            if (file.exists()) {
+                Toast.makeText(this, "Tên '$name' đã tồn tại!", Toast.LENGTH_SHORT).show()
+                return@makeToolbarBtn
+            }
+            try {
+                if (file.createNewFile()) {
+                    refreshAll()
+                    dialog.dismiss()
+                    if (isTextLikeFile(file)) showTextEditorDialog(file)
+                } else {
+                    Toast.makeText(this, "Không tạo được tệp '$name'", Toast.LENGTH_SHORT).show()
+                }
+            } catch (e: Exception) {
+                Toast.makeText(this, "Lỗi tạo tệp: ${e.message}", Toast.LENGTH_SHORT).show()
             }
         }.apply { layoutParams = LinearLayout.LayoutParams(0, px(36), 1.2f) })
         shell.addView(row)
@@ -1108,7 +1993,8 @@ class GameFolderActivity : AppCompatActivity() {
             if (target.exists()) {
                 Toast.makeText(this, "Tên '$newName' đã tồn tại!", Toast.LENGTH_SHORT).show()
             } else if (file.renameTo(target)) {
-                refreshContent()
+                if (clipboardFile?.absolutePath == file.absolutePath) clearClipboard()
+                refreshAll()
                 dialog.dismiss()
             } else {
                 Toast.makeText(this, "Đổi tên thất bại!", Toast.LENGTH_SHORT).show()
@@ -1120,13 +2006,30 @@ class GameFolderActivity : AppCompatActivity() {
     }
 
     private fun showDeleteDialog(file: File) {
+        val parentAbs = file.parentFile?.absolutePath
+        val nameLower = file.name.lowercase(Locale.US)
+        if (parentAbs == appDataDir.absolutePath && nameLower in HARD_PROTECTED_DATA_CHILDREN) {
+            Toast.makeText(this, "Đã khóa bảo vệ thư mục hệ thống '${file.name}' để tránh hỏng ứng dụng!", Toast.LENGTH_LONG).show()
+            return
+        }
+
+        val isRisky = (parentAbs == appDataDir.absolutePath || parentAbs == filesDir.absolutePath) &&
+            (nameLower in SOFT_WARN_ROOT_NAMES || nameLower.startsWith("minecraft"))
+
         lateinit var dialog: AlertDialog
         val kind = if (file.isDirectory) "thư mục (và toàn bộ tệp bên trong)" else "tệp"
-        val shell = makeLightDialogShell("Xác nhận xóa", "Thao tác không thể hoàn tác")
+        val shell = makeLightDialogShell(
+            if (isRisky) "⚠ Cảnh báo xóa thư mục quan trọng" else "Xác nhận xóa",
+            "Thao tác không thể hoàn tác"
+        )
         shell.addView(TextView(this).apply {
-            text = "Bạn có chắc muốn xóa $kind:\n\"${file.name}\"?"
-            textSize = 12f
-            setTextColor(Color.parseColor("#334155"))
+            text = if (isRisky) {
+                "\"${file.name}\" là thư mục dữ liệu/mô-đun chính. Xóa đi có thể làm mất JRE, game, ROM hoặc save đang lưu!\n\nBạn vẫn chắc chắn muốn xóa?"
+            } else {
+                "Bạn có chắc muốn xóa $kind:\n\"${file.name}\"?"
+            }
+            textSize = 11.5f
+            setTextColor(Color.parseColor(if (isRisky) "#B45309" else "#334155"))
             setPadding(0, 0, 0, px(12))
         })
 
@@ -1135,10 +2038,21 @@ class GameFolderActivity : AppCompatActivity() {
             dialog.dismiss()
         }.apply { layoutParams = LinearLayout.LayoutParams(0, px(36), 1f).apply { marginEnd = px(8) } })
         row.addView(makeToolbarBtn("Xóa", "#EF4444", "#FFFFFF", "#DC2626") {
-            val ok = if (file.isDirectory) file.deleteRecursively() else file.delete()
-            Toast.makeText(this, if (ok) "Đã xóa ${file.name}" else "Không xóa được!", Toast.LENGTH_SHORT).show()
-            refreshContent()
             dialog.dismiss()
+            statusLeftLabel.text = "Đang xóa ${file.name}..."
+            Thread {
+                val ok = try {
+                    if (file.isDirectory) file.deleteRecursively() else file.delete()
+                } catch (_: Exception) {
+                    false
+                }
+                runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    if (clipboardFile?.absolutePath == file.absolutePath) clearClipboard()
+                    Toast.makeText(this, if (ok) "Đã xóa ${file.name}" else "Không xóa được!", Toast.LENGTH_SHORT).show()
+                    refreshAll()
+                }
+            }.start()
         }.apply { layoutParams = LinearLayout.LayoutParams(0, px(36), 1f) })
         shell.addView(row)
 
@@ -1170,12 +2084,25 @@ class GameFolderActivity : AppCompatActivity() {
         }
     }
 
+    private fun wrapDialogScroll(content: View): ScrollView {
+        return ScrollView(this).apply {
+            background = ColorDrawable(Color.TRANSPARENT)
+            addView(content)
+        }
+    }
+
     private fun showLightDialog(content: View): AlertDialog {
         return AlertDialog.Builder(this).setView(content).create().apply {
             window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
             setOnDismissListener { enableImmersiveMode() }
             show()
         }
+    }
+
+    private fun copyTextToClipboard(label: String, text: String, toastMsg: String) {
+        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        cm?.setPrimaryClip(ClipData.newPlainText(label, text))
+        Toast.makeText(this, toastMsg, Toast.LENGTH_SHORT).show()
     }
 
     @Suppress("DEPRECATION")
@@ -1197,11 +2124,30 @@ class GameFolderActivity : AppCompatActivity() {
         startActivityForResult(intent, REQ_IMPORT_ZIP)
     }
 
+    @Suppress("DEPRECATION")
+    private fun startExportFile(file: File) {
+        pendingExportFile = file
+        val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "*/*"
+            putExtra(Intent.EXTRA_TITLE, file.name)
+        }
+        try {
+            startActivityForResult(intent, REQ_EXPORT_FILE)
+        } catch (e: Exception) {
+            pendingExportFile = null
+            Toast.makeText(this, "Không mở được nơi lưu tệp: ${e.message}", Toast.LENGTH_LONG).show()
+        }
+    }
+
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         enableImmersiveMode()
-        if (resultCode != Activity.RESULT_OK || data == null) return
+        if (resultCode != Activity.RESULT_OK || data == null) {
+            if (requestCode == REQ_EXPORT_FILE) pendingExportFile = null
+            return
+        }
 
         when (requestCode) {
             REQ_IMPORT_FILES -> {
@@ -1220,7 +2166,36 @@ class GameFolderActivity : AppCompatActivity() {
                 val uri = data.data ?: return
                 extractZipUri(uri)
             }
+            REQ_EXPORT_FILE -> {
+                val src = pendingExportFile
+                pendingExportFile = null
+                val uri = data.data ?: return
+                if (src != null && src.exists()) exportFileToUri(src, uri)
+            }
         }
+    }
+
+    private fun exportFileToUri(src: File, dstUri: Uri) {
+        statusLeftLabel.text = "Đang xuất ${src.name}..."
+        Thread {
+            var errMsg: String? = null
+            try {
+                contentResolver.openOutputStream(dstUri)?.use { out ->
+                    src.inputStream().use { inp -> inp.copyTo(out) }
+                } ?: throw IllegalStateException("Không mở được tệp đích")
+            } catch (e: Exception) {
+                errMsg = e.message
+            }
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                Toast.makeText(
+                    this,
+                    if (errMsg == null) "Đã xuất '${src.name}' thành công!" else "Lỗi xuất tệp: $errMsg",
+                    Toast.LENGTH_LONG
+                ).show()
+                refreshContent()
+            }
+        }.start()
     }
 
     private fun importFileUris(uris: List<Uri>) {
@@ -1249,7 +2224,7 @@ class GameFolderActivity : AppCompatActivity() {
                     "Đã chép $ok/${uris.size} tệp (lỗi: $lastErr)"
                 }
                 Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
-                refreshContent()
+                refreshAll()
             }
         }.start()
     }
@@ -1265,59 +2240,7 @@ class GameFolderActivity : AppCompatActivity() {
                     FileOutputStream(tmpZip).use { fos -> inp.copyTo(fos) }
                 } ?: throw IllegalStateException("Không đọc được tệp ZIP")
 
-                var extractedFiles = 0
-                var targetLabel = destDir.name
-
-                ZipFile(tmpZip).use { zf ->
-                    val entries = zf.entries().toList().filter { e ->
-                        val n = e.name.trimStart('/')
-                        n.isNotEmpty() && !n.startsWith("__MACOSX/") &&
-                            !n.endsWith("/.DS_Store") && n != ".DS_Store"
-                    }
-                    if (entries.isEmpty()) throw IllegalStateException("Tệp ZIP trống!")
-
-                    val topDirs = LinkedHashSet<String>()
-                    var hasRootFile = false
-                    for (e in entries) {
-                        val clean = e.name.trimStart('/').removePrefix("./")
-                        if (clean.isEmpty()) continue
-                        val slash = clean.indexOf('/')
-                        if (slash == -1) {
-                            if (!e.isDirectory) hasRootFile = true else topDirs.add(clean)
-                        } else {
-                            topDirs.add(clean.substring(0, slash))
-                        }
-                    }
-
-                    val extractRoot = if (!hasRootFile && topDirs.size == 1) {
-                        targetLabel = topDirs.first()
-                        destDir
-                    } else {
-                        val base = zipName.replace(Regex("\\.zip$", RegexOption.IGNORE_CASE), "")
-                            .ifBlank { "pack_${System.currentTimeMillis()}" }
-                        targetLabel = base
-                        File(destDir, base).apply { mkdirs() }
-                    }
-
-                    val destCanon = extractRoot.canonicalPath
-                    for (e in entries) {
-                        val clean = e.name.trimStart('/').removePrefix("./")
-                        if (clean.isEmpty()) continue
-                        val out = File(extractRoot, clean)
-                        val canon = out.canonicalPath
-                        if (canon != destCanon && !canon.startsWith(destCanon + File.separator)) continue
-                        if (e.isDirectory) {
-                            out.mkdirs()
-                        } else {
-                            out.parentFile?.mkdirs()
-                            zf.getInputStream(e).use { inp ->
-                                FileOutputStream(out).use { fos -> inp.copyTo(fos) }
-                            }
-                            extractedFiles++
-                        }
-                    }
-                }
-
+                val (extractedFiles, targetLabel) = extractZipFileCore(tmpZip, zipName, destDir)
                 runOnUiThread {
                     if (isFinishing || isDestroyed) return@runOnUiThread
                     Toast.makeText(
@@ -1325,18 +2248,101 @@ class GameFolderActivity : AppCompatActivity() {
                         "Đã giải nén $extractedFiles tệp vào '$targetLabel'!",
                         Toast.LENGTH_LONG
                     ).show()
-                    refreshContent()
+                    refreshAll()
                 }
             } catch (e: Exception) {
                 runOnUiThread {
                     if (isFinishing || isDestroyed) return@runOnUiThread
                     Toast.makeText(this, "Lỗi giải nén ZIP: ${e.message}", Toast.LENGTH_LONG).show()
-                    refreshContent()
+                    refreshAll()
                 }
             } finally {
                 tmpZip.delete()
             }
         }.start()
+    }
+
+    private fun extractLocalArchive(archive: File) {
+        val destDir = currentDir
+        statusLeftLabel.text = "Đang giải nén ${archive.name}..."
+        Thread {
+            try {
+                val (extractedFiles, targetLabel) = extractZipFileCore(archive, archive.name, destDir)
+                runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    Toast.makeText(
+                        this,
+                        "Đã giải nén $extractedFiles tệp vào '$targetLabel'!",
+                        Toast.LENGTH_LONG
+                    ).show()
+                    refreshAll()
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    Toast.makeText(this, "Lỗi giải nén: ${e.message}", Toast.LENGTH_LONG).show()
+                    refreshAll()
+                }
+            }
+        }.start()
+    }
+
+    private fun extractZipFileCore(zipFile: File, displayName: String, destDir: File): Pair<Int, String> {
+        var extractedFiles = 0
+        var targetLabel = destDir.name
+
+        ZipFile(zipFile).use { zf ->
+            val entries = zf.entries().toList().filter { e ->
+                val n = e.name.trimStart('/')
+                n.isNotEmpty() && !n.startsWith("__MACOSX/") &&
+                    !n.endsWith("/.DS_Store") && n != ".DS_Store"
+            }
+            if (entries.isEmpty()) throw IllegalStateException("Tệp nén trống!")
+
+            val topDirs = LinkedHashSet<String>()
+            var hasRootFile = false
+            for (e in entries) {
+                val clean = e.name.trimStart('/').removePrefix("./")
+                if (clean.isEmpty()) continue
+                val slash = clean.indexOf('/')
+                if (slash == -1) {
+                    if (!e.isDirectory) hasRootFile = true else topDirs.add(clean)
+                } else {
+                    topDirs.add(clean.substring(0, slash))
+                }
+            }
+
+            val extractRoot = if (!hasRootFile && topDirs.size == 1) {
+                targetLabel = topDirs.first()
+                destDir
+            } else {
+                val base = displayName.replace(
+                    Regex("\\.(zip|jar|osz|osk|mrpack|apk)$", RegexOption.IGNORE_CASE),
+                    ""
+                ).ifBlank { "pack_${System.currentTimeMillis()}" }
+                targetLabel = base
+                File(destDir, base).apply { mkdirs() }
+            }
+
+            val destCanon = extractRoot.canonicalPath
+            for (e in entries) {
+                val clean = e.name.trimStart('/').removePrefix("./")
+                if (clean.isEmpty()) continue
+                val out = File(extractRoot, clean)
+                val canon = out.canonicalPath
+                if (canon != destCanon && !canon.startsWith(destCanon + File.separator)) continue
+                if (e.isDirectory) {
+                    out.mkdirs()
+                } else {
+                    out.parentFile?.mkdirs()
+                    zf.getInputStream(e).use { inp ->
+                        FileOutputStream(out).use { fos -> inp.copyTo(fos) }
+                    }
+                    extractedFiles++
+                }
+            }
+        }
+        return extractedFiles to targetLabel
     }
 
     private fun rarityFor(file: File): ItemRarity {
@@ -1389,7 +2395,8 @@ class GameFolderActivity : AppCompatActivity() {
                     val bmp = BitmapFactory.decodeStream(inp, null, opts)
                     if (bmp != null) return bmp
                 }
-            } catch (_: Exception) {}
+            } catch (_: Exception) {
+            }
         }
         return null
     }
@@ -1464,20 +2471,33 @@ class GameFolderActivity : AppCompatActivity() {
                     if (idx >= 0) return c.getString(idx)
                 }
             }
-        } catch (_: Exception) {}
+        } catch (_: Exception) {
+        }
         return uri.lastPathSegment?.substringAfterLast('/')
     }
 
     private fun sanitizeName(raw: String): String {
-        return raw.replace("/", "_").replace("\\", "_").replace("..", "").trim()
+        val cleaned = raw.replace("/", "_").replace("\\", "_").replace("..", "").trim()
+        return if (cleaned == ".") "" else cleaned
     }
 
     private fun formatSize(bytes: Long): String {
         return when {
             bytes < 1024L -> "$bytes B"
             bytes < 1024L * 1024L -> String.format(Locale.US, "%.1f KB", bytes / 1024.0)
-            else -> String.format(Locale.US, "%.2f MB", bytes / 1048576.0)
+            bytes < 1024L * 1024L * 1024L -> String.format(Locale.US, "%.2f MB", bytes / 1048576.0)
+            else -> String.format(Locale.US, "%.2f GB", bytes / 1073741824.0)
         }
+    }
+
+    private fun formatShortDate(ms: Long): String {
+        if (ms <= 0L) return ""
+        return SimpleDateFormat("dd/MM/yy", Locale.US).format(Date(ms))
+    }
+
+    private fun formatFullDate(ms: Long): String {
+        if (ms <= 0L) return "Không rõ"
+        return SimpleDateFormat("dd/MM/yyyy HH:mm:ss", Locale.US).format(Date(ms))
     }
 
     private fun makeNavBtn(symbol: String, onClick: () -> Unit): TextView = TextView(this).apply {
@@ -1571,13 +2591,15 @@ class GameFolderActivity : AppCompatActivity() {
     override fun onBackPressed() {
         when {
             backStack.isNotEmpty() -> goBackHistory()
-            currentDir.absolutePath != rootDir.absolutePath -> goUpDirectory()
+            searchQuery.isNotEmpty() -> {
+                searchQuery = ""
+                updateToolbarToggles()
+                refreshContent()
+            }
+            canGoUp(allowZoomOut = false) -> goUpDirectory(allowZoomOut = false)
             else -> super.onBackPressed()
         }
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
-        super.onWindowFocusChanged(hasFocus)
-        if (hasFocus) enableImmersiveMode()
-    }
-}
+        super
