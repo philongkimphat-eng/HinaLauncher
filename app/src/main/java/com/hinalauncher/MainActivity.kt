@@ -1,17 +1,27 @@
 package com.hinalauncher
 
+import android.app.AlertDialog
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
 import android.content.res.ColorStateList
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.ColorFilter
+import android.graphics.LinearGradient
 import android.graphics.Matrix
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.PixelFormat
+import android.graphics.RectF
+import android.graphics.Shader
 import android.graphics.SurfaceTexture
 import android.graphics.Typeface
+import android.graphics.drawable.ColorDrawable
+import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
-import android.graphics.drawable.RippleDrawable
 import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Bundle
@@ -19,13 +29,23 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.OpenableColumns
 import android.text.InputType
+import android.text.TextUtils
 import android.view.Gravity
 import android.view.Surface
 import android.view.TextureView
 import android.view.View
 import android.view.ViewGroup
 import android.view.animation.DecelerateInterpolator
-import android.widget.*
+import android.widget.Button
+import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.ProgressBar
+import android.widget.ScrollView
+import android.widget.SeekBar
+import android.widget.TextView
+import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import java.io.File
 import java.io.FileOutputStream
@@ -41,6 +61,9 @@ class MainActivity : AppCompatActivity() {
         private const val REQ_PICK_SKIN = 2005
         private const val REQ_IMPORT_WORLD = 2006
         private const val REQ_EXPORT_WORLD = 2007
+
+        private const val ICON_FOLDER = "loppy_icons"
+        private const val STATS_TICK_MS = 15_000L
     }
 
     private val allVersions = mutableListOf<McVersion>()
@@ -52,9 +75,27 @@ class MainActivity : AppCompatActivity() {
     private var playerName = "Steve"
     private var pendingExportWorldDir: File? = null
     private var pendingModernImport = false
+
+    private var sessionStartMs = 0L
+    private var cachedStorageBytes = -1L
+    private var isMeasuringStorage = false
+    private var cachedPlayMain = "ĐANG TẢI..."
+    private var cachedPlaySub = "Đang kết nối máy chủ Mojang"
+    private var cachedStateShort = "Đang kết nối"
+    private var isLaunchReady = false
+
     private lateinit var prefs: SharedPreferences
     private lateinit var musicPlayer: LobbyMusicPlayer
     private val uiHandler = Handler(Looper.getMainLooper())
+    private val iconCache = HashMap<String, Bitmap>()
+
+    private val statsTicker = object : Runnable {
+        override fun run() {
+            flushSessionUsage()
+            refreshLevelAndTimeViews()
+            uiHandler.postDelayed(this, STATS_TICK_MS)
+        }
+    }
 
     private lateinit var rootFrame: FrameLayout
     private lateinit var customBgView: ImageView
@@ -64,37 +105,60 @@ class MainActivity : AppCompatActivity() {
     private var videoW = 0
     private var videoH = 0
 
-    private lateinit var leftSidebar: LinearLayout
-    private lateinit var profileStripView: LinearLayout
-    private val menuRowViews = mutableListOf<View>()
-    private lateinit var footerRowView: LinearLayout
-    private lateinit var rightTitleGroup: LinearLayout
+    // Lop overlay giao dien theo bo cuc Blue Archive
+    private lateinit var topScrimView: View
+    private lateinit var bottomScrimView: View
+    private lateinit var lvCardView: LinearLayout
+    private lateinit var statsRowView: LinearLayout
+    private lateinit var topRightCapsule: LinearLayout
+    private lateinit var logBtnView: View
+    private lateinit var hideUiBtnView: FrameLayout
+    private lateinit var hideUiIconView: MinimalIconView
+    private lateinit var exitBtnView: View
+    private lateinit var comingSoonContainer: LinearLayout
     private lateinit var musicWidget: LobbyMusicWidget
-    private lateinit var topRightCornerView: LinearLayout
-    private lateinit var musicBtn: TextView
-    private lateinit var nextTrackBtn: TextView
-    private lateinit var hideUiBtn: TextView
+    private lateinit var bottomDockWrap: FrameLayout
+    private lateinit var startBtnView: FrameLayout
 
+    // Views cap nhat dong
+    private lateinit var levelNumText: TextView
+    private lateinit var cloudDotView: View
+    private lateinit var cloudStatusText: TextView
+    private lateinit var expProgressBar: ProgressBar
+    private lateinit var expRatioText: TextView
     private lateinit var defaultAvatarView: View
     private lateinit var customAvatarView: ImageView
-    private lateinit var profileNameText: TextView
-    private lateinit var profileMetaText: TextView
-    private lateinit var playMainText: TextView
-    private lateinit var playSubText: TextView
-    private lateinit var playBox: LinearLayout
-    private lateinit var verBadgeText: TextView
-    private lateinit var modBadgeText: TextView
-    private lateinit var packBadgeText: TextView
-    private lateinit var vaultBadgeText: TextView
 
-    private lateinit var topStateBadge: TextView
+    private lateinit var timePillText: TextView
+    private lateinit var storagePillText: TextView
+    private lateinit var ramPillText: TextView
+
+    private lateinit var musicToggleIconView: ImageView
+    private lateinit var musicToggleLabel: TextView
+    private lateinit var musicToggleDot: View
+    private lateinit var musicNextIconView: ImageView
+    private lateinit var socialCloudDot: View
+    private lateinit var modCountBadge: TextView
+    private lateinit var startStateDot: View
+
     private lateinit var progressCard: LinearLayout
     private lateinit var statusText: TextView
     private lateinit var progressBar: ProgressBar
 
+    // Tham chieu tam cho hop thoai Start neu dang mo
+    private var activeStartDialog: AlertDialog? = null
+    private var dialogMcMainText: TextView? = null
+    private var dialogMcSubText: TextView? = null
+    private var dialogVerPill: TextView? = null
+    private var dialogPackPill: TextView? = null
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableImmersiveMode()
+        if (savedInstanceState == null) {
+            HinaAppStats.recordLaunch(this)
+        }
+
         prefs = getSharedPreferences("hina_prefs", Context.MODE_PRIVATE)
         playerName = prefs.getString("player", "Steve") ?: "Steve"
         selectedRam = (prefs.getInt("ram_progress", 1) + 1) * 512
@@ -107,6 +171,7 @@ class MainActivity : AppCompatActivity() {
 
         rootFrame = FrameLayout(this).apply {
             clipChildren = false
+            clipToPadding = false
             layoutParams = ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
             )
@@ -116,9 +181,7 @@ class MainActivity : AppCompatActivity() {
             scaleType = ImageView.ScaleType.CENTER_CROP
             visibility = View.GONE
         }
-        rootFrame.addView(customBgView, FrameLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
-        ))
+        rootFrame.addView(customBgView, matchParentParams())
 
         videoBgView = TextureView(this).apply {
             visibility = View.GONE
@@ -136,20 +199,29 @@ class MainActivity : AppCompatActivity() {
                 override fun onSurfaceTextureUpdated(surface: SurfaceTexture) {}
             }
         }
-        rootFrame.addView(videoBgView, FrameLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
+        rootFrame.addView(videoBgView, matchParentParams())
+
+        topScrimView = View(this).apply {
+            background = GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                intArrayOf(Color.parseColor("#4D0F213B"), Color.TRANSPARENT)
+            )
+        }
+        rootFrame.addView(topScrimView, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, dp(64), Gravity.TOP
         ))
 
-        val splitRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            clipChildren = false
-            layoutParams = FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
+        bottomScrimView = View(this).apply {
+            background = GradientDrawable(
+                GradientDrawable.Orientation.BOTTOM_TOP,
+                intArrayOf(Color.parseColor("#550D1E38"), Color.TRANSPARENT)
             )
-            addView(buildLeftSidebar())
-            addView(buildRightShowcase())
         }
-        rootFrame.addView(splitRow)
+        rootFrame.addView(bottomScrimView, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, dp(88), Gravity.BOTTOM
+        ))
+
+        buildLobbyOverlay()
 
         musicPlayer.onStateChanged = { name, playing ->
             musicWidget.updateState(name, playing)
@@ -157,118 +229,1234 @@ class MainActivity : AppCompatActivity() {
         }
         musicWidget.updateState(musicPlayer.currentTrackName(), musicPlayer.isPlayingNow())
 
-        topRightCornerView = buildTopRightCorner()
-        rootFrame.addView(topRightCornerView, FrameLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
-            Gravity.TOP or Gravity.END
-        ).apply { setMargins(0, dp(10), dp(14), 0) })
-
         prepareLobbyOffscreen()
 
         setContentView(wrapWithMinecraftBg(rootFrame))
         refreshCustomWallpaper()
         refreshLobbyAvatar()
+        refreshLevelAndTimeViews()
+        refreshCloudStateViews()
         refreshBadges()
         refreshMusicBtnState()
+        measureAppStorageAsync()
         loadVersions()
 
         rootFrame.post { playLobbyEntranceAnim() }
     }
 
-    private fun reloadPrefsFromDisk() {
-        playerName = prefs.getString("player", "Steve") ?: "Steve"
-        selectedRam = (prefs.getInt("ram_progress", 1) + 1) * 512
-        showSnapshots = prefs.getBoolean("show_snapshots", false)
-        selectedVersionId = prefs.getString("last_version", selectedVersionId) ?: selectedVersionId
-        if (::profileNameText.isInitialized) {
-            profileNameText.text = playerName
-            profileMetaText.text = "OFFLINE • $selectedRam MB RAM"
+    private fun buildLobbyOverlay() {
+        // 1. Hang tren cung: [Lv. Hina]   [Time] [Storage] [RAM +]   [Log | An nut | Thoat]
+        lvCardView = buildTopLeftLevelCard()
+        rootFrame.addView(lvCardView, FrameLayout.LayoutParams(
+            dp(206), dp(54), Gravity.TOP or Gravity.START
+        ).apply { setMargins(dp(12), dp(10), 0, 0) })
+
+        statsRowView = buildTopCenterStatsRow()
+        rootFrame.addView(statsRowView, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, dp(36), Gravity.TOP or Gravity.START
+        ).apply { setMargins(dp(230), dp(14), dp(132), 0) })
+
+        topRightCapsule = buildTopRightUtilityCapsule()
+        rootFrame.addView(topRightCapsule, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, dp(36), Gravity.TOP or Gravity.END
+        ).apply { setMargins(0, dp(14), dp(12), 0) })
+
+        // 2. Cum 5 o "Sap toi" phia ben trai (hang 1: 3 o, hang 2: 2 o)
+        comingSoonContainer = buildComingSoonGrid()
+        rootFrame.addView(comingSoonContainer, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+            Gravity.TOP or Gravity.START
+        ).apply { setMargins(dp(16), dp(74), 0, 0) })
+
+        // 3. Vi tri song nhac (cho poster Kotone 3* trong anh mau)
+        musicWidget = LobbyMusicWidget(this).apply {
+            onDiscClick = { toggleLobbyMusic() }
+            onSkipClick = { skipLobbyMusic() }
         }
-        if (::vaultBadgeText.isInitialized) {
-            val session = HinaBackupVault.getSession(this)
-            vaultBadgeText.text = if (session != null) "Cloud" else "Két sắt"
+        rootFrame.addView(musicWidget, FrameLayout.LayoutParams(
+            dp(178), ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM or Gravity.START
+        ).apply { setMargins(dp(16), 0, 0, dp(78)) })
+
+        // 4. The tien trinh tai / cai modpack tam thoi (chi hien khi isBusy = true)
+        statusText = TextView(this).apply {
+            text = "Đang đồng bộ..."
+            textSize = 11f
+            setTextColor(Color.parseColor("#16325C"))
+            setTypeface(null, Typeface.BOLD)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
         }
-        refreshLobbyAvatar()
-        refreshCustomWallpaper()
-        refreshBadges()
-        if (::playBox.isInitialized && playBox.isEnabled) updateVersionUI()
+        progressBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 100
+            progress = 0
+            progressTintList = ColorStateList.valueOf(Color.parseColor("#0284C7"))
+            progressBackgroundTintList = ColorStateList.valueOf(Color.parseColor("#CBD5E1"))
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(6))
+                .apply { topMargin = dp(4) }
+        }
+        progressCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = SkewCardDrawable(
+                fillColor = Color.parseColor("#EBF8FBFF"),
+                strokeColor = Color.parseColor("#38BDF8"),
+                strokePx = dp(1.5f),
+                skewPx = dp(8).toFloat(),
+                cornerPx = dp(8).toFloat()
+            )
+            elevation = dp(6).toFloat()
+            setPadding(dp(16), dp(8), dp(16), dp(9))
+            visibility = View.GONE
+            addView(statusText)
+            addView(progressBar)
+        }
+        rootFrame.addView(progressCard, FrameLayout.LayoutParams(
+            dp(250), ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM or Gravity.END
+        ).apply { setMargins(0, 0, dp(14), dp(90)) })
+
+        // 5. Thanh dock 8 nut phia duoi + Nut START (Campaign)
+        bottomDockWrap = buildBottomDock()
+        rootFrame.addView(bottomDockWrap, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, dp(68), Gravity.BOTTOM
+        ).apply { setMargins(dp(10), 0, dp(136), dp(8)) })
+
+        startBtnView = buildCampaignStartButton()
+        rootFrame.addView(startBtnView, FrameLayout.LayoutParams(
+            dp(116), dp(74), Gravity.BOTTOM or Gravity.END
+        ).apply { setMargins(0, 0, dp(10), dp(8)) })
     }
 
-    private fun prepareLobbyOffscreen() {
-        val leftOffset = -dp(72).toFloat()
-        profileStripView.alpha = 0f
-        profileStripView.translationX = leftOffset
-        playBox.alpha = 0f
-        playBox.translationX = leftOffset
-        for (row in menuRowViews) {
-            row.alpha = 0f
-            row.translationX = leftOffset
+    // ────────── TOP-LEFT: Lv. Hina (Cloud account tong) ──────────
+    private fun buildTopLeftLevelCard(): LinearLayout {
+        levelNumText = TextView(this).apply {
+            text = "1"
+            textSize = 24f
+            setTextColor(Color.WHITE)
+            setTypeface(null, Typeface.BOLD_ITALIC)
+            includeFontPadding = false
+            setShadowLayer(4f, 0f, 1.5f, Color.parseColor("#AA000000"))
         }
-        footerRowView.alpha = 0f
-        footerRowView.translationY = dp(24).toFloat()
 
-        rightTitleGroup.alpha = 0f
-        rightTitleGroup.translationX = dp(56).toFloat()
+        val leftLvCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(dp(10), dp(2), dp(8), dp(2))
+            addView(TextView(this@MainActivity).apply {
+                text = "Lv."
+                textSize = 9.5f
+                setTextColor(Color.parseColor("#7DD3FC"))
+                setTypeface(null, Typeface.BOLD_ITALIC)
+                includeFontPadding = false
+            })
+            addView(levelNumText)
+        }
 
-        topRightCornerView.alpha = 0f
-        topRightCornerView.translationY = -dp(32).toFloat()
+        val divider = View(this).apply {
+            setBackgroundColor(Color.parseColor("#557DD3FC"))
+            layoutParams = LinearLayout.LayoutParams(dp(1), dp(34)).apply { marginEnd = dp(8) }
+        }
+
+        defaultAvatarView = steveIcon()
+        customAvatarView = ImageView(this).apply {
+            scaleType = ImageView.ScaleType.FIT_XY
+            visibility = View.GONE
+        }
+        val avatarFrame = FrameLayout(this).apply {
+            background = roundedBg("#263F64", 5f, "#7DD3FC")
+            setPadding(dp(1), dp(1), dp(1), dp(1))
+            layoutParams = LinearLayout.LayoutParams(dp(18), dp(18)).apply { marginEnd = dp(5) }
+            addView(defaultAvatarView, matchParentParams())
+            addView(customAvatarView, matchParentParams())
+        }
+
+        cloudDotView = View(this).apply {
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(Color.parseColor("#94A3B8"))
+            }
+            layoutParams = LinearLayout.LayoutParams(dp(6), dp(6)).apply { marginStart = dp(5) }
+        }
+
+        cloudStatusText = TextView(this).apply {
+            text = "Local"
+            textSize = 8.5f
+            setTextColor(Color.parseColor("#CBD5E1"))
+            setTypeface(null, Typeface.BOLD)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { marginStart = dp(3) }
+        }
+
+        val nameRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(avatarFrame)
+            addView(TextView(this@MainActivity).apply {
+                text = "Hina"
+                textSize = 13f
+                setTextColor(Color.WHITE)
+                setTypeface(null, Typeface.BOLD)
+                setShadowLayer(4f, 0f, 1f, Color.parseColor("#AA000000"))
+            })
+            addView(cloudDotView)
+            addView(cloudStatusText)
+        }
+
+        expProgressBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 1000
+            progress = 100
+            progressTintList = ColorStateList.valueOf(Color.parseColor("#38BDF8"))
+            progressBackgroundTintList = ColorStateList.valueOf(Color.parseColor("#4DFFFFFF"))
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(4))
+                .apply { topMargin = dp(4); bottomMargin = dp(2) }
+        }
+
+        expRatioText = TextView(this).apply {
+            text = "0/30"
+            textSize = 8.5f
+            setTextColor(Color.parseColor("#E2E8F0"))
+            setTypeface(null, Typeface.ITALIC)
+            includeFontPadding = false
+        }
+
+        val rightCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            addView(nameRow)
+            addView(expProgressBar)
+            addView(expRatioText)
+        }
+
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = SkewCardDrawable(
+                fillColor = Color.parseColor("#EB1D3557"),
+                strokeColor = Color.parseColor("#997DD3FC"),
+                strokePx = dp(1.4f),
+                skewPx = dp(9).toFloat(),
+                cornerPx = dp(6).toFloat(),
+                gradientEndColor = Color.parseColor("#EB2A4C7A")
+            )
+            elevation = dp(5).toFloat()
+            setPadding(dp(8), dp(4), dp(14), dp(4))
+            addView(leftLvCol)
+            addView(divider)
+            addView(rightCol)
+            ModManagerUi.attachPressAnim(this)
+            setOnClickListener {
+                if (!isBusy) {
+                    HinaBackupUi.showVaultDialog(
+                        activity = this@MainActivity,
+                        onRestored = { reloadPrefsFromDisk() },
+                        onDismissRestore = { enableImmersiveMode() }
+                    )
+                }
+            }
+        }
+    }
+
+    // ────────── TOP-CENTER: Thoi gian / Dung luong / RAM (+) ──────────
+    private fun buildTopCenterStatsRow(): LinearLayout {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+
+        timePillText = makeStatValueText("0s")
+        val timePill = makeStatPill(
+            iconKey = "stat_time",
+            valueView = timePillText,
+            showPlus = false,
+            fallbackTint = "#22C55E"
+        ) {
+            showAppStatsDialog()
+        }
+
+        storagePillText = makeStatValueText("...")
+        val storagePill = makeStatPill(
+            iconKey = "stat_storage",
+            valueView = storagePillText,
+            showPlus = false,
+            fallbackTint = "#F59E0B"
+        ) {
+            measureAppStorageAsync(showToast = true)
+        }
+
+        ramPillText = makeStatValueText("$selectedRam MB")
+        val ramPill = makeStatPill(
+            iconKey = "stat_ram",
+            valueView = ramPillText,
+            showPlus = true,
+            fallbackTint = "#0EA5E9"
+        ) {
+            if (!isBusy) showRamSliderDialog()
+        }
+
+        row.addView(timePill, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, dp(32)
+        ).apply { marginEnd = dp(8) })
+        row.addView(storagePill, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, dp(32)
+        ).apply { marginEnd = dp(8) })
+        row.addView(ramPill, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, dp(32)
+        ))
+
+        return row
+    }
+
+    private fun makeStatValueText(initial: String): TextView = TextView(this).apply {
+        text = initial
+        textSize = 11.5f
+        setTextColor(Color.parseColor("#16325C"))
+        setTypeface(null, Typeface.BOLD)
+        maxLines = 1
+    }
+
+    private fun makeStatPill(
+        iconKey: String,
+        valueView: TextView,
+        showPlus: Boolean,
+        fallbackTint: String,
+        onClick: () -> Unit
+    ): LinearLayout {
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = SkewCardDrawable(
+                fillColor = Color.parseColor("#EBF8FBFF"),
+                strokeColor = Color.parseColor("#8894A3B8"),
+                strokePx = dp(1f),
+                skewPx = dp(7).toFloat(),
+                cornerPx = dp(5).toFloat()
+            )
+            elevation = dp(3).toFloat()
+            setPadding(dp(11), 0, if (showPlus) dp(8) else dp(12), 0)
+
+            addView(makeLoppyIconView(iconKey, 20, fallbackTint).apply {
+                (layoutParams as LinearLayout.LayoutParams).marginEnd = dp(5)
+            })
+            addView(valueView)
+            if (showPlus) {
+                addView(TextView(this@MainActivity).apply {
+                    text = "+"
+                    textSize = 14f
+                    gravity = Gravity.CENTER
+                    setTextColor(Color.parseColor("#0284C7"))
+                    setTypeface(null, Typeface.BOLD)
+                    background = roundedBg("#E0F2FE", 4f, "#7DD3FC")
+                    layoutParams = LinearLayout.LayoutParams(dp(20), dp(20)).apply { marginStart = dp(6) }
+                })
+            }
+
+            ModManagerUi.attachPressAnim(this)
+            setOnClickListener { onClick() }
+        }
+    }
+
+    // ────────── TOP-RIGHT: Log | An nut | Thoat ──────────
+    private fun buildTopRightUtilityCapsule(): LinearLayout {
+        val capsule = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = SkewCardDrawable(
+                fillColor = Color.parseColor("#EBF8FBFF"),
+                strokeColor = Color.parseColor("#8894A3B8"),
+                strokePx = dp(1f),
+                skewPx = dp(7).toFloat(),
+                cornerPx = dp(5).toFloat()
+            )
+            elevation = dp(3).toFloat()
+            setPadding(dp(10), 0, dp(10), 0)
+        }
+
+        // Nut Log (icon la thu)
+        logBtnView = FrameLayout(this).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(32), dp(30)).apply { marginEnd = dp(2) }
+            val custom = loadLoppyIconBitmap("ic_log")
+            if (custom != null) {
+                addView(ImageView(this@MainActivity).apply {
+                    setImageBitmap(custom)
+                    scaleType = ImageView.ScaleType.FIT_CENTER
+                }, FrameLayout.LayoutParams(dp(20), dp(20), Gravity.CENTER))
+            } else {
+                addView(MinimalIconView(this@MainActivity, MinimalIconType.MAIL_LOG),
+                    FrameLayout.LayoutParams(dp(20), dp(20), Gravity.CENTER))
+            }
+            ModManagerUi.attachPressAnim(this)
+            setOnClickListener {
+                val f = File(filesDir, "jvm_latest.log")
+                if (f.exists()) f.readLines().takeLast(60).forEach { HinaLogger.log("LAST", it) }
+                showConsoleDialog(this@MainActivity)
+            }
+        }
+        capsule.addView(logBtnView)
+
+        // Nut An giao dien (icon luoi o vuong)
+        hideUiIconView = MinimalIconView(this, MinimalIconType.GRID_HIDE)
+        hideUiBtnView = FrameLayout(this).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(32), dp(30)).apply { marginEnd = dp(2) }
+            val custom = loadLoppyIconBitmap("ic_hide_ui")
+            if (custom != null) {
+                addView(ImageView(this@MainActivity).apply {
+                    setImageBitmap(custom)
+                    scaleType = ImageView.ScaleType.FIT_CENTER
+                }, FrameLayout.LayoutParams(dp(20), dp(20), Gravity.CENTER))
+            } else {
+                addView(hideUiIconView, FrameLayout.LayoutParams(dp(20), dp(20), Gravity.CENTER))
+            }
+            ModManagerUi.attachPressAnim(this)
+            setOnClickListener { toggleUiVisibility() }
+        }
+        capsule.addView(hideUiBtnView)
+
+        // Nut Thoat nam ngay ben canh nut An nut
+        exitBtnView = FrameLayout(this).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(30), dp(30))
+            val custom = loadLoppyIconBitmap("ic_exit")
+            if (custom != null) {
+                addView(ImageView(this@MainActivity).apply {
+                    setImageBitmap(custom)
+                    scaleType = ImageView.ScaleType.FIT_CENTER
+                }, FrameLayout.LayoutParams(dp(19), dp(19), Gravity.CENTER))
+            } else {
+                addView(MinimalIconView(this@MainActivity, MinimalIconType.EXIT_POWER),
+                    FrameLayout.LayoutParams(dp(19), dp(19), Gravity.CENTER))
+            }
+            ModManagerUi.attachPressAnim(this)
+            setOnClickListener { showExitConfirmDialog() }
+        }
+        capsule.addView(exitBtnView)
+
+        return capsule
+    }
+
+    private fun toggleUiVisibility() {
+        uiHidden = !uiHidden
+        val vis = if (uiHidden) View.GONE else View.VISIBLE
+
+        topScrimView.visibility = vis
+        bottomScrimView.visibility = vis
+        lvCardView.visibility = vis
+        statsRowView.visibility = vis
+        comingSoonContainer.visibility = vis
+        musicWidget.visibility = vis
+        bottomDockWrap.visibility = vis
+        startBtnView.visibility = vis
+        logBtnView.visibility = vis
+        exitBtnView.visibility = vis
+        progressCard.visibility = if (!uiHidden && isBusy) View.VISIBLE else View.GONE
+
+        if (uiHidden) {
+            topRightCapsule.background = SkewCardDrawable(
+                fillColor = Color.parseColor("#99F8FBFF"),
+                strokeColor = Color.parseColor("#AA7DD3FC"),
+                strokePx = dp(1.2f),
+                skewPx = dp(6).toFloat(),
+                cornerPx = dp(5).toFloat()
+            )
+            topRightCapsule.setPadding(dp(6), 0, dp(6), 0)
+            hideUiIconView.setType(MinimalIconType.EYE_RESTORE)
+        } else {
+            topRightCapsule.background = SkewCardDrawable(
+                fillColor = Color.parseColor("#EBF8FBFF"),
+                strokeColor = Color.parseColor("#8894A3B8"),
+                strokePx = dp(1f),
+                skewPx = dp(7).toFloat(),
+                cornerPx = dp(5).toFloat()
+            )
+            topRightCapsule.setPadding(dp(10), 0, dp(10), 0)
+            hideUiIconView.setType(MinimalIconType.GRID_HIDE)
+        }
+    }
+
+    // ────────── LEFT: 5 nut "Sap toi" (3 tren + 2 duoi) ──────────
+    private fun buildComingSoonGrid(): LinearLayout {
+        val wrap = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+
+        val row1 = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(8) }
+        }
+        listOf("notice", "momotalk", "attendance").forEach { slotId ->
+            row1.addView(makeComingSoonItem(slotId))
+        }
+
+        val row2 = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+        }
+        listOf("tasks", "cash_shop").forEach { slotId ->
+            row2.addView(makeComingSoonItem(slotId))
+        }
+
+        wrap.addView(row1)
+        wrap.addView(row2)
+        return wrap
+    }
+
+    private fun makeComingSoonItem(slotId: String): LinearLayout {
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(dp(54), ViewGroup.LayoutParams.WRAP_CONTENT)
+                .apply { marginEnd = dp(4) }
+
+            val iconHolder = FrameLayout(this@MainActivity).apply {
+                background = roundedBg("#B3F8FBFF", 10f, "#CCFFFFFF")
+                elevation = dp(2).toFloat()
+                layoutParams = LinearLayout.LayoutParams(dp(38), dp(38))
+                addView(makeLoppyIconView("coming_soon", 28, "#38BDF8"),
+                    FrameLayout.LayoutParams(dp(28), dp(28), Gravity.CENTER))
+            }
+            addView(iconHolder)
+
+            addView(TextView(this@MainActivity).apply {
+                text = "Sắp tới"
+                textSize = 9.5f
+                gravity = Gravity.CENTER
+                maxLines = 1
+                setTextColor(Color.WHITE)
+                setTypeface(null, Typeface.BOLD)
+                setShadowLayer(4f, 0f, 1.5f, Color.parseColor("#DD0F172A"))
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = dp(2) }
+            })
+
+            ModManagerUi.attachPressAnim(this)
+            setOnClickListener { onComingSoonClicked(slotId) }
+        }
+    }
+
+    private fun onComingSoonClicked(slotId: String) {
+        // Gan san ID rieng de sau nay noi chuc nang moi cho tung o
+        Toast.makeText(this, "Tính năng \"$slotId\" đang sắp tới!", Toast.LENGTH_SHORT).show()
+    }
+
+    // ────────── BOTTOM: Thanh dock 8 nut ──────────
+    private fun buildBottomDock(): FrameLayout {
+        val wrap = FrameLayout(this).apply {
+            clipChildren = false
+            clipToPadding = false
+        }
+
+        // Nen trang hoi nghieng kieu Blue Archive
+        val dockBg = View(this).apply {
+            background = SkewCardDrawable(
+                fillColor = Color.parseColor("#EFF8FBFF"),
+                strokeColor = Color.parseColor("#CCFFFFFF"),
+                strokePx = dp(1.4f),
+                skewPx = dp(10).toFloat(),
+                cornerPx = dp(8).toFloat()
+            )
+            elevation = dp(4).toFloat()
+        }
+        wrap.addView(dockBg, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, dp(52), Gravity.BOTTOM
+        ))
+
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.BOTTOM or Gravity.CENTER_VERTICAL
+            clipChildren = false
+            clipToPadding = false
+            setPadding(dp(10), 0, dp(10), dp(4))
+        }
+
+        // 8 nut theo dung thu tu anh mau (Cafe -> Recruit)
+        row.addView(makeDockButton("btn_wallpaper", "Đổi nền", "#38BDF8") {
+            if (!isBusy) openBgMediaPicker()
+        })
+
+        val nextBtn = makeDockButtonWithRef("btn_music_next", "Đổi nhạc", "#0EA5E9") {
+            skipLobbyMusic()
+        }
+        musicNextIconView = nextBtn.iconView
+        row.addView(nextBtn.container)
+
+        val toggleBtn = makeDockButtonWithRef("btn_music_toggle", "Tắt nhạc", "#0284C7") {
+            toggleLobbyMusic()
+        }
+        musicToggleIconView = toggleBtn.iconView
+        musicToggleLabel = toggleBtn.labelView
+        musicToggleDot = toggleBtn.dotView
+        row.addView(toggleBtn.container)
+
+        row.addView(makeDockButton("btn_settings", "Cài đặt", "#2563EB") {
+            if (!isBusy) showSettingsDialog()
+        })
+
+        val socialBtn = makeDockButtonWithRef("btn_cloud", "Sao lưu", "#0EA5E9") {
+            if (!isBusy) {
+                HinaBackupUi.showVaultDialog(
+                    activity = this,
+                    onRestored = { reloadPrefsFromDisk() },
+                    onDismissRestore = { enableImmersiveMode() }
+                )
+            }
+        }
+        socialCloudDot = socialBtn.dotView
+        row.addView(socialBtn.container)
+
+        row.addView(makeDockButton("btn_folder", "Thư mục", "#1D4ED8") {
+            if (!isBusy) {
+                // Khong truyen EXTRA_GAME_DIR -> mo thang toan canh filesDir trong Hina Explorer
+                startActivity(Intent(this, GameFolderActivity::class.java))
+            }
+        })
+
+        val shopBtn = makeDockButtonWithRef("btn_mod_shop", "Mod Shop", "#0284C7") {
+            if (!isBusy) openModShopDialog()
+        }
+        modCountBadge = TextView(this).apply {
+            text = "0"
+            textSize = 7.5f
+            gravity = Gravity.CENTER
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.WHITE)
+            background = roundedBg("#0284C7", 8f, "#FFFFFF")
+            setPadding(dp(4), 0, dp(4), 0)
+            visibility = View.GONE
+        }
+        shopBtn.iconHolder.addView(modCountBadge, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, dp(14), Gravity.TOP or Gravity.END
+        ).apply { setMargins(0, -dp(2), -dp(4), 0) })
+        row.addView(shopBtn.container)
+
+        row.addView(makeDockButton("btn_pc", "Kết nối PC", "#0369A1") {
+            if (!isBusy) showRemotePcConnectDialog()
+        })
+
+        wrap.addView(row, matchParentParams())
+        return wrap
+    }
+
+    private data class DockButtonRefs(
+        val container: LinearLayout,
+        val iconHolder: FrameLayout,
+        val iconView: ImageView,
+        val labelView: TextView,
+        val dotView: View
+    )
+
+    private fun makeDockButton(iconKey: String, label: String, fallbackHex: String, onClick: () -> Unit): View {
+        return makeDockButtonWithRef(iconKey, label, fallbackHex, onClick).container
+    }
+
+    private fun makeDockButtonWithRef(
+        iconKey: String,
+        label: String,
+        fallbackHex: String,
+        onClick: () -> Unit
+    ): DockButtonRefs {
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+            clipChildren = false
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
+            setPadding(dp(1), 0, dp(1), dp(2))
+        }
+
+        val iconView = makeLoppyIconView(iconKey, 36, fallbackHex)
+        val dotView = View(this).apply {
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(Color.parseColor("#22C55E"))
+                setStroke(dp(1), Color.WHITE)
+            }
+            visibility = View.GONE
+        }
+
+        val iconHolder = FrameLayout(this).apply {
+            clipChildren = false
+            layoutParams = LinearLayout.LayoutParams(dp(40), dp(40))
+            addView(iconView, FrameLayout.LayoutParams(dp(36), dp(36), Gravity.CENTER))
+            addView(dotView, FrameLayout.LayoutParams(dp(9), dp(9), Gravity.TOP or Gravity.END).apply {
+                setMargins(0, dp(2), dp(1), 0)
+            })
+        }
+
+        val labelView = TextView(this).apply {
+            text = label
+            textSize = 9.2f
+            gravity = Gravity.CENTER
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.parseColor("#16325C"))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(1) }
+        }
+
+        container.addView(iconHolder)
+        container.addView(labelView)
+        ModManagerUi.attachPressAnim(container)
+        container.setOnClickListener { onClick() }
+        return DockButtonRefs(container, iconHolder, iconView, labelView, dotView)
+    }
+
+    // ────────── BOTTOM-RIGHT: Nut START (Campaign) ──────────
+    private fun buildCampaignStartButton(): FrameLayout {
+        val btn = FrameLayout(this).apply {
+            background = SkewCardDrawable(
+                fillColor = Color.parseColor("#0284C7"),
+                strokeColor = Color.parseColor("#E0F2FE"),
+                strokePx = dp(1.8f),
+                skewPx = dp(9).toFloat(),
+                cornerPx = dp(8).toFloat(),
+                gradientEndColor = Color.parseColor("#38BDF8")
+            )
+            elevation = dp(6).toFloat()
+            clipChildren = false
+        }
+
+        val inner = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(dp(8), dp(6), dp(8), dp(6))
+        }
+
+        inner.addView(makeLoppyIconView("btn_start", 38, "#FFFFFF").apply {
+            (layoutParams as LinearLayout.LayoutParams).bottomMargin = dp(3)
+        })
+
+        val labelStrip = TextView(this).apply {
+            text = "START"
+            textSize = 13f
+            letterSpacing = 0.1f
+            gravity = Gravity.CENTER
+            setTypeface(null, Typeface.BOLD_ITALIC)
+            setTextColor(Color.parseColor("#16325C"))
+            background = roundedBg("#F2FFFFFF", 5f, null)
+            setPadding(dp(10), dp(2), dp(10), dp(2))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        }
+        inner.addView(labelStrip)
+        btn.addView(inner, matchParentParams())
+
+        startStateDot = View(this).apply {
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(Color.parseColor("#FDE047"))
+                setStroke(dp(1.2f), Color.WHITE)
+            }
+        }
+        btn.addView(startStateDot, FrameLayout.LayoutParams(dp(10), dp(10), Gravity.TOP or Gravity.END).apply {
+            setMargins(0, dp(6), dp(8), 0)
+        })
+
+        ModManagerUi.attachPressAnim(btn)
+        btn.setOnClickListener {
+            if (!isBusy) showCampaignHubDialog()
+        }
+        return btn
+    }
+
+    // Hop thoai tam cho nut START (giao dien Campaign rieng se tach o buoc tiep theo)
+    private fun showCampaignHubDialog() {
+        val isMod = GamePrep.isModernProfile(selectedVersionId)
+        val packs = ModManagerUi.countResourcePacks(filesDir, isMod)
+        val worlds = ModManagerUi.countWorlds(filesDir, isMod)
+
+        lateinit var dialog: AlertDialog
+        val shell = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = roundedBg("#F5162C4A", 14f, "#7DD3FC")
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+        }
+
+        shell.addView(LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(10) }
+            addView(TextView(this@MainActivity).apply {
+                text = "CHỌN TRÒ CHƠI"
+                textSize = 15f
+                letterSpacing = 0.06f
+                setTypeface(null, Typeface.BOLD)
+                setTextColor(Color.parseColor("#7DD3FC"))
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            })
+            addView(TextView(this@MainActivity).apply {
+                text = cachedStateShort
+                textSize = 10f
+                setTypeface(null, Typeface.BOLD)
+                setTextColor(Color.parseColor(if (isLaunchReady) "#86EFAC" else "#FDE68A"))
+            })
+        })
+
+        // The Minecraft Java
+        val mcCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = roundedBg("#E61E3A5F", 11f, "#4ADE80")
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(8) }
+        }
+        val mcTitleRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(grassIcon().apply {
+                layoutParams = LinearLayout.LayoutParams(dp(20), dp(20)).apply { marginEnd = dp(7) }
+            })
+            addView(TextView(this@MainActivity).apply {
+                text = "Minecraft Java Edition"
+                textSize = 13.5f
+                setTypeface(null, Typeface.BOLD)
+                setTextColor(Color.WHITE)
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            })
+            dialogVerPill = TextView(this@MainActivity).apply {
+                text = shortVerLabel(selectedVersionId)
+                textSize = 10f
+                setTypeface(null, Typeface.BOLD)
+                setTextColor(Color.parseColor("#7DD3FC"))
+                background = roundedBg("#990B1220", 6f, "#38BDF8")
+                setPadding(dp(7), dp(2), dp(7), dp(2))
+            }
+            addView(dialogVerPill)
+        }
+        mcCard.addView(mcTitleRow)
+
+        dialogMcMainText = TextView(this).apply {
+            text = cachedPlayMain
+            textSize = 12f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.parseColor("#86EFAC"))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(4) }
+        }
+        dialogMcSubText = TextView(this).apply {
+            text = cachedPlaySub
+            textSize = 10.5f
+            setTextColor(Color.parseColor("#CBD5E1"))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(8) }
+        }
+        mcCard.addView(dialogMcMainText)
+        mcCard.addView(dialogMcSubText)
+
+        val mcBtns = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        mcBtns.addView(ModManagerUi.actionBtn(this, "VÀO GAME", "#16A34A", "#86EFAC") {
+            dialog.dismiss()
+            startPrepareAndLaunch(selectedVersionId, playerName, selectedRam)
+        }.apply { layoutParams = LinearLayout.LayoutParams(0, dp(36), 1.2f).apply { marginEnd = dp(6) } })
+        mcBtns.addView(ModManagerUi.actionBtn(this, "Phiên bản", "#0F2942", "#38BDF8") {
+            showVersionPickerDialog()
+        }.apply { layoutParams = LinearLayout.LayoutParams(0, dp(36), 0.9f).apply { marginEnd = dp(6) } })
+        mcBtns.addView(ModManagerUi.actionBtn(this, "Tài nguyên & Map", "#3B2F12", "#FBBF24") {
+            openPacksAndWorldsDialog()
+        }.apply { layoutParams = LinearLayout.LayoutParams(0, dp(36), 1.2f) })
+        mcCard.addView(mcBtns)
+
+        dialogPackPill = TextView(this).apply {
+            text = "Đang có: $packs gói tài nguyên • $worlds map • $selectedRam MB RAM"
+            textSize = 9.5f
+            setTextColor(Color.parseColor("#93C5FD"))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(6) }
+        }
+        mcCard.addView(dialogPackPill)
+        shell.addView(mcCard)
+
+        // Hang 2: PS1 & opsu!
+        val otherRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(10) }
+        }
+        otherRow.addView(ModManagerUi.actionBtn(this, "Giả lập PS1 (PCSX)", "#0369A1", "#7DD3FC") {
+            dialog.dismiss()
+            musicPlayer.onPause()
+            startActivity(Intent(this, RetroActivity::class.java))
+        }.apply { layoutParams = LinearLayout.LayoutParams(0, dp(42), 1f).apply { marginEnd = dp(8) } })
+
+        otherRow.addView(ModManagerUi.actionBtn(this, "Chơi opsu!", "#9D174D", "#F472B6") {
+            dialog.dismiss()
+            musicPlayer.onPause()
+            startActivity(Intent(this, OpsuActivity::class.java))
+        }.apply { layoutParams = LinearLayout.LayoutParams(0, dp(42), 1f) })
+        shell.addView(otherRow)
+
+        shell.addView(ModManagerUi.actionBtn(this, "ĐÓNG", "#334155", "#94A3B8") {
+            dialog.dismiss()
+        }.apply { layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(34)) })
+
+        val scrollWrap = ScrollView(this).apply { addView(shell) }
+        dialog = ModManagerUi.showStyledDialog(this, scrollWrap)
+        activeStartDialog = dialog
+        dialog.setOnDismissListener {
+            activeStartDialog = null
+            dialogMcMainText = null
+            dialogMcSubText = null
+            dialogVerPill = null
+            dialogPackPill = null
+            enableImmersiveMode()
+        }
+    }
+
+    // ────────── HOP THOAI RAM SLIDER (Thanh Pyroxene +) ──────────
+    private fun showRamSliderDialog() {
+        val (availMb, totalMb) = HinaAppStats.readDeviceRamMb(this)
+        val savedProg = prefs.getInt("ram_progress", 1).coerceAtLeast(0)
+        val maxProg = maxOf(savedProg, ((totalMb * 3 / 4) / 512 - 1).coerceIn(3, 15))
+        var pendingProg = savedProg
+
+        lateinit var dialog: AlertDialog
+        val shell = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = roundedBg("#F5FFFFFF", 14f, "#7DD3FC")
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+        }
+        shell.addView(TextView(this).apply {
+            text = "PHÂN BỔ RAM ỨNG DỤNG"
+            textSize = 14f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.parseColor("#16325C"))
+        })
+        shell.addView(TextView(this).apply {
+            text = "Thiết bị: còn trống $availMb MB / tổng $totalMb MB"
+            textSize = 11f
+            setTextColor(Color.parseColor("#475569"))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(2); bottomMargin = dp(10) }
+        })
+
+        val valLabel = TextView(this).apply {
+            text = "${(pendingProg + 1) * 512} MB"
+            textSize = 22f
+            gravity = Gravity.CENTER
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.parseColor("#0284C7"))
+        }
+        val hintLabel = TextView(this).apply {
+            text = ramHintText((pendingProg + 1) * 512, totalMb)
+            textSize = 10.5f
+            gravity = Gravity.CENTER
+            setTextColor(Color.parseColor("#64748B"))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(6) }
+        }
+        shell.addView(valLabel)
+        shell.addView(hintLabel)
+
+        val seek = SeekBar(this).apply {
+            max = maxProg
+            progress = pendingProg
+            progressTintList = ColorStateList.valueOf(Color.parseColor("#0284C7"))
+            thumbTintList = ColorStateList.valueOf(Color.parseColor("#0EA5E9"))
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                    pendingProg = progress
+                    val mb = (progress + 1) * 512
+                    valLabel.text = "$mb MB"
+                    hintLabel.text = ramHintText(mb, totalMb)
+                }
+                override fun onStartTrackingTouch(seekBar: SeekBar?) {}
+                override fun onStopTrackingTouch(seekBar: SeekBar?) {}
+            })
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(12) }
+        }
+        shell.addView(seek)
+
+        val btnRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        btnRow.addView(makeLightBtn("HỦY", "#F1F5F9", "#475569", "#CBD5E1") {
+            dialog.dismiss()
+        }.apply { layoutParams = LinearLayout.LayoutParams(0, dp(36), 1f).apply { marginEnd = dp(8) } })
+        btnRow.addView(makeLightBtn("LƯU RAM", "#0284C7", "#FFFFFF", "#7DD3FC") {
+            selectedRam = (pendingProg + 1) * 512
+            prefs.edit().putInt("ram_progress", pendingProg).apply()
+            ramPillText.text = "$selectedRam MB"
+            updateVersionUI()
+            dialog.dismiss()
+            Toast.makeText(this, "Đã đặt RAM: $selectedRam MB", Toast.LENGTH_SHORT).show()
+        }.apply { layoutParams = LinearLayout.LayoutParams(0, dp(36), 1.3f) })
+        shell.addView(btnRow)
+
+        dialog = AlertDialog.Builder(this).setView(shell).create().apply {
+            window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+            setOnDismissListener { enableImmersiveMode() }
+            show()
+        }
+    }
+
+    private fun ramHintText(mb: Int, totalMb: Int): String {
+        return when {
+            mb > totalMb * 0.7 -> "⚠ Khá sát giới hạn máy, dễ bị văng app!"
+            mb >= 1536 -> "Khuyến nghị tốt cho Fabric / Forge & mod nặng"
+            mb >= 1024 -> "Ổn định cho Minecraft thường & tác vụ nhẹ"
+            else -> "Tiết kiệm RAM (nên tăng lên ≥1024 MB nếu chơi mod)"
+        }
+    }
+
+    private fun showAppStatsDialog() {
+        val totalSec = HinaAppStats.getTotalSeconds(this)
+        val prog = HinaAppStats.computeLevelProgress(totalSec)
+        val (availMb, totalMb) = HinaAppStats.readDeviceRamMb(this)
+        val storageText = if (cachedStorageBytes >= 0L) HinaAppStats.formatBytes(cachedStorageBytes) else "Đang đo..."
+
+        lateinit var dialog: AlertDialog
+        val shell = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = roundedBg("#F5FFFFFF", 14f, "#7DD3FC")
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+        }
+        shell.addView(TextView(this).apply {
+            text = "THỐNG KÊ HINA STUDIO"
+            textSize = 14f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.parseColor("#16325C"))
+            setPadding(0, 0, 0, dp(8))
+        })
+        shell.addView(TextView(this).apply {
+            text = buildString {
+                appendLine("• Cấp độ: Lv. ${prog.level} (EXP ${prog.curExp}/${prog.nextExp})")
+                appendLine("• Tổng thời gian dùng: ${HinaAppStats.formatFullDuration(totalSec)}")
+                appendLine("• Số lần mở app: ${HinaAppStats.getLaunchCount(this@MainActivity)} lần")
+                appendLine("• Dung lượng nội bộ: $storageText")
+                append("• RAM app / trống máy: $selectedRam MB / $availMb MB (tổng $totalMb MB)")
+            }
+            textSize = 11.5f
+            setTextColor(Color.parseColor("#334155"))
+            setPadding(0, 0, 0, dp(12))
+        })
+        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        row.addView(makeLightBtn("Mở thư mục", "#E0F2FE", "#0369A1", "#7DD3FC") {
+            dialog.dismiss()
+            startActivity(Intent(this, GameFolderActivity::class.java))
+        }.apply { layoutParams = LinearLayout.LayoutParams(0, dp(36), 1.1f).apply { marginEnd = dp(8) } })
+        row.addView(makeLightBtn("Đóng", "#2B3E5C", "#FDE047", "#38BDF8") {
+            dialog.dismiss()
+        }.apply { layoutParams = LinearLayout.LayoutParams(0, dp(36), 1f) })
+        shell.addView(row)
+
+        dialog = AlertDialog.Builder(this).setView(shell).create().apply {
+            window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+            setOnDismissListener { enableImmersiveMode() }
+            show()
+        }
+    }
+
+    private fun showExitConfirmDialog() {
+        lateinit var dialog: AlertDialog
+        val shell = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = roundedBg("#F5FFFFFF", 14f, "#7DD3FC")
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+        }
+        shell.addView(TextView(this).apply {
+            text = "THOÁT HINA STUDIO?"
+            textSize = 14f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.parseColor("#16325C"))
+            setPadding(0, 0, 0, dp(6))
+        })
+        shell.addView(TextView(this).apply {
+            text = "Bạn muốn đóng hẳn ứng dụng hay tạm ẩn (Chờ)?"
+            textSize = 11.5f
+            setTextColor(Color.parseColor("#475569"))
+            setPadding(0, 0, 0, dp(12))
+        })
+        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        row.addView(makeLightBtn("Hủy", "#F1F5F9", "#475569", "#CBD5E1") {
+            dialog.dismiss()
+        }.apply { layoutParams = LinearLayout.LayoutParams(0, dp(36), 0.9f).apply { marginEnd = dp(6) } })
+        row.addView(makeLightBtn("Chờ", "#E0F2FE", "#0369A1", "#7DD3FC") {
+            dialog.dismiss()
+            finish()
+            @Suppress("DEPRECATION")
+            overridePendingTransition(android.R.anim.fade_in, android.R.anim.fade_out)
+        }.apply { layoutParams = LinearLayout.LayoutParams(0, dp(36), 0.9f).apply { marginEnd = dp(6) } })
+        row.addView(makeLightBtn("Thoát hẳn", "#EF4444", "#FFFFFF", "#DC2626") {
+            dialog.dismiss()
+            finishAffinity()
+        }.apply { layoutParams = LinearLayout.LayoutParams(0, dp(36), 1.1f) })
+        shell.addView(row)
+
+        dialog = AlertDialog.Builder(this).setView(shell).create().apply {
+            window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+            setOnDismissListener { enableImmersiveMode() }
+            show()
+        }
+    }
+
+    // ────────── CAC HAM TIEN ICH & ICON LOPPY_ICONS ──────────
+    private fun loadLoppyIconBitmap(baseName: String): Bitmap? {
+        iconCache[baseName]?.let { return it }
+        val exts = arrayOf("png", "webp", "jpg", "jpeg")
+        for (ext in exts) {
+            val path = "$ICON_FOLDER/$baseName.$ext"
+            try {
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                assets.open(path).use { BitmapFactory.decodeStream(it, null, bounds) }
+                if (bounds.outWidth <= 0 || bounds.outHeight <= 0) continue
+
+                var sample = 1
+                while (bounds.outWidth / sample > 256 || bounds.outHeight / sample > 256) {
+                    sample *= 2
+                }
+                assets.open(path).use { inp ->
+                    val bmp = BitmapFactory.decodeStream(inp, null, BitmapFactory.Options().apply { inSampleSize = sample })
+                    if (bmp != null) {
+                        iconCache[baseName] = bmp
+                        return bmp
+                    }
+                }
+            } catch (_: Exception) {}
+        }
+        return null
+    }
+
+    private fun makeLoppyIconView(iconKey: String, sizeDp: Int, fallbackHex: String): ImageView {
+        val bmp = loadLoppyIconBitmap(iconKey) ?: createFallbackBadgeBitmap(iconKey, fallbackHex)
+        return ImageView(this).apply {
+            setImageBitmap(bmp)
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            adjustViewBounds = true
+            layoutParams = LinearLayout.LayoutParams(dp(sizeDp), dp(sizeDp))
+        }
+    }
+
+    private fun createFallbackBadgeBitmap(key: String, accentHex: String): Bitmap {
+        val s = 96
+        val bmp = Bitmap.createBitmap(s, s, Bitmap.Config.ARGB_8888)
+        val c = Canvas(bmp)
+        val p = Paint(Paint.ANTI_ALIAS_FLAG)
+        val accent = Color.parseColor(accentHex)
+
+        if (key == "btn_start") {
+            p.color = Color.WHITE
+            val path = Path().apply {
+                moveTo(32f, 20f)
+                lineTo(74f, 48f)
+                lineTo(32f, 76f)
+                close()
+            }
+            c.drawPath(path, p)
+            return bmp
+        }
+
+        // Nen bo goc tron thanh lich de cho anh that trong assets/loppy_icons/
+        p.color = Color.argb(40, Color.red(accent), Color.green(accent), Color.blue(accent))
+        c.drawRoundRect(RectF(10f, 10f, 86f, 86f), 22f, 22f, p)
+
+        p.style = Paint.Style.STROKE
+        p.strokeWidth = 5f
+        p.color = accent
+        c.drawRoundRect(RectF(12f, 12f, 84f, 84f), 20f, 20f, p)
+
+        p.style = Paint.Style.FILL
+        val sym = when (key) {
+            "btn_wallpaper" -> "BG"
+            "btn_music_next" -> "»"
+            "btn_music_toggle" -> "♪"
+            "btn_settings" -> "⚙"
+            "btn_cloud" -> "☁"
+            "btn_folder" -> "[]"
+            "btn_mod_shop" -> "+"
+            "btn_pc" -> "PC"
+            "stat_time" -> "⏱"
+            "stat_storage" -> "DB"
+            "stat_ram" -> "RAM"
+            else -> "★"
+        }
+        val tp = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = accent
+            textAlign = Paint.Align.CENTER
+            textSize = if (sym.length >= 3) 22f else 34f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        }
+        val ty = s * 0.5f - (tp.descent() + tp.ascent()) * 0.5f
+        c.drawText(sym, s * 0.5f, ty, tp)
+        return bmp
+    }
+
+    private fun makeLightBtn(label: String, bgHex: String, fgHex: String, strokeHex: String, onClick: () -> Unit) =
+        Button(this).apply {
+            text = label
+            textSize = 11.5f
+            setTextColor(Color.parseColor(fgHex))
+            setTypeface(null, Typeface.BOLD)
+            background = roundedBg(bgHex, 8f, strokeHex)
+            backgroundTintList = null
+            minWidth = 0
+            minimumWidth = 0
+            setOnClickListener { onClick() }
+        }
+
+    private fun matchParentParams() = FrameLayout.LayoutParams(
+        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
+    )
+
+    // ────────── HIEU UNG VAO SANH & VONG DOI ──────────
+    private fun prepareLobbyOffscreen() {
+        lvCardView.alpha = 0f
+        lvCardView.translationX = -dp(48).toFloat()
+        statsRowView.alpha = 0f
+        statsRowView.translationY = -dp(26).toFloat()
+        topRightCapsule.alpha = 0f
+        topRightCapsule.translationY = -dp(26).toFloat()
+        comingSoonContainer.alpha = 0f
+        comingSoonContainer.translationX = -dp(40).toFloat()
+        musicWidget.alpha = 0f
+        musicWidget.translationY = dp(34).toFloat()
+        bottomDockWrap.alpha = 0f
+        bottomDockWrap.translationY = dp(48).toFloat()
+        startBtnView.alpha = 0f
+        startBtnView.translationX = dp(48).toFloat()
     }
 
     private fun playLobbyEntranceAnim() {
-        val interp = DecelerateInterpolator(2.3f)
-        val leftItems = mutableListOf<View>(profileStripView, playBox)
-        leftItems.addAll(menuRowViews)
-
-        for ((i, v) in leftItems.withIndex()) {
-            val targetAlpha = if (v === playBox && !playBox.isEnabled) 0.55f else 1f
-            v.animate()
-                .translationX(0f)
-                .alpha(targetAlpha)
-                .setStartDelay(i * 65L)
-                .setDuration(400L)
-                .setInterpolator(interp)
-                .start()
-        }
-
-        footerRowView.animate()
-            .translationY(0f)
-            .alpha(1f)
-            .setStartDelay(leftItems.size * 60L)
-            .setDuration(360L)
-            .setInterpolator(interp)
-            .start()
-
-        rightTitleGroup.animate()
-            .translationX(0f)
-            .alpha(1f)
-            .setStartDelay(130L)
-            .setDuration(460L)
-            .setInterpolator(interp)
-            .start()
-
-        topRightCornerView.animate()
-            .translationY(0f)
-            .alpha(1f)
-            .setStartDelay(100L)
-            .setDuration(400L)
-            .setInterpolator(interp)
-            .start()
+        val interp = DecelerateInterpolator(2.2f)
+        lvCardView.animate().translationX(0f).alpha(1f).setDuration(380L).setInterpolator(interp).start()
+        statsRowView.animate().translationY(0f).alpha(1f).setStartDelay(60L).setDuration(360L).setInterpolator(interp).start()
+        topRightCapsule.animate().translationY(0f).alpha(1f).setStartDelay(90L).setDuration(360L).setInterpolator(interp).start()
+        comingSoonContainer.animate().translationX(0f).alpha(1f).setStartDelay(120L).setDuration(400L).setInterpolator(interp).start()
+        musicWidget.animate().translationY(0f).alpha(1f).setStartDelay(150L).setDuration(420L).setInterpolator(interp).start()
+        bottomDockWrap.animate().translationY(0f).alpha(1f).setStartDelay(110L).setDuration(420L).setInterpolator(interp).start()
+        startBtnView.animate().translationX(0f).alpha(1f).setStartDelay(170L).setDuration(420L).setInterpolator(interp).start()
     }
 
     override fun onResume() {
         super.onResume()
         enableImmersiveMode()
+        sessionStartMs = System.currentTimeMillis()
+        uiHandler.removeCallbacks(statsTicker)
+        uiHandler.postDelayed(statsTicker, STATS_TICK_MS)
+
         musicPlayer.onResume()
         try {
             val mp = bgVideoPlayer
             if (mp != null && !mp.isPlaying) mp.start()
         } catch (_: Exception) {}
-        if (::modBadgeText.isInitialized) {
+        if (::ramPillText.isInitialized) {
             reloadPrefsFromDisk()
+            measureAppStorageAsync()
         }
     }
 
     override fun onPause() {
+        uiHandler.removeCallbacks(statsTicker)
+        flushSessionUsage()
         musicPlayer.onPause()
         try {
             val mp = bgVideoPlayer
@@ -279,461 +1467,118 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         uiHandler.removeCallbacksAndMessages(null)
+        flushSessionUsage()
         musicWidget.release()
         releaseVideoPlayer()
         musicPlayer.release()
         super.onDestroy()
     }
 
-    private fun buildLeftSidebar(): LinearLayout {
-        val scrim = GradientDrawable(
-            GradientDrawable.Orientation.LEFT_RIGHT,
-            intArrayOf(
-                Color.parseColor("#CC060B14"),
-                Color.parseColor("#A609111E"),
-                Color.parseColor("#0009111E")
-            )
-        )
-        leftSidebar = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            background = scrim
-            setPadding(dp(20), dp(14), dp(22), dp(12))
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 0.37f)
+    private fun flushSessionUsage() {
+        if (sessionStartMs <= 0L) return
+        val now = System.currentTimeMillis()
+        val deltaSec = (now - sessionStartMs) / 1000L
+        if (deltaSec > 0L) {
+            HinaAppStats.addUsageSeconds(this, deltaSec)
+            sessionStartMs = now
         }
-
-        defaultAvatarView = steveIcon()
-        customAvatarView = ImageView(this).apply {
-            scaleType = ImageView.ScaleType.FIT_XY
-            visibility = View.GONE
-        }
-        val avatarBox = FrameLayout(this).apply {
-            layoutParams = LinearLayout.LayoutParams(dp(26), dp(26)).apply { marginEnd = dp(8) }
-            addView(defaultAvatarView, FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
-            ))
-            addView(customAvatarView, FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
-            ))
-        }
-
-        profileNameText = mkText(playerName, 13.5f, "#FFFFFF", true)
-        profileMetaText = mkText("OFFLINE • $selectedRam MB RAM", 10f, "#86EFAC", true)
-        profileStripView = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            background = roundedBg("#550A1322", 10f, "#4D4ADE80")
-            setPadding(dp(8), dp(6), dp(10), dp(6))
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(12) }
-            addView(avatarBox)
-            addView(LinearLayout(this@MainActivity).apply {
-                orientation = LinearLayout.VERTICAL
-                addView(profileNameText)
-                addView(profileMetaText)
-            })
-            ModManagerUi.attachPressAnim(this)
-            setOnClickListener { if (!isBusy) showSettingsDialog() }
-        }
-        leftSidebar.addView(profileStripView)
-
-        playMainText = mkText("ĐANG TẢI...", 15.5f, "#FFFFFF", true).apply {
-            letterSpacing = 0.05f
-            setShadowLayer(5f, 0f, 2f, Color.parseColor("#DD000000"))
-        }
-        playSubText = mkText("Đang kết nối máy chủ Mojang", 10.5f, "#E2FBE8").apply {
-            setShadowLayer(4f, 0f, 1f, Color.parseColor("#CC000000"))
-        }
-        playBox = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(14), dp(10), dp(14), dp(10))
-            background = RippleDrawable(
-                ColorStateList.valueOf(Color.parseColor("#33FFFFFF")),
-                gradientBg(arrayOf("#5422C55E", "#4214532D"), 10f, GradientDrawable.Orientation.TOP_BOTTOM, "#7386EFAC"),
-                null
-            )
-            alpha = 0.55f
-            isEnabled = false
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(12) }
-            addView(playMainText)
-            addView(playSubText)
-            ModManagerUi.attachPressAnim(this)
-            setOnClickListener {
-                if (isBusy) return@setOnClickListener
-                startPrepareAndLaunch(selectedVersionId, playerName, selectedRam)
-            }
-        }
-        leftSidebar.addView(playBox)
-
-        val menuScroll = ScrollView(this).apply {
-            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f)
-            isVerticalScrollBarEnabled = false
-        }
-        val menuCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-
-        verBadgeText = makeSmallPill(shortVerLabel(selectedVersionId), "#38BDF8")
-        modBadgeText = makeSmallPill("0 mod", "#4ADE80")
-        packBadgeText = makeSmallPill("0 gói", "#FBBF24")
-        vaultBadgeText = makeSmallPill(
-            if (HinaBackupVault.getSession(this) != null) "Cloud" else "Két sắt",
-            "#7DD3FC"
-        )
-
-        menuRowViews.clear()
-        val rowVer = makeMenuRow("Phiên bản", verBadgeText) {
-            if (!isBusy) showVersionPickerDialog()
-        }
-        val rowPc = makeMenuRow("Kết nối PC", makeSmallPill("Remote", "#38BDF8")) {
-            if (!isBusy) showRemotePcConnectDialog()
-        }
-        val rowPs1 = makeMenuRow("Giả lập PS1", makeSmallPill("PCSX", "#38BDF8")) {
-            if (!isBusy) {
-                musicPlayer.onPause()
-                startActivity(Intent(this, RetroActivity::class.java))
-            }
-        }
-        val rowOpsu = makeMenuRow("Chơi opsu!", makeSmallPill("LWJGL", "#F472B6")) {
-            if (!isBusy) {
-                musicPlayer.onPause()
-                startActivity(Intent(this, OpsuActivity::class.java))
-            }
-        }
-        val rowMod = makeMenuRow("Hina Mod Shop", modBadgeText) {
-            if (!isBusy) {
-                val forgeReady = ForgeInstaller.isInstalled(filesDir)
-                val fabricReady = FabricInstaller.isInstalled(filesDir)
-                val modernNow = GamePrep.isModernProfile(selectedVersionId)
-                ModManagerUi.showModsDialog(
-                    ctx = this,
-                    filesDir = filesDir,
-                    isForgeInstalled = forgeReady,
-                    onOpenModrinth = {
-                        ModrinthBrowserUi.show(
-                            ctx = this,
-                            filesDir = filesDir,
-                            onModInstalled = {
-                                refreshBadges()
-                                updateVersionUI()
-                            },
-                            onDismissed = { enableImmersiveMode() }
-                        )
-                    },
-                    onPickMod = {
-                        pendingModernImport = modernNow
-                        openFilePicker("*/*", REQ_PICK_MOD)
-                    },
-                    onPickModpack = { openFilePicker("*/*", REQ_PICK_MODPACK) },
-                    onForgeAction = {
-                        if (ForgeInstaller.isInstalled(filesDir)) {
-                            selectVersion(ForgeInstaller.FORGE_VERSION_ID)
-                            Toast.makeText(this, "Đã chuyển sang Forge 1.12.2!", Toast.LENGTH_SHORT).show()
-                        } else {
-                            startInstallForge1122()
-                        }
-                    },
-                    onChanged = {
-                        refreshBadges()
-                        updateVersionUI()
-                    },
-                    isFabricInstalled = fabricReady,
-                    initialFabricMode = modernNow,
-                    onPickModForProfile = { isMod ->
-                        pendingModernImport = isMod
-                        openFilePicker("*/*", REQ_PICK_MOD)
-                    },
-                    onFabricAction = {
-                        if (FabricInstaller.isInstalled(filesDir)) {
-                            selectVersion(FabricInstaller.FABRIC_VERSION_ID)
-                            Toast.makeText(this, "Đã chuyển sang Fabric 1.20.1!", Toast.LENGTH_SHORT).show()
-                        } else {
-                            startInstallFabric1201()
-                        }
-                    },
-                    onDismissed = { enableImmersiveMode() }
-                )
-            }
-        }
-        val rowPack = makeMenuRow("Tài nguyên & Map", packBadgeText) {
-            if (!isBusy) {
-                val modernNow = GamePrep.isModernProfile(selectedVersionId)
-                ModManagerUi.showPacksAndWorldsDialog(
-                    ctx = this,
-                    filesDir = filesDir,
-                    onPickPack = {
-                        pendingModernImport = modernNow
-                        openFilePicker("*/*", REQ_PICK_PACK)
-                    },
-                    onImportWorld = {
-                        pendingModernImport = modernNow
-                        openFilePicker("*/*", REQ_IMPORT_WORLD)
-                    },
-                    onExportWorld = { worldDir ->
-                        pendingExportWorldDir = worldDir
-                        val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
-                            addCategory(Intent.CATEGORY_OPENABLE)
-                            type = "application/zip"
-                            putExtra(Intent.EXTRA_TITLE, "${worldDir.name}_backup.zip")
-                        }
-                        @Suppress("DEPRECATION")
-                        startActivityForResult(intent, REQ_EXPORT_WORLD)
-                    },
-                    onChanged = { refreshBadges() },
-                    onDismissed = { enableImmersiveMode() },
-                    initialModern = modernNow,
-                    onPickPackForProfile = { isMod ->
-                        pendingModernImport = isMod
-                        openFilePicker("*/*", REQ_PICK_PACK)
-                    },
-                    onImportWorldForProfile = { isMod ->
-                        pendingModernImport = isMod
-                        openFilePicker("*/*", REQ_IMPORT_WORLD)
-                    }
-                )
-            }
-        }
-        val rowFolder = makeMenuRow("Thư mục Game", makeSmallPill("Mở", "#38BDF8")) {
-            if (!isBusy) {
-                val targetDir = GamePrep.gameDirFor(filesDir, selectedVersionId).apply { mkdirs() }
-                startActivity(Intent(this, GameFolderActivity::class.java).apply {
-                    putExtra(GameFolderActivity.EXTRA_GAME_DIR, targetDir.absolutePath)
-                })
-            }
-        }
-        val rowVault = makeMenuRow("Sao lưu & Cloud", vaultBadgeText) {
-            if (!isBusy) {
-                HinaBackupUi.showVaultDialog(
-                    activity = this,
-                    onRestored = { reloadPrefsFromDisk() },
-                    onDismissRestore = { enableImmersiveMode() }
-                )
-            }
-        }
-        val rowSet = makeMenuRow("Cài đặt", null) {
-            if (!isBusy) showSettingsDialog()
-        }
-
-        menuRowViews.addAll(listOf(rowVer, rowPc, rowPs1, rowOpsu, rowMod, rowPack, rowFolder, rowVault, rowSet))
-        for (r in menuRowViews) menuCol.addView(r)
-
-        menuScroll.addView(menuCol)
-        leftSidebar.addView(menuScroll)
-
-        footerRowView = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(2), dp(8), 0, 0)
-            addView(makeFooterLink("LOG") {
-                val f = File(filesDir, "jvm_latest.log")
-                if (f.exists()) f.readLines().takeLast(60).forEach { HinaLogger.log("LAST", it) }
-                showConsoleDialog(this@MainActivity)
-            }.apply { layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f) })
-            addView(makeFooterLink("Chờ", "#7DD3FC") {
-                finish()
-                @Suppress("DEPRECATION")
-                overridePendingTransition(android.R.anim.fade_in, android.R.anim.fade_out)
-            }.apply { setPadding(dp(4), dp(4), dp(10), dp(4)) })
-            addView(makeFooterLink("Thoát", "#FCA5A5") { finishAffinity() })
-        }
-        leftSidebar.addView(footerRowView)
-
-        return leftSidebar
     }
 
-    private fun buildRightShowcase(): FrameLayout {
-        val rightArea = FrameLayout(this).apply {
-            clipChildren = false
-            clipToPadding = false
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 0.63f)
-            setPadding(dp(12), dp(14), dp(16), dp(12))
-        }
-
-        musicWidget = LobbyMusicWidget(this).apply {
-            layoutParams = LinearLayout.LayoutParams(dp(205), ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = dp(7)
-            }
-            onDiscClick = {
-                if (!musicPlayer.hasTracks()) {
-                    Toast.makeText(this@MainActivity, "Chưa có file nhạc trong assets/music/", Toast.LENGTH_SHORT).show()
-                } else {
-                    val muted = musicPlayer.toggleMute()
-                    prefs.edit().putBoolean("bgm_muted", muted).apply()
-                    refreshMusicBtnState()
-                }
-            }
-            onSkipClick = {
-                val trackName = musicPlayer.nextTrack()
-                if (trackName == null) {
-                    Toast.makeText(this@MainActivity, "Chưa có file nhạc trong assets/music/", Toast.LENGTH_SHORT).show()
-                } else {
-                    prefs.edit().putBoolean("bgm_muted", false).apply()
-                    refreshMusicBtnState()
-                }
-            }
-        }
-
-        val titleRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL or Gravity.END
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            )
-            addView(grassIcon().apply {
-                layoutParams = LinearLayout.LayoutParams(dp(19), dp(19)).apply { marginEnd = dp(7) }
-            })
-            addView(TextView(this@MainActivity).apply {
-                text = "Minecraft Java Edition"
-                textSize = 16.5f
-                setTextColor(Color.WHITE)
-                setTypeface(null, Typeface.BOLD)
-                setShadowLayer(8f, 0f, 2f, Color.parseColor("#EE000000"))
-            })
-        }
-
-        val accentBar = View(this).apply {
-            background = GradientDrawable(
-                GradientDrawable.Orientation.LEFT_RIGHT,
-                intArrayOf(Color.TRANSPARENT, Color.parseColor("#994ADE80"))
-            )
-            layoutParams = LinearLayout.LayoutParams(dp(205), dp(2)).apply {
-                topMargin = dp(3); bottomMargin = dp(3)
-            }
-        }
-
-        titleRow.addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
-            val tw = v.width
-            if (tw > 0) {
-                v.post {
-                    val mwLp = musicWidget.layoutParams
-                    if (mwLp != null && mwLp.width != tw) {
-                        mwLp.width = tw
-                        musicWidget.layoutParams = mwLp
-                    }
-                    val abLp = accentBar.layoutParams
-                    if (abLp != null && abLp.width != tw) {
-                        abLp.width = tw
-                        accentBar.layoutParams = abLp
-                    }
-                }
-            }
-        }
-
-        val subStamp = TextView(this).apply {
-            text = "HinaLauncher 4.0 • Java 8 / 17 / 21 / 25"
-            textSize = 11f
-            setTextColor(Color.parseColor("#FDE047"))
-            setTypeface(null, Typeface.BOLD)
-            setShadowLayer(6f, 0f, 1.5f, Color.parseColor("#EE000000"))
-        }
-
-        rightTitleGroup = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.END
-            clipChildren = false
-            addView(musicWidget)
-            addView(titleRow)
-            addView(accentBar)
-            addView(subStamp)
-        }
-        rightArea.addView(rightTitleGroup, FrameLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
-            Gravity.BOTTOM or Gravity.END
-        ))
-
-        statusText = mkText("Đang đồng bộ phiên bản...", 11.5f, "#E0F2FE").apply { maxLines = 1 }
-        progressBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
-            max = 100; progress = 0
-            progressTintList = ColorStateList.valueOf(Color.parseColor("#4ADE80"))
-            progressBackgroundTintList = ColorStateList.valueOf(Color.parseColor("#661E293B"))
-            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(6))
-                .apply { topMargin = dp(5) }
-        }
-        progressCard = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            background = roundedBg("#B8070D19", 12f, "#664ADE80")
-            setPadding(dp(12), dp(8), dp(12), dp(9))
-            visibility = View.GONE
-            addView(statusText)
-            addView(progressBar)
-        }
-        rightArea.addView(progressCard, FrameLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
-            Gravity.BOTTOM or Gravity.END
-        ).apply { setMargins(dp(16), 0, 0, dp(106)) })
-
-        return rightArea
+    private fun reloadPrefsFromDisk() {
+        playerName = prefs.getString("player", "Steve") ?: "Steve"
+        selectedRam = (prefs.getInt("ram_progress", 1) + 1) * 512
+        showSnapshots = prefs.getBoolean("show_snapshots", false)
+        selectedVersionId = prefs.getString("last_version", selectedVersionId) ?: selectedVersionId
+        if (::ramPillText.isInitialized) ramPillText.text = "$selectedRam MB"
+        refreshLevelAndTimeViews()
+        refreshCloudStateViews()
+        refreshLobbyAvatar()
+        refreshCustomWallpaper()
+        refreshBadges()
+        if (::startBtnView.isInitialized && !isBusy) updateVersionUI()
     }
 
-    private fun buildTopRightCorner(): LinearLayout {
-        musicBtn = makeTinySymbolBtn("♪") {
-            if (!musicPlayer.hasTracks()) {
-                Toast.makeText(this, "Chưa có file nhạc trong assets/music/", Toast.LENGTH_SHORT).show()
-                return@makeTinySymbolBtn
+    private fun refreshLevelAndTimeViews() {
+        val totalSec = HinaAppStats.getTotalSeconds(this)
+        val prog = HinaAppStats.computeLevelProgress(totalSec)
+        if (::levelNumText.isInitialized) levelNumText.text = prog.level.toString()
+        if (::expProgressBar.isInitialized) expProgressBar.progress = (prog.ratio * 1000f).toInt()
+        if (::expRatioText.isInitialized) expRatioText.text = "${prog.curExp}/${prog.nextExp}"
+        if (::timePillText.isInitialized) timePillText.text = HinaAppStats.formatCompactDuration(totalSec)
+    }
+
+    private fun refreshCloudStateViews() {
+        val linked = HinaBackupVault.getSession(this) != null
+        val dotHex = if (linked) "#4ADE80" else "#94A3B8"
+        cloudDotView.background = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(Color.parseColor(dotHex))
+        }
+        cloudStatusText.text = if (linked) "Cloud" else "Local"
+        cloudStatusText.setTextColor(Color.parseColor(if (linked) "#86EFAC" else "#CBD5E1"))
+        socialCloudDot.visibility = if (linked) View.VISIBLE else View.GONE
+    }
+
+    private fun measureAppStorageAsync(showToast: Boolean = false) {
+        if (isMeasuringStorage) return
+        isMeasuringStorage = true
+        Thread {
+            val bytes = HinaAppStats.computeAppStorageBytes(filesDir, cacheDir)
+            runOnUiThread {
+                isMeasuringStorage = false
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                cachedStorageBytes = bytes
+                val formatted = HinaAppStats.formatBytes(bytes)
+                storagePillText.text = formatted
+                if (showToast) {
+                    Toast.makeText(this, "Dung lượng ứng dụng: $formatted", Toast.LENGTH_SHORT).show()
+                }
             }
-            val muted = musicPlayer.toggleMute()
-            prefs.edit().putBoolean("bgm_muted", muted).apply()
+        }.start()
+    }
+
+    private fun toggleLobbyMusic() {
+        if (!musicPlayer.hasTracks()) {
+            Toast.makeText(this, "Chưa có file nhạc trong assets/music/", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val muted = musicPlayer.toggleMute()
+        prefs.edit().putBoolean("bgm_muted", muted).apply()
+        refreshMusicBtnState()
+    }
+
+    private fun skipLobbyMusic() {
+        val trackName = musicPlayer.nextTrack()
+        if (trackName == null) {
+            Toast.makeText(this, "Chưa có file nhạc trong assets/music/", Toast.LENGTH_SHORT).show()
+        } else {
+            prefs.edit().putBoolean("bgm_muted", false).apply()
             refreshMusicBtnState()
-        }
-        nextTrackBtn = makeTinySymbolBtn("»") {
-            val trackName = musicPlayer.nextTrack()
-            if (trackName == null) {
-                Toast.makeText(this, "Chưa có file nhạc trong assets/music/", Toast.LENGTH_SHORT).show()
-            } else {
-                prefs.edit().putBoolean("bgm_muted", false).apply()
-                refreshMusicBtnState()
-                Toast.makeText(this, "♪ $trackName", Toast.LENGTH_SHORT).show()
-            }
-        }
-        val bgBtn = makeTinySymbolBtn("◇") {
-            if (!isBusy) openBgMediaPicker()
-        }
-        hideUiBtn = makeTinySymbolBtn("−") {
-            uiHidden = !uiHidden
-            val vis = if (uiHidden) View.GONE else View.VISIBLE
-            leftSidebar.visibility = vis
-            rightTitleGroup.visibility = vis
-            topStateBadge.visibility = vis
-            bgBtn.visibility = vis
-            musicBtn.visibility = vis
-            nextTrackBtn.visibility = vis
-            hideUiBtn.text = if (uiHidden) "+" else "−"
-        }
-
-        val btnRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.END or Gravity.CENTER_VERTICAL
-            addView(musicBtn)
-            addView(nextTrackBtn)
-            addView(bgBtn)
-            addView(hideUiBtn)
-        }
-
-        topStateBadge = TextView(this).apply {
-            text = "○ Đang kết nối..."
-            textSize = 11f
-            setTextColor(Color.parseColor("#FDE68A"))
-            setTypeface(null, Typeface.BOLD)
-            setShadowLayer(6f, 0f, 1.5f, Color.parseColor("#EE000000"))
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(5) }
-        }
-
-        return LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.END
-            addView(btnRow)
-            addView(topStateBadge)
+            Toast.makeText(this, "♪ $trackName", Toast.LENGTH_SHORT).show()
         }
     }
 
     private fun refreshMusicBtnState() {
-        val active = musicPlayer.hasTracks() && !musicPlayer.isMuted
-        musicBtn.alpha = if (active) 1f else 0.45f
-        musicBtn.setTextColor(Color.parseColor(if (active) "#86EFAC" else "#94A3B8"))
-        nextTrackBtn.alpha = if (musicPlayer.hasTracks()) 0.9f else 0.4f
+        val hasTracks = musicPlayer.hasTracks()
+        val muted = musicPlayer.isMuted
+        val active = hasTracks && !muted
+
+        musicToggleIconView.alpha = if (active) 1f else 0.5f
+        val altMuted = if (muted) loadLoppyIconBitmap("btn_music_muted") else null
+        if (altMuted != null) {
+            musicToggleIconView.setImageBitmap(altMuted)
+        } else {
+            val normal = loadLoppyIconBitmap("btn_music_toggle") ?: createFallbackBadgeBitmap("btn_music_toggle", "#0284C7")
+            musicToggleIconView.setImageBitmap(normal)
+        }
+        musicToggleLabel.text = if (muted) "Bật nhạc" else "Tắt nhạc"
+        musicToggleDot.visibility = if (hasTracks) View.VISIBLE else View.GONE
+        musicToggleDot.background = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(Color.parseColor(if (active) "#22C55E" else "#EF4444"))
+            setStroke(dp(1), Color.WHITE)
+        }
+        musicNextIconView.alpha = if (hasTracks) 1f else 0.45f
     }
 
     private fun refreshLobbyAvatar() {
@@ -749,70 +1594,96 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun makeTinySymbolBtn(symbol: String, onClick: () -> Unit) = TextView(this).apply {
-        text = symbol
-        textSize = 13f
-        gravity = Gravity.CENTER
-        setTextColor(Color.parseColor("#E2E8F0"))
-        setTypeface(null, Typeface.BOLD)
-        background = RippleDrawable(
-            ColorStateList.valueOf(Color.parseColor("#44FFFFFF")),
-            roundedBg("#660B1220", 7f, "#4DCBD5E1"),
-            null
+    // ────────── CAC LUONG CHUC NANG GIU NGUYEN TU BAN CU ──────────
+    private fun openModShopDialog() {
+        val forgeReady = ForgeInstaller.isInstalled(filesDir)
+        val fabricReady = FabricInstaller.isInstalled(filesDir)
+        val modernNow = GamePrep.isModernProfile(selectedVersionId)
+        ModManagerUi.showModsDialog(
+            ctx = this,
+            filesDir = filesDir,
+            isForgeInstalled = forgeReady,
+            onOpenModrinth = {
+                ModrinthBrowserUi.show(
+                    ctx = this,
+                    filesDir = filesDir,
+                    onModInstalled = {
+                        refreshBadges()
+                        updateVersionUI()
+                    },
+                    onDismissed = { enableImmersiveMode() }
+                )
+            },
+            onPickMod = {
+                pendingModernImport = modernNow
+                openFilePicker("*/*", REQ_PICK_MOD)
+            },
+            onPickModpack = { openFilePicker("*/*", REQ_PICK_MODPACK) },
+            onForgeAction = {
+                if (ForgeInstaller.isInstalled(filesDir)) {
+                    selectVersion(ForgeInstaller.FORGE_VERSION_ID)
+                    Toast.makeText(this, "Đã chuyển sang Forge 1.12.2!", Toast.LENGTH_SHORT).show()
+                } else {
+                    startInstallForge1122()
+                }
+            },
+            onChanged = {
+                refreshBadges()
+                updateVersionUI()
+            },
+            isFabricInstalled = fabricReady,
+            initialFabricMode = modernNow,
+            onPickModForProfile = { isMod ->
+                pendingModernImport = isMod
+                openFilePicker("*/*", REQ_PICK_MOD)
+            },
+            onFabricAction = {
+                if (FabricInstaller.isInstalled(filesDir)) {
+                    selectVersion(FabricInstaller.FABRIC_VERSION_ID)
+                    Toast.makeText(this, "Đã chuyển sang Fabric 1.20.1!", Toast.LENGTH_SHORT).show()
+                } else {
+                    startInstallFabric1201()
+                }
+            },
+            onDismissed = { enableImmersiveMode() }
         )
-        layoutParams = LinearLayout.LayoutParams(dp(26), dp(26)).apply { marginStart = dp(5) }
-        ModManagerUi.attachPressAnim(this)
-        setOnClickListener { onClick() }
     }
 
-    private fun makeMenuRow(title: String, pill: TextView?, onClick: () -> Unit): LinearLayout {
-        val bar = View(this).apply {
-            background = roundedBg("#4ADE80", 2f, "#4ADE80")
-            layoutParams = LinearLayout.LayoutParams(dp(3), dp(16)).apply { marginEnd = dp(10) }
-        }
-        val tv = TextView(this).apply {
-            text = title
-            textSize = 14.5f
-            setTextColor(Color.WHITE)
-            setTypeface(null, Typeface.BOLD)
-            setShadowLayer(6f, 0f, 2f, Color.parseColor("#DD000000"))
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        }
-        return LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(6), dp(8), dp(8), dp(8))
-            background = RippleDrawable(
-                ColorStateList.valueOf(Color.parseColor("#33FFFFFF")),
-                roundedBg("#00000000", 8f, "#00000000"),
-                roundedBg("#44FFFFFF", 8f, "#00000000")
-            )
-            addView(bar)
-            addView(tv)
-            if (pill != null) addView(pill)
-            ModManagerUi.attachPressAnim(this)
-            setOnClickListener { onClick() }
-        }
-    }
-
-    private fun makeSmallPill(text: String, strokeHex: String) = TextView(this).apply {
-        this.text = text
-        textSize = 10f
-        setTextColor(Color.WHITE)
-        setTypeface(null, Typeface.BOLD)
-        background = roundedBg("#730B1220", 7f, strokeHex)
-        setPadding(dp(7), dp(2), dp(7), dp(2))
-    }
-
-    private fun makeFooterLink(text: String, colorHex: String = "#E2E8F0", onClick: () -> Unit) = TextView(this).apply {
-        this.text = text
-        textSize = 12f
-        setTextColor(Color.parseColor(colorHex))
-        setTypeface(null, Typeface.BOLD)
-        setShadowLayer(4f, 0f, 1f, Color.BLACK)
-        setPadding(dp(4), dp(4), dp(4), dp(4))
-        ModManagerUi.attachPressAnim(this)
-        setOnClickListener { onClick() }
+    private fun openPacksAndWorldsDialog() {
+        val modernNow = GamePrep.isModernProfile(selectedVersionId)
+        ModManagerUi.showPacksAndWorldsDialog(
+            ctx = this,
+            filesDir = filesDir,
+            onPickPack = {
+                pendingModernImport = modernNow
+                openFilePicker("*/*", REQ_PICK_PACK)
+            },
+            onImportWorld = {
+                pendingModernImport = modernNow
+                openFilePicker("*/*", REQ_IMPORT_WORLD)
+            },
+            onExportWorld = { worldDir ->
+                pendingExportWorldDir = worldDir
+                val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                    type = "application/zip"
+                    putExtra(Intent.EXTRA_TITLE, "${worldDir.name}_backup.zip")
+                }
+                @Suppress("DEPRECATION")
+                startActivityForResult(intent, REQ_EXPORT_WORLD)
+            },
+            onChanged = { refreshBadges() },
+            onDismissed = { enableImmersiveMode() },
+            initialModern = modernNow,
+            onPickPackForProfile = { isMod ->
+                pendingModernImport = isMod
+                openFilePicker("*/*", REQ_PICK_PACK)
+            },
+            onImportWorldForProfile = { isMod ->
+                pendingModernImport = isMod
+                openFilePicker("*/*", REQ_IMPORT_WORLD)
+            }
+        )
     }
 
     private fun shortVerLabel(id: String): String {
@@ -831,7 +1702,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showRemotePcConnectDialog() {
-        lateinit var dialog: android.app.AlertDialog
+        lateinit var dialog: AlertDialog
         val savedHost = prefs.getString("pc_host", "192.168.1.10") ?: "192.168.1.10"
         val savedPort = prefs.getInt("pc_port", 8765)
         val savedPin = prefs.getString("pc_pin", "1234") ?: "1234"
@@ -845,7 +1716,6 @@ class MainActivity : AppCompatActivity() {
             setPadding(dp(10), dp(8), dp(10), dp(8))
             isSingleLine = true
         }
-
         val portInput = EditText(this).apply {
             setText(savedPort.toString())
             hint = "Cổng (8765)"
@@ -856,7 +1726,6 @@ class MainActivity : AppCompatActivity() {
             setPadding(dp(10), dp(8), dp(10), dp(8))
             isSingleLine = true
         }
-
         val pinInput = EditText(this).apply {
             setText(savedPin)
             hint = "Mã PIN (1234)"
@@ -936,8 +1805,14 @@ class MainActivity : AppCompatActivity() {
                 selectVersion(chosenId)
             },
             onDismissed = { enableImmersiveMode() },
-            onInstallFabric1201 = { startInstallFabric1201() },
-            onInstallForge1122 = { startInstallForge1122() }
+            onInstallFabric1201 = {
+                activeStartDialog?.dismiss()
+                startInstallFabric1201()
+            },
+            onInstallForge1122 = {
+                activeStartDialog?.dismiss()
+                startInstallForge1122()
+            }
         )
     }
 
@@ -980,15 +1855,15 @@ class MainActivity : AppCompatActivity() {
                     .putInt("ram_progress", newRamProg)
                     .putInt("bgm_volume", newVol)
                     .apply()
-                profileNameText.text = playerName
-                profileMetaText.text = "OFFLINE • $selectedRam MB RAM"
+                ramPillText.text = "$selectedRam MB"
+                updateVersionUI()
             },
             onDismissed = { enableImmersiveMode() }
         )
     }
 
     private fun showModpackImportConfirm(uri: Uri) {
-        lateinit var dialog: android.app.AlertDialog
+        lateinit var dialog: AlertDialog
         val existingCount = ModManagerUi.countTotalMods(filesDir, isModern = false)
         val desc = if (existingCount > 0) {
             "Hiện đang có $existingCount mod. Bạn muốn xóa mod cũ để tránh xung đột hay gộp thêm?"
@@ -1027,7 +1902,7 @@ class MainActivity : AppCompatActivity() {
     private fun startImportModpack(uri: Uri, clearOldMods: Boolean) {
         isBusy = true
         setPlayEnabled(false)
-        progressCard.visibility = View.VISIBLE
+        if (!uiHidden) progressCard.visibility = View.VISIBLE
         progressBar.progress = 0
         statusText.text = "Đang xử lý tệp Modpack..."
 
@@ -1059,7 +1934,7 @@ class MainActivity : AppCompatActivity() {
     private fun startImportWorld(uri: Uri, isModern: Boolean) {
         isBusy = true
         setPlayEnabled(false)
-        progressCard.visibility = View.VISIBLE
+        if (!uiHidden) progressCard.visibility = View.VISIBLE
         progressBar.progress = 0
         statusText.text = "Đang nhập thế giới (.zip)..."
 
@@ -1090,7 +1965,7 @@ class MainActivity : AppCompatActivity() {
     private fun startExportWorld(worldDir: File, destUri: Uri) {
         isBusy = true
         setPlayEnabled(false)
-        progressCard.visibility = View.VISIBLE
+        if (!uiHidden) progressCard.visibility = View.VISIBLE
         progressBar.progress = 0
         statusText.text = "Đang sao lưu thế giới ${worldDir.name}..."
 
@@ -1117,7 +1992,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showModpackResultDialog(res: ModpackImporter.ImportResult) {
-        lateinit var dialog: android.app.AlertDialog
+        lateinit var dialog: AlertDialog
         val sb = StringBuilder()
         sb.append("Gói: ${res.packName}\n")
         if (!res.mcVersion.isNullOrBlank()) sb.append("Phiên bản gói: Minecraft ${res.mcVersion}\n")
@@ -1127,9 +2002,7 @@ class MainActivity : AppCompatActivity() {
         if (!res.mcVersion.isNullOrBlank() && res.mcVersion != "1.12.2") {
             sb.append("\n⚠ Gói này dành cho Minecraft ${res.mcVersion}, có thể không tương thích với Forge 1.12.2.\n")
         }
-        if (!res.note.isNullOrBlank()) {
-            sb.append("\n${res.note}\n")
-        }
+        if (!res.note.isNullOrBlank()) sb.append("\n${res.note}\n")
 
         val root = ModManagerUi.dialogShell(this, "NHẬP MODPACK HOÀN TẤT", "#4ADE80").apply {
             addView(ScrollView(this@MainActivity).apply {
@@ -1210,6 +2083,7 @@ class MainActivity : AppCompatActivity() {
                     }
                     prefs.edit().putString("bg_type", if (isVid) "video" else "image").apply()
                     refreshCustomWallpaper()
+                    measureAppStorageAsync()
                     Toast.makeText(
                         this@MainActivity,
                         if (isVid) "Đã bật hình nền Video động!" else "Đã đổi ảnh nền sảnh!",
@@ -1242,30 +2116,26 @@ class MainActivity : AppCompatActivity() {
                     HinaLogger.log("MOD", "Đã thêm mod (${if (isMod) "1.20.1 Fabric" else "1.12.2 Forge"}): ${saved.name}")
                     refreshBadges()
                     updateVersionUI()
+                    measureAppStorageAsync()
                     Toast.makeText(this, "Đã cài mod (${if (isMod) "Fabric 1.20.1" else "Forge 1.12.2"}): ${saved.name}", Toast.LENGTH_SHORT).show()
                 }
-                REQ_PICK_MODPACK -> {
-                    showModpackImportConfirm(uri)
-                }
+                REQ_PICK_MODPACK -> showModpackImportConfirm(uri)
                 REQ_PICK_PACK -> {
                     val isMod = pendingModernImport
                     val saved = ModManagerUi.importFileFromUri(this, uri, ModManagerUi.packsDir(filesDir, isMod), ".zip", "pack")
                     HinaLogger.log("PACK", "Đã thêm Resource Pack: ${saved.name}")
                     refreshBadges()
+                    measureAppStorageAsync()
                     Toast.makeText(this, "Đã thêm gói tài nguyên: ${saved.name}", Toast.LENGTH_SHORT).show()
                 }
-                REQ_PICK_BG -> {
-                    importBackgroundMedia(uri)
-                }
+                REQ_PICK_BG -> importBackgroundMedia(uri)
                 REQ_PICK_SKIN -> {
                     SkinAndWorldManager.installSkinFromUri(this, filesDir, uri)
                     refreshLobbyAvatar()
                     refreshBadges()
                     Toast.makeText(this, "Đã đổi Skin Offline cho cả 1.12.2 & 1.20.1!", Toast.LENGTH_LONG).show()
                 }
-                REQ_IMPORT_WORLD -> {
-                    startImportWorld(uri, pendingModernImport)
-                }
+                REQ_IMPORT_WORLD -> startImportWorld(uri, pendingModernImport)
                 REQ_EXPORT_WORLD -> {
                     val wDir = pendingExportWorldDir
                     pendingExportWorldDir = null
@@ -1391,12 +2261,12 @@ class MainActivity : AppCompatActivity() {
     private fun refreshBadges() {
         val isMod = GamePrep.isModernProfile(selectedVersionId)
         val activeMods = ModManagerUi.countActiveMods(filesDir, isMod)
-        val totalMods = ModManagerUi.countTotalMods(filesDir, isMod)
-        modBadgeText.text = if (totalMods == activeMods) "$activeMods mod" else "$activeMods/$totalMods mod"
+        modCountBadge.text = if (activeMods > 99) "99+" else activeMods.toString()
+        modCountBadge.visibility = if (activeMods > 0) View.VISIBLE else View.GONE
 
         val packs = ModManagerUi.countResourcePacks(filesDir, isMod)
         val worlds = ModManagerUi.countWorlds(filesDir, isMod)
-        packBadgeText.text = "${packs} gói • ${worlds} map"
+        dialogPackPill?.text = "Đang có: $packs gói tài nguyên • $worlds map • $selectedRam MB RAM"
     }
 
     private fun loadVersions() {
@@ -1405,7 +2275,8 @@ class MainActivity : AppCompatActivity() {
                 val loaded = LauncherNet.fetchVersions()
                 HinaLogger.log("NET", "Đã đồng bộ ${loaded.size} phiên bản từ Mojang.")
                 runOnUiThread {
-                    allVersions.clear(); allVersions.addAll(loaded)
+                    allVersions.clear()
+                    allVersions.addAll(loaded)
                     val isForgeSel = selectedVersionId == ForgeInstaller.FORGE_VERSION_ID && ForgeInstaller.isInstalled(filesDir)
                     val isFabricSel = selectedVersionId == FabricInstaller.FABRIC_VERSION_ID && FabricInstaller.isInstalled(filesDir)
                     if (!isForgeSel && !isFabricSel && allVersions.none { it.id == selectedVersionId }) {
@@ -1426,12 +2297,13 @@ class MainActivity : AppCompatActivity() {
                         setPlayEnabled(true)
                         refreshBadges()
                         updateVersionUI()
-                        topStateBadge.text = "● Offline • ${shortVerLabel(selectedVersionId)}"
+                        cachedStateShort = "Offline • ${shortVerLabel(selectedVersionId)}"
                     } else {
-                        topStateBadge.text = "✕ Mất kết nối mạng"
-                        topStateBadge.setTextColor(Color.parseColor("#FCA5A5"))
-                        playMainText.text = "LỖI MẠNG"
-                        playSubText.text = "Kiểm tra Internet rồi mở lại app"
+                        isLaunchReady = false
+                        cachedStateShort = "Mất mạng"
+                        cachedPlayMain = "LỖI MẠNG"
+                        cachedPlaySub = "Kiểm tra Internet rồi mở lại app"
+                        syncStartDialogAndDot("#FCA5A5")
                     }
                 }
             }
@@ -1441,7 +2313,6 @@ class MainActivity : AppCompatActivity() {
     private fun updateVersionUI() {
         val id = selectedVersionId
         val label = shortVerLabel(id)
-        verBadgeText.text = label
         val isForge = id == ForgeInstaller.FORGE_VERSION_ID
         val isFabric = id == FabricInstaller.FABRIC_VERSION_ID
         val isModProfile = GamePrep.isModernProfile(id)
@@ -1456,50 +2327,70 @@ class MainActivity : AppCompatActivity() {
         val hasAssets = AssetDownloader.isReadyMarker(filesDir, id)
         val jar = File(filesDir, "versions/$id/$id.jar")
 
+        val dotHex: String
         when {
             readyLibs > 0 && hasJre && hasAssets -> {
-                playMainText.text = "▶ VÀO GAME"
-                playSubText.text = when {
+                isLaunchReady = true
+                cachedPlayMain = "▶ VÀO GAME"
+                cachedPlaySub = when {
                     isFabric -> "$label • ${ModManagerUi.countActiveMods(filesDir, true)} mod • Java 17"
                     isForge -> "$label • ${ModManagerUi.countActiveMods(filesDir, false)} mod • Java 8"
                     else -> "Minecraft $id • Java $jreSlot • Đủ âm thanh"
                 }
-                topStateBadge.text = "● Sẵn sàng • $label"
-                topStateBadge.setTextColor(Color.parseColor("#86EFAC"))
+                cachedStateShort = "Sẵn sàng • $label"
+                dotHex = "#4ADE80"
             }
             readyLibs > 0 && hasJre -> {
-                playMainText.text = "⬇ TẢI ASSETS & CHƠI"
-                playSubText.text = "$label • Cần tải âm thanh & ngôn ngữ"
-                topStateBadge.text = "◐ Thiếu Assets • $label"
-                topStateBadge.setTextColor(Color.parseColor("#93C5FD"))
+                isLaunchReady = false
+                cachedPlayMain = "⬇ TẢI ASSETS & CHƠI"
+                cachedPlaySub = "$label • Cần tải âm thanh & ngôn ngữ"
+                cachedStateShort = "Thiếu Assets • $label"
+                dotHex = "#38BDF8"
             }
             readyLibs > 0 -> {
-                playMainText.text = "⚙ CÀI JAVA $jreSlot & CHƠI"
-                playSubText.text = if (jreSlot >= 17) {
+                isLaunchReady = false
+                cachedPlayMain = "⚙ CÀI JAVA $jreSlot & CHƠI"
+                cachedPlaySub = if (jreSlot >= 17) {
                     "$label • Tự tải OpenJDK $jreSlot ARM64 (1 lần đầu)"
                 } else {
                     "$label • Sẵn sàng bung OpenJDK 8"
                 }
-                topStateBadge.text = "◐ Cần JRE $jreSlot • $label"
-                topStateBadge.setTextColor(Color.parseColor("#93C5FD"))
+                cachedStateShort = "Cần JRE $jreSlot • $label"
+                dotHex = "#38BDF8"
             }
             !isForge && !isFabric && jar.exists() && jar.length() > 1048576L -> {
+                isLaunchReady = false
                 val mb = String.format(Locale.US, "%.1f", jar.length() / 1048576.0)
-                playMainText.text = "⬇ TẢI & CHƠI"
-                playSubText.text = "Minecraft $id • Đã có lõi ($mb MB) • Java $jreSlot"
-                topStateBadge.text = "◐ Thiếu thư viện • $id"
-                topStateBadge.setTextColor(Color.parseColor("#93C5FD"))
+                cachedPlayMain = "⬇ TẢI & CHƠI"
+                cachedPlaySub = "Minecraft $id • Đã có lõi ($mb MB) • Java $jreSlot"
+                cachedStateShort = "Thiếu thư viện • $id"
+                dotHex = "#38BDF8"
             }
             else -> {
-                playMainText.text = "⬇ TẢI & CHƠI"
-                playSubText.text = "$label • Chưa tải về máy (Java $jreSlot)"
-                topStateBadge.text = "○ Chưa tải • $label"
-                topStateBadge.setTextColor(Color.parseColor("#FDE68A"))
+                isLaunchReady = false
+                cachedPlayMain = "⬇ TẢI & CHƠI"
+                cachedPlaySub = "$label • Chưa tải về máy (Java $jreSlot)"
+                cachedStateShort = "Chưa tải • $label"
+                dotHex = "#FDE047"
             }
         }
         if (isModProfile && selectedRam < 1536) {
-            playSubText.text = "${playSubText.text} • Nên đặt RAM ≥ 1536MB"
+            cachedPlaySub = "$cachedPlaySub • Nên đặt RAM ≥ 1536MB"
         }
+        syncStartDialogAndDot(dotHex)
+    }
+
+    private fun syncStartDialogAndDot(dotHex: String) {
+        startStateDot.background = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(Color.parseColor(dotHex))
+            setStroke(dp(1.2f), Color.WHITE)
+        }
+        dialogVerPill?.text = shortVerLabel(selectedVersionId)
+        dialogMcMainText?.text = cachedPlayMain
+        dialogMcSubText?.text = cachedPlaySub
+        val isMod = GamePrep.isModernProfile(selectedVersionId)
+        dialogPackPill?.text = "Đang có: ${ModManagerUi.countResourcePacks(filesDir, isMod)} gói tài nguyên • ${ModManagerUi.countWorlds(filesDir, isMod)} map • $selectedRam MB RAM"
     }
 
     private fun startInstallForge1122() {
@@ -1510,7 +2401,7 @@ class MainActivity : AppCompatActivity() {
         }
         isBusy = true
         setPlayEnabled(false)
-        progressCard.visibility = View.VISIBLE
+        if (!uiHidden) progressCard.visibility = View.VISIBLE
         progressBar.progress = 0
         statusText.text = "Bắt đầu cài đặt Forge 1.12.2..."
 
@@ -1545,7 +2436,7 @@ class MainActivity : AppCompatActivity() {
         }
         isBusy = true
         setPlayEnabled(false)
-        progressCard.visibility = View.VISIBLE
+        if (!uiHidden) progressCard.visibility = View.VISIBLE
         progressBar.progress = 0
         statusText.text = "Bắt đầu cài đặt Fabric 1.20.1..."
 
@@ -1575,7 +2466,7 @@ class MainActivity : AppCompatActivity() {
     private fun startPrepareAndLaunch(versionId: String, player: String, ramMb: Int) {
         isBusy = true
         setPlayEnabled(false)
-        progressCard.visibility = View.VISIBLE
+        if (!uiHidden) progressCard.visibility = View.VISIBLE
         progressBar.progress = 0
         statusText.text = "Đang chuẩn bị ${shortVerLabel(versionId)}..."
 
@@ -1658,15 +2549,165 @@ class MainActivity : AppCompatActivity() {
         if (hideProgress) progressCard.visibility = View.GONE
         refreshBadges()
         updateVersionUI()
+        measureAppStorageAsync()
     }
 
     private fun setPlayEnabled(enabled: Boolean) {
-        playBox.isEnabled = enabled
-        playBox.alpha = if (enabled) 1f else 0.55f
+        startBtnView.isEnabled = enabled
+        startBtnView.alpha = if (enabled) 1f else 0.65f
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         if (hasFocus) enableImmersiveMode()
+    }
+
+    // ────────── DRAWABLE NGHIENG KIEU BLUE ARCHIVE ──────────
+    private class SkewCardDrawable(
+        private val fillColor: Int,
+        private val strokeColor: Int,
+        private val strokePx: Int,
+        private val skewPx: Float,
+        private val cornerPx: Float,
+        private val gradientEndColor: Int? = null
+    ) : Drawable() {
+        private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+        private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            color = strokeColor
+            strokeWidth = strokePx.toFloat()
+        }
+        private val path = Path()
+        private var lastW = 0f
+
+        override fun draw(canvas: Canvas) {
+            val b = bounds
+            val w = b.width().toFloat()
+            val h = b.height().toFloat()
+            if (w <= 4f || h <= 4f) return
+
+            val inset = strokePx * 0.6f
+            val sk = skewPx.coerceAtMost(w * 0.25f)
+            val l = b.left + inset
+            val t = b.top + inset
+            val r = b.right - inset
+            val bt = b.bottom - inset
+
+            path.reset()
+            path.moveTo(l + sk, t)
+            path.lineTo(r, t)
+            path.lineTo(r - sk, bt)
+            path.lineTo(l, bt)
+            path.close()
+
+            if (gradientEndColor != null && w != lastW) {
+                lastW = w
+                fillPaint.shader = LinearGradient(
+                    l, t, r, bt,
+                    fillColor, gradientEndColor,
+                    Shader.TileMode.CLAMP
+                )
+            } else if (gradientEndColor == null) {
+                fillPaint.shader = null
+                fillPaint.color = fillColor
+            }
+
+            canvas.drawPath(path, fillPaint)
+            if (strokePx > 0) canvas.drawPath(path, strokePaint)
+        }
+
+        override fun setAlpha(alpha: Int) {
+            fillPaint.alpha = alpha
+            strokePaint.alpha = alpha
+            invalidateSelf()
+        }
+
+        override fun setColorFilter(colorFilter: ColorFilter?) {
+            fillPaint.colorFilter = colorFilter
+            strokePaint.colorFilter = colorFilter
+            invalidateSelf()
+        }
+
+        @Deprecated("Deprecated in Java")
+        override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
+    }
+
+    // ────────── 3 ICON TOI GIAN GOC TREN PHAI (CANVAS) ──────────
+    private enum class MinimalIconType {
+        MAIL_LOG, GRID_HIDE, EYE_RESTORE, EXIT_POWER
+    }
+
+    private class MinimalIconView(context: Context, private var type: MinimalIconType) : View(context) {
+        private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
+        }
+        private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+        }
+        private val rect = RectF()
+        private val path = Path()
+
+        fun setType(newType: MinimalIconType) {
+            type = newType
+            invalidate()
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            super.onDraw(canvas)
+            val w = width.toFloat()
+            val h = height.toFloat()
+            if (w <= 2f || h <= 2f) return
+            val s = minOf(w, h)
+            val navy = Color.parseColor("#2B466F")
+            val red = Color.parseColor("#DC2626")
+
+            when (type) {
+                MinimalIconType.MAIL_LOG -> {
+                    strokePaint.color = navy
+                    strokePaint.strokeWidth = s * 0.1f
+                    rect.set(s * 0.1f, s * 0.22f, s * 0.9f, s * 0.78f)
+                    canvas.drawRoundRect(rect, s * 0.08f, s * 0.08f, strokePaint)
+                    path.reset()
+                    path.moveTo(s * 0.12f, s * 0.26f)
+                    path.lineTo(s * 0.5f, s * 0.55f)
+                    path.lineTo(s * 0.88f, s * 0.26f)
+                    canvas.drawPath(path, strokePaint)
+                }
+                MinimalIconType.GRID_HIDE -> {
+                    fillPaint.color = navy
+                    val cell = s * 0.18f
+                    val gap = s * 0.09f
+                    val start = (s - (cell * 3 + gap * 2)) * 0.5f
+                    for (r in 0..2) {
+                        for (c in 0..2) {
+                            val x = start + c * (cell + gap)
+                            val y = start + r * (cell + gap)
+                            rect.set(x, y, x + cell, y + cell)
+                            canvas.drawRoundRect(rect, s * 0.04f, s * 0.04f, fillPaint)
+                        }
+                    }
+                }
+                MinimalIconType.EYE_RESTORE -> {
+                    strokePaint.color = Color.parseColor("#0284C7")
+                    strokePaint.strokeWidth = s * 0.1f
+                    path.reset()
+                    path.moveTo(s * 0.08f, s * 0.5f)
+                    path.quadTo(s * 0.5f, s * 0.14f, s * 0.92f, s * 0.5f)
+                    path.quadTo(s * 0.5f, s * 0.86f, s * 0.08f, s * 0.5f)
+                    canvas.drawPath(path, strokePaint)
+                    fillPaint.color = Color.parseColor("#0284C7")
+                    canvas.drawCircle(s * 0.5f, s * 0.5f, s * 0.14f, fillPaint)
+                }
+                MinimalIconType.EXIT_POWER -> {
+                    strokePaint.color = red
+                    strokePaint.strokeWidth = s * 0.11f
+                    rect.set(s * 0.18f, s * 0.2f, s * 0.82f, s * 0.84f)
+                    canvas.drawArc(rect, -52f, 284f, false, strokePaint)
+                    canvas.drawLine(s * 0.5f, s * 0.12f, s * 0.5f, s * 0.46f, strokePaint)
+                }
+            }
+        }
     }
 }
