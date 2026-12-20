@@ -145,7 +145,55 @@ class GameFolderActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableImmersiveMode()
+        try {
+            initExplorerUi()
+        } catch (t: Throwable) {
+            showCrashFallback(t)
+        }
+    }
 
+    private fun showCrashFallback(t: Throwable) {
+        val trace = android.util.Log.getStackTraceString(t)
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.parseColor("#0F172A"))
+            setPadding(px(16), px(16), px(16), px(16))
+        }
+        root.addView(TextView(this).apply {
+            text = "LỖI KHI MỞ GAMEFOLDERACTIVITY"
+            textSize = 15f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.parseColor("#FCA5A5"))
+            setPadding(0, 0, 0, px(8))
+        })
+        val tv = TextView(this).apply {
+            text = trace
+            textSize = 10f
+            typeface = Typeface.MONOSPACE
+            setTextColor(Color.parseColor("#E2E8F0"))
+            setTextIsSelectable(true)
+        }
+        root.addView(ScrollView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f
+            )
+            addView(tv)
+        })
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, px(10), 0, 0)
+        }
+        row.addView(makeToolbarBtn("Chép lỗi", "#38BDF8", "#0F172A", "#7DD3FC") {
+            copyTextToClipboard("crash", trace, "Đã chép dòng lỗi!")
+        }.apply { layoutParams = LinearLayout.LayoutParams(0, px(36), 1f).apply { marginEnd = px(8) } })
+        row.addView(makeToolbarBtn("Đóng", "#EF4444", "#FFFFFF", "#FCA5A5") {
+            finish()
+        }.apply { layoutParams = LinearLayout.LayoutParams(0, px(36), 1f) })
+        root.addView(row)
+        setContentView(root)
+    }
+
+    private fun initExplorerUi() {
         appDataDir = filesDir.parentFile ?: filesDir
         extFilesDir = getExternalFilesDir(null)
         reloadRoots()
