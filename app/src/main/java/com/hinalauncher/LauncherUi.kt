@@ -19,6 +19,8 @@ import java.net.URL
 internal data class McVersion(val id: String, val type: String, val url: String)
 
 internal fun Context.dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
+internal fun Context.dp(v: Float): Int =
+    if (v > 0f) (v * resources.displayMetrics.density).toInt().coerceAtLeast(1) else 0
 
 internal fun Activity.enableImmersiveMode() {
     WindowCompat.setDecorFitsSystemWindows(window, false)
