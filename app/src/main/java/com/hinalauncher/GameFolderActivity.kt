@@ -248,6 +248,7 @@ class GameFolderActivity : AppCompatActivity() {
         desktopBackdrop.addView(windowFrame)
         setContentView(desktopBackdrop)
 
+        updateToolbarToggles()
         rebuildSidebar()
         refreshContent()
     }
@@ -453,7 +454,6 @@ class GameFolderActivity : AppCompatActivity() {
         }
         bar.addView(viewModeBtn)
 
-        updateToolbarToggles()
         return bar
     }
 
@@ -511,6 +511,10 @@ class GameFolderActivity : AppCompatActivity() {
     }
 
     private fun updateToolbarToggles() {
+        if (!::viewModeBtn.isInitialized || !::searchToggleBtn.isInitialized || !::hiddenToggleBtn.isInitialized) {
+            return
+        }
+
         viewModeBtn.text = if (isGridView) "⊞ Lưới" else "☰ Chi tiết"
 
         val hasFilter = searchQuery.isNotEmpty()
@@ -530,13 +534,15 @@ class GameFolderActivity : AppCompatActivity() {
         )
         hiddenToggleBtn.setTextColor(Color.parseColor(if (showHiddenFiles) "#0369A1" else "#64748B"))
 
-        val clip = clipboardFile
-        if (clip != null && clip.exists()) {
-            val action = if (clipboardIsMove) "Cắt" else "Sao chép"
-            clipboardLabel.text = "$action: ${clip.name}"
-            clipboardBar.visibility = View.VISIBLE
-        } else {
-            clipboardBar.visibility = View.GONE
+        if (::clipboardBar.isInitialized && ::clipboardLabel.isInitialized) {
+            val clip = clipboardFile
+            if (clip != null && clip.exists()) {
+                val action = if (clipboardIsMove) "Cắt" else "Sao chép"
+                clipboardLabel.text = "$action: ${clip.name}"
+                clipboardBar.visibility = View.VISIBLE
+            } else {
+                clipboardBar.visibility = View.GONE
+            }
         }
     }
 
@@ -2637,6 +2643,10 @@ class GameFolderActivity : AppCompatActivity() {
 
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
+        if (!::rootDir.isInitialized || !::currentDir.isInitialized) {
+            super.onBackPressed()
+            return
+        }
         when {
             backStack.isNotEmpty() -> goBackHistory()
             searchQuery.isNotEmpty() -> {
