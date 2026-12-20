@@ -225,7 +225,7 @@ class MainActivity : AppCompatActivity() {
             )
         }
         rootFrame.addView(topScrimView, FrameLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, dp(62), Gravity.TOP
+            ViewGroup.LayoutParams.MATCH_PARENT, dp(64), Gravity.TOP
         ))
 
         bottomScrimView = View(this).apply {
@@ -235,7 +235,7 @@ class MainActivity : AppCompatActivity() {
             )
         }
         rootFrame.addView(bottomScrimView, FrameLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, dp(86), Gravity.BOTTOM
+            ViewGroup.LayoutParams.MATCH_PARENT, dp(90), Gravity.BOTTOM
         ))
 
         buildLobbyOverlay()
@@ -274,46 +274,46 @@ class MainActivity : AppCompatActivity() {
         }
 
         lvCardView = buildTopLeftLevelCard()
-        topBarView.addView(lvCardView, LinearLayout.LayoutParams(dp(198), dp(54)))
+        topBarView.addView(lvCardView, LinearLayout.LayoutParams(dp(208), dp(56)))
 
         val centerWrap = FrameLayout(this).apply {
             clipChildren = false
             clipToPadding = false
-            layoutParams = LinearLayout.LayoutParams(0, dp(54), 1f)
+            layoutParams = LinearLayout.LayoutParams(0, dp(56), 1f)
         }
         statsRowView = buildTopCenterStatsRow()
         centerWrap.addView(statsRowView, FrameLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT, dp(34),
+            ViewGroup.LayoutParams.WRAP_CONTENT, dp(36),
             Gravity.CENTER_HORIZONTAL or Gravity.TOP
         ).apply { topMargin = dp(10) })
         topBarView.addView(centerWrap)
 
         topRightCapsule = buildTopRightUtilityCapsule()
         topBarView.addView(topRightCapsule, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT, dp(34)
+            ViewGroup.LayoutParams.WRAP_CONTENT, dp(36)
         ).apply { topMargin = dp(10); marginEnd = dp(10) })
 
         rootFrame.addView(topBarView, FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP
         ))
 
-        // 2. Cum 5 nut "Sap toi" (noi thang len nen, khong dong hop trang)
+        // 2. Cum 5 nut "Sap toi" (noi thang len nen, tang kich thuoc nhe)
         comingSoonContainer = buildComingSoonGrid()
         rootFrame.addView(comingSoonContainer, FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
             Gravity.TOP or Gravity.START
-        ).apply { setMargins(dp(14), dp(64), 0, 0) })
+        ).apply { setMargins(dp(14), dp(66), 0, 0) })
 
-        // 3. Vi tri song nhac (sat tren thanh dock o cho poster Kotone 3*)
+        // 3. Vi tri song nhac (day len mot chut de khong cham icon dock moi)
         musicWidget = LobbyMusicWidget(this).apply {
             onDiscClick = { toggleLobbyMusic() }
             onSkipClick = { skipLobbyMusic() }
         }
         rootFrame.addView(musicWidget, FrameLayout.LayoutParams(
             dp(192), ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM or Gravity.START
-        ).apply { setMargins(dp(14), 0, 0, dp(68)) })
+        ).apply { setMargins(dp(14), 0, 0, dp(76)) })
 
-        // 4. The tien trinh (chi hien khi isBusy = true)
+        // 4. The tien trinh (chi hien khi isBusy = true, day len tren folder START lon)
         statusText = TextView(this).apply {
             text = "Đang đồng bộ..."
             textSize = 11f
@@ -347,19 +347,19 @@ class MainActivity : AppCompatActivity() {
         }
         rootFrame.addView(progressCard, FrameLayout.LayoutParams(
             dp(250), ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM or Gravity.END
-        ).apply { setMargins(0, 0, dp(14), dp(94)) })
+        ).apply { setMargins(0, 0, dp(14), dp(112)) })
 
-        // 5. Thanh dock 8 nut (fix Z-order: dockBg khong dung elevation)
+        // 5. Thanh dock 8 nut (thu hep be ngang de chua khoang tho truoc START)
         bottomDockWrap = buildBottomDock()
         rootFrame.addView(bottomDockWrap, FrameLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, dp(78), Gravity.BOTTOM
-        ).apply { setMargins(dp(8), 0, dp(136), dp(5)) })
+            ViewGroup.LayoutParams.MATCH_PARENT, dp(82), Gravity.BOTTOM
+        ).apply { setMargins(dp(10), 0, dp(176), dp(4)) })
 
-        // 6. Nut START (Campaign) o goc duoi phai, folder nho len tren bang ron xanh navy
+        // 6. Nut START (Campaign) phong to icon folder, thanh START de len day icon
         startBtnView = buildCampaignStartButton()
         rootFrame.addView(startBtnView, FrameLayout.LayoutParams(
-            dp(120), dp(86), Gravity.BOTTOM or Gravity.END
-        ).apply { setMargins(0, 0, dp(8), dp(5)) })
+            dp(128), dp(102), Gravity.BOTTOM or Gravity.END
+        ).apply { setMargins(0, 0, dp(8), dp(4)) })
     }
 
     // ────────── TOP-LEFT: Lv. Hina (dinh sat goc trai tren) ──────────
@@ -504,14 +504,14 @@ class MainActivity : AppCompatActivity() {
         statPillViews.clear()
 
         timePillText = makeStatValueText("0s")
-        val timeIcon = makeLoppyIconView("stat_time", 23, "#22C55E")
-        val timePill = makeStatPill(timeIcon, timePillText, false, dp(76)) {
+        val timeIcon = makeLoppyIconView("stat_time", 25, "#22C55E")
+        val timePill = makeStatPill(timeIcon, timePillText, false, dp(82)) {
             showAppStatsDialog()
         }
 
         storagePillText = makeStatValueText("...")
-        storageIconView = makeLoppyIconView("stat_storage", 23, "#F59E0B")
-        val storagePill = makeStatPill(storageIconView, storagePillText, false, dp(96)) {
+        storageIconView = makeLoppyIconView("stat_storage", 25, "#F59E0B")
+        val storagePill = makeStatPill(storageIconView, storagePillText, false, dp(102)) {
             storageIconView.animate().cancel()
             storageIconView.rotation = 0f
             storageIconView.animate().rotation(360f).setDuration(520L)
@@ -520,8 +520,8 @@ class MainActivity : AppCompatActivity() {
         }
 
         ramPillText = makeStatValueText("$selectedRam MB")
-        val ramIcon = makeLoppyIconView("stat_ram", 23, "#0EA5E9")
-        val ramPill = makeStatPill(ramIcon, ramPillText, true, dp(112)) {
+        val ramIcon = makeLoppyIconView("stat_ram", 25, "#0EA5E9")
+        val ramPill = makeStatPill(ramIcon, ramPillText, true, dp(120)) {
             if (!isBusy) {
                 ramPlusView.animate().cancel()
                 ramPlusView.rotation = 0f
@@ -534,13 +534,13 @@ class MainActivity : AppCompatActivity() {
         statPillViews.addAll(listOf(timePill, storagePill, ramPill))
 
         row.addView(timePill, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT, dp(33)
-        ).apply { marginEnd = dp(8) })
+            ViewGroup.LayoutParams.WRAP_CONTENT, dp(36)
+        ).apply { marginEnd = dp(9) })
         row.addView(storagePill, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT, dp(33)
-        ).apply { marginEnd = dp(8) })
+            ViewGroup.LayoutParams.WRAP_CONTENT, dp(36)
+        ).apply { marginEnd = dp(9) })
         row.addView(ramPill, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT, dp(33)
+            ViewGroup.LayoutParams.WRAP_CONTENT, dp(36)
         ))
 
         return row
@@ -548,7 +548,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun makeStatValueText(initial: String): TextView = TextView(this).apply {
         text = initial
-        textSize = 11.5f
+        textSize = 12f
         setTextColor(Color.parseColor("#16325C"))
         setTypeface(null, Typeface.BOLD)
         maxLines = 1
@@ -574,10 +574,10 @@ class MainActivity : AppCompatActivity() {
                 cornerPx = dp(4).toFloat(),
                 shadowOffsetY = dp(2f).toFloat()
             )
-            setPadding(dp(11), 0, if (showPlus) dp(9) else dp(12), dp(2))
+            setPadding(dp(12), 0, if (showPlus) dp(10) else dp(13), dp(2))
 
             addView(iconView.apply {
-                layoutParams = LinearLayout.LayoutParams(dp(23), dp(23)).apply { marginEnd = dp(6) }
+                layoutParams = LinearLayout.LayoutParams(dp(25), dp(25)).apply { marginEnd = dp(6) }
             })
             addView(valueView, LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
@@ -585,12 +585,12 @@ class MainActivity : AppCompatActivity() {
             if (showPlus) {
                 ramPlusView = TextView(this@MainActivity).apply {
                     text = "+"
-                    textSize = 16.5f
+                    textSize = 18f
                     gravity = Gravity.CENTER
                     setTextColor(Color.parseColor("#0EA5E9"))
                     setTypeface(null, Typeface.NORMAL)
                     includeFontPadding = false
-                    layoutParams = LinearLayout.LayoutParams(dp(20), dp(22)).apply { marginStart = dp(6) }
+                    layoutParams = LinearLayout.LayoutParams(dp(20), dp(24)).apply { marginStart = dp(6) }
                 }
                 addView(ramPlusView)
             }
@@ -611,11 +611,11 @@ class MainActivity : AppCompatActivity() {
                 cornerPx = dp(4).toFloat(),
                 shadowOffsetY = dp(2f).toFloat()
             )
-            setPadding(dp(10), 0, dp(10), dp(2))
+            setPadding(dp(11), 0, dp(11), dp(2))
         }
 
         logBtnView = FrameLayout(this).apply {
-            layoutParams = LinearLayout.LayoutParams(dp(30), dp(28))
+            layoutParams = LinearLayout.LayoutParams(dp(32), dp(30))
             val custom = loadLoppyIconBitmap("ic_log")
             val inner: View = if (custom != null) {
                 ImageView(this@MainActivity).apply {
@@ -625,7 +625,7 @@ class MainActivity : AppCompatActivity() {
             } else {
                 MinimalIconView(this@MainActivity, MinimalIconType.MAIL_LOG)
             }
-            addView(inner, FrameLayout.LayoutParams(dp(19), dp(19), Gravity.CENTER))
+            addView(inner, FrameLayout.LayoutParams(dp(21), dp(21), Gravity.CENTER))
             attachInteractivePress(this, hopTarget = inner, onAction = {
                 val f = File(filesDir, "jvm_latest.log")
                 if (f.exists()) f.readLines().takeLast(60).forEach { HinaLogger.log("LAST", it) }
@@ -639,7 +639,7 @@ class MainActivity : AppCompatActivity() {
 
         hideUiIconView = MinimalIconView(this, MinimalIconType.GRID_HIDE)
         hideUiBtnView = FrameLayout(this).apply {
-            layoutParams = LinearLayout.LayoutParams(dp(30), dp(28))
+            layoutParams = LinearLayout.LayoutParams(dp(32), dp(30))
             val custom = loadLoppyIconBitmap("ic_hide_ui")
             val inner: View = if (custom != null) {
                 ImageView(this@MainActivity).apply {
@@ -649,7 +649,7 @@ class MainActivity : AppCompatActivity() {
             } else {
                 hideUiIconView
             }
-            addView(inner, FrameLayout.LayoutParams(dp(19), dp(19), Gravity.CENTER))
+            addView(inner, FrameLayout.LayoutParams(dp(21), dp(21), Gravity.CENTER))
             attachInteractivePress(this, hopTarget = inner, onAction = { toggleUiVisibility() })
         }
         capsule.addView(hideUiBtnView)
@@ -658,7 +658,7 @@ class MainActivity : AppCompatActivity() {
         capsule.addView(topRightDiv2)
 
         exitBtnView = FrameLayout(this).apply {
-            layoutParams = LinearLayout.LayoutParams(dp(29), dp(28))
+            layoutParams = LinearLayout.LayoutParams(dp(31), dp(30))
             val custom = loadLoppyIconBitmap("ic_exit")
             val inner: View = if (custom != null) {
                 ImageView(this@MainActivity).apply {
@@ -668,7 +668,7 @@ class MainActivity : AppCompatActivity() {
             } else {
                 MinimalIconView(this@MainActivity, MinimalIconType.EXIT_POWER)
             }
-            addView(inner, FrameLayout.LayoutParams(dp(18), dp(18), Gravity.CENTER))
+            addView(inner, FrameLayout.LayoutParams(dp(20), dp(20), Gravity.CENTER))
             attachInteractivePress(this, hopTarget = inner, onAction = { showExitConfirmDialog() })
         }
         capsule.addView(exitBtnView)
@@ -719,12 +719,12 @@ class MainActivity : AppCompatActivity() {
                 .withEndAction { musicWidget.visibility = View.INVISIBLE }.start()
 
             bottomDockWrap.animate().cancel()
-            bottomDockWrap.animate().translationY(dp(96).toFloat()).alpha(0f)
+            bottomDockWrap.animate().translationY(dp(100).toFloat()).alpha(0f)
                 .setDuration(250L).setInterpolator(outAccel)
                 .withEndAction { bottomDockWrap.visibility = View.INVISIBLE }.start()
 
             startBtnView.animate().cancel()
-            startBtnView.animate().translationX(dp(120).toFloat()).translationY(dp(80).toFloat()).alpha(0f)
+            startBtnView.animate().translationX(dp(136).toFloat()).translationY(dp(106).toFloat()).alpha(0f)
                 .setDuration(260L).setInterpolator(outAccel)
                 .withEndAction { startBtnView.visibility = View.INVISIBLE }.start()
 
@@ -764,7 +764,7 @@ class MainActivity : AppCompatActivity() {
                 cornerPx = dp(4).toFloat(),
                 shadowOffsetY = dp(2f).toFloat()
             )
-            topRightCapsule.setPadding(dp(10), 0, dp(10), dp(2))
+            topRightCapsule.setPadding(dp(11), 0, dp(11), dp(2))
             hideUiIconView.setType(MinimalIconType.GRID_HIDE)
 
             topScrimView.animate().alpha(1f).setDuration(240L).start()
@@ -825,18 +825,18 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun makeComingSoonItem(slotId: String): LinearLayout {
-        val iconView = makeLoppyIconView("coming_soon", 42, "#38BDF8")
+        val iconView = makeLoppyIconView("coming_soon", 46, "#38BDF8")
         return LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
             clipChildren = false
-            layoutParams = LinearLayout.LayoutParams(dp(58), ViewGroup.LayoutParams.WRAP_CONTENT)
-                .apply { marginEnd = dp(4) }
+            layoutParams = LinearLayout.LayoutParams(dp(62), ViewGroup.LayoutParams.WRAP_CONTENT)
+                .apply { marginEnd = dp(5) }
 
-            addView(iconView, LinearLayout.LayoutParams(dp(42), dp(42)))
+            addView(iconView, LinearLayout.LayoutParams(dp(46), dp(46)))
             addView(TextView(this@MainActivity).apply {
                 text = "Sắp tới"
-                textSize = 10f
+                textSize = 10.5f
                 gravity = Gravity.CENTER
                 maxLines = 1
                 setTextColor(Color.WHITE)
@@ -844,7 +844,7 @@ class MainActivity : AppCompatActivity() {
                 setShadowLayer(5f, 0f, 1.5f, Color.parseColor("#E60F172A"))
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply { topMargin = dp(1) }
+                ).apply { topMargin = dp(2) }
             })
 
             attachInteractivePress(this, hopTarget = iconView, wiggleOnClick = true, onAction = {
@@ -857,7 +857,7 @@ class MainActivity : AppCompatActivity() {
         Toast.makeText(this, "Tính năng \"$slotId\" đang sắp tới!", Toast.LENGTH_SHORT).show()
     }
 
-    // ────────── BOTTOM: Thanh dock 8 nut (FIX Z-ORDER) ──────────
+    // ────────── BOTTOM: Thanh dock 8 nut (manh hon, gon hon, icon noi bat) ──────────
     private fun buildBottomDock(): FrameLayout {
         dockButtonViews.clear()
         val wrap = FrameLayout(this).apply {
@@ -865,20 +865,20 @@ class MainActivity : AppCompatActivity() {
             clipToPadding = false
         }
 
-        // Khong gan elevation tren dockBgView de tuyet doi khong che mat icon & chu
+        // Thu manh chieu cao thanh trang tu 48dp xuong 34dp de sat anh mau
         dockBgView = View(this).apply {
             background = SkewCardDrawable(
                 fillColor = Color.parseColor("#F5FAFDFF"),
                 strokeColor = Color.parseColor("#DDF1F5F9"),
-                strokePx = dp(1.2f),
-                skewPx = dp(11).toFloat(),
-                cornerPx = dp(5).toFloat(),
+                strokePx = dp(1f),
+                skewPx = dp(7).toFloat(),
+                cornerPx = dp(4).toFloat(),
                 shadowOffsetY = dp(2.5f).toFloat()
             )
             elevation = 0f
         }
         wrap.addView(dockBgView, FrameLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, dp(48), Gravity.BOTTOM
+            ViewGroup.LayoutParams.MATCH_PARENT, dp(34), Gravity.BOTTOM
         ))
 
         val row = LinearLayout(this).apply {
@@ -887,7 +887,7 @@ class MainActivity : AppCompatActivity() {
             clipChildren = false
             clipToPadding = false
             elevation = 0f
-            setPadding(dp(14), 0, dp(14), dp(3))
+            setPadding(dp(10), 0, dp(10), 0)
         }
 
         val bWall = makeDockButtonWithRef("btn_wallpaper", "Đổi nền", "#38BDF8") {
@@ -986,10 +986,10 @@ class MainActivity : AppCompatActivity() {
             clipChildren = false
             clipToPadding = false
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
-            setPadding(dp(1), 0, dp(1), dp(2))
+            setPadding(dp(1), 0, dp(1), dp(0))
         }
 
-        val iconView = makeLoppyIconView(iconKey, 44, fallbackHex)
+        val iconView = makeLoppyIconView(iconKey, 46, fallbackHex)
         val dotView = View(this).apply {
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
@@ -999,20 +999,20 @@ class MainActivity : AppCompatActivity() {
             visibility = View.GONE
         }
 
-        // iconHolder cao 48dp -> icon nho dep qua mep tren cua dockBg (48dp)
+        // Day icon xuong sat chu de phan duoi icon nam trong thanh trang 34dp, nua tren vuot len cao
         val iconHolder = FrameLayout(this).apply {
             clipChildren = false
             clipToPadding = false
-            layoutParams = LinearLayout.LayoutParams(dp(48), dp(48)).apply { bottomMargin = dp(2) }
-            addView(iconView, FrameLayout.LayoutParams(dp(44), dp(44), Gravity.CENTER))
+            layoutParams = LinearLayout.LayoutParams(dp(48), dp(48)).apply { bottomMargin = dp(0) }
+            addView(iconView, FrameLayout.LayoutParams(dp(46), dp(46), Gravity.CENTER))
             addView(dotView, FrameLayout.LayoutParams(dp(10), dp(10), Gravity.TOP or Gravity.END).apply {
-                setMargins(0, dp(2), dp(1), 0)
+                setMargins(0, dp(2), 0, 0)
             })
         }
 
         val labelView = TextView(this).apply {
             text = label
-            textSize = 9.6f
+            textSize = 9.5f
             gravity = Gravity.CENTER
             maxLines = 1
             includeFontPadding = false
@@ -1037,13 +1037,38 @@ class MainActivity : AppCompatActivity() {
             clipToPadding = false
         }
 
-        // Bang ron xanh navy nghieng giong dai chu "Campaign" o anh mau
+        // 1. Add folder TRUOC (nam sau thanh START) de bang ron de len vung duoi cua icon
+        startIconWrap = FrameLayout(this).apply {
+            clipChildren = false
+            clipToPadding = false
+        }
+        val folderView = makeLoppyIconView("btn_start", 88, "#38BDF8")
+        startIconWrap.addView(folderView, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
+        ))
+
+        startStateDot = View(this).apply {
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(Color.parseColor("#FDE047"))
+                setStroke(dp(1.5f), Color.WHITE)
+            }
+        }
+        startIconWrap.addView(startStateDot, FrameLayout.LayoutParams(
+            dp(13), dp(13), Gravity.TOP or Gravity.END
+        ).apply { setMargins(0, dp(4), dp(2), 0) })
+
+        btn.addView(startIconWrap, FrameLayout.LayoutParams(
+            dp(112), dp(88), Gravity.TOP or Gravity.CENTER_HORIZONTAL
+        ).apply { topMargin = 0 })
+
+        // 2. Bang ron xanh navy dat SAU & bringToFront de che nhe phan day folder (~20dp)
         val banner = FrameLayout(this).apply {
             background = SkewCardDrawable(
                 fillColor = Color.parseColor("#16325C"),
                 strokeColor = Color.parseColor("#887DD3FC"),
                 strokePx = dp(1.4f),
-                skewPx = dp(9).toFloat(),
+                skewPx = dp(8).toFloat(),
                 cornerPx = dp(4).toFloat(),
                 gradientEndColor = Color.parseColor("#244E87"),
                 shadowOffsetY = dp(2.5f).toFloat()
@@ -1052,7 +1077,7 @@ class MainActivity : AppCompatActivity() {
         }
         banner.addView(TextView(this).apply {
             text = "START"
-            textSize = 14.5f
+            textSize = 15f
             letterSpacing = 0.09f
             gravity = Gravity.CENTER
             includeFontPadding = false
@@ -1066,29 +1091,7 @@ class MainActivity : AppCompatActivity() {
         btn.addView(banner, FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, dp(34), Gravity.BOTTOM
         ))
-
-        // Icon folder xanh nho vuot len tren bang ron giong anh mau
-        startIconWrap = FrameLayout(this).apply {
-            clipChildren = false
-            clipToPadding = false
-        }
-        val folderView = makeLoppyIconView("btn_start", 56, "#38BDF8")
-        startIconWrap.addView(folderView, FrameLayout.LayoutParams(dp(64), dp(58), Gravity.CENTER))
-
-        startStateDot = View(this).apply {
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
-                setColor(Color.parseColor("#FDE047"))
-                setStroke(dp(1.5f), Color.WHITE)
-            }
-        }
-        startIconWrap.addView(startStateDot, FrameLayout.LayoutParams(
-            dp(12), dp(12), Gravity.TOP or Gravity.END
-        ).apply { setMargins(0, dp(4), dp(2), 0) })
-
-        btn.addView(startIconWrap, FrameLayout.LayoutParams(
-            dp(72), dp(62), Gravity.TOP or Gravity.CENTER_HORIZONTAL
-        ).apply { topMargin = dp(0) })
+        banner.bringToFront()
 
         attachInteractivePress(btn, hopTarget = startIconWrap, onAction = {
             if (!isBusy) showCampaignHubDialog()
@@ -1554,7 +1557,7 @@ class MainActivity : AppCompatActivity() {
         musicWidget.translationY = dp(56).toFloat()
 
         bottomDockWrap.alpha = 0f
-        bottomDockWrap.translationY = dp(86).toFloat()
+        bottomDockWrap.translationY = dp(96).toFloat()
         dockButtonViews.forEach {
             it.alpha = 0f
             it.translationX = -dp(22).toFloat()
@@ -1564,8 +1567,8 @@ class MainActivity : AppCompatActivity() {
         }
 
         startBtnView.alpha = 0f
-        startBtnView.translationX = dp(120).toFloat()
-        startBtnView.translationY = dp(76).toFloat()
+        startBtnView.translationX = dp(136).toFloat()
+        startBtnView.translationY = dp(106).toFloat()
         startBtnView.scaleX = 0.86f
         startBtnView.scaleY = 0.86f
     }
@@ -1636,8 +1639,9 @@ class MainActivity : AppCompatActivity() {
                 assets.open(path).use { BitmapFactory.decodeStream(it, null, bounds) }
                 if (bounds.outWidth <= 0 || bounds.outHeight <= 0) continue
 
+                val maxDim = if (baseName == "btn_start") 400 else 256
                 var sample = 1
-                while (bounds.outWidth / sample > 256 || bounds.outHeight / sample > 256) {
+                while (bounds.outWidth / sample > maxDim || bounds.outHeight / sample > maxDim) {
                     sample *= 2
                 }
                 assets.open(path).use { inp ->
