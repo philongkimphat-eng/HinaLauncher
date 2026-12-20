@@ -63,7 +63,7 @@ class Ps1PadView @JvmOverloads constructor(
 
     private val faceButtons = listOf(
         CircleBtn(BTN_TRIANGLE, "△", Color.parseColor("#4ADE80")),
-        CircleBtn(BTN_CIRCLE, "○", Color.parseColor("#F87171")),
+        CircleBtn(BTN_CIRCLE, "○", Color.parseColor("#FB7185")),
         CircleBtn(BTN_CROSS, "✕", Color.parseColor("#38BDF8")),
         CircleBtn(BTN_SQUARE, "□", Color.parseColor("#F472B6"))
     )
@@ -92,10 +92,11 @@ class Ps1PadView @JvmOverloads constructor(
     private val arrowPath = Path()
     private val tempRect = RectF()
 
-    private val colorIdleFill = Color.argb(120, 15, 23, 42)
-    private val colorIdleStroke = Color.argb(175, 148, 163, 184)
-    private val colorActiveFill = Color.argb(210, 56, 189, 248)
-    private val colorActiveStroke = Color.argb(245, 224, 242, 254)
+    // Tong xanh navy kinh trong kieu Blue Archive de nut noi gon tren nen game
+    private val colorIdleFill = Color.argb(132, 22, 50, 92)
+    private val colorIdleStroke = Color.argb(192, 125, 211, 252)
+    private val colorActiveFill = Color.argb(225, 56, 189, 248)
+    private val colorActiveStroke = Color.argb(250, 255, 255, 255)
 
     fun setPadVisible(visible: Boolean) {
         if (!visible) clearAll()
@@ -179,7 +180,6 @@ class Ps1PadView @JvmOverloads constructor(
             }
         }
 
-        // Neu chi moi cham o vung giua man hinh (khong trung nut nao) thi tra ve false
         if (action == MotionEvent.ACTION_DOWN && !handledAny) {
             return false
         }
@@ -195,7 +195,6 @@ class Ps1PadView @JvmOverloads constructor(
     private fun hitTestPoint(x: Float, y: Float): Int {
         var mask = 0
 
-        // D-Pad 8 huong (cho phep truot goc cheo mượt cho game doi khang)
         val dx = x - dpadCx
         val dy = y - dpadCy
         val dist = hypot(dx, dy)
@@ -211,7 +210,6 @@ class Ps1PadView @JvmOverloads constructor(
             return mask
         }
 
-        // 4 nut mat (vung cham rong hon 28% de nhan duoc 2 nut cung luc)
         for (btn in faceButtons) {
             if (hypot(x - btn.cx, y - btn.cy) <= btn.r * 1.28f) {
                 mask = mask or (1 shl btn.bit)
@@ -219,7 +217,6 @@ class Ps1PadView @JvmOverloads constructor(
         }
         if (mask != 0) return mask
 
-        // Nut vai L2 / L1 / R1 / R2
         val shPad = dp(8f)
         for (btn in shoulderButtons) {
             tempRect.set(btn.rect)
@@ -229,7 +226,6 @@ class Ps1PadView @JvmOverloads constructor(
             }
         }
 
-        // SELECT / START
         val cPad = dp(10f)
         for (btn in centerButtons) {
             tempRect.set(btn.rect)
@@ -248,36 +244,34 @@ class Ps1PadView @JvmOverloads constructor(
 
         drawDpad(canvas)
 
-        // 4 nut △ ○ ✕ □
         for (btn in faceButtons) {
             val active = isPressed(btn.bit)
-            bgPaint.color = if (active) Color.argb(215, Color.red(btn.accent), Color.green(btn.accent), Color.blue(btn.accent)) else colorIdleFill
+            bgPaint.color = if (active) {
+                Color.argb(225, Color.red(btn.accent), Color.green(btn.accent), Color.blue(btn.accent))
+            } else colorIdleFill
             strokePaint.color = if (active) Color.WHITE else btn.accent
-            strokePaint.alpha = if (active) 245 else 200
+            strokePaint.alpha = if (active) 250 else 210
             canvas.drawCircle(btn.cx, btn.cy, btn.r, bgPaint)
             canvas.drawCircle(btn.cx, btn.cy, btn.r, strokePaint)
 
-            textPaint.color = if (active) Color.parseColor("#0F172A") else btn.accent
+            textPaint.color = if (active) Color.parseColor("#0F2942") else btn.accent
             textPaint.textSize = btn.r * 1.05f
             val baseY = btn.cy - (textPaint.descent() + textPaint.ascent()) * 0.5f
             canvas.drawText(btn.symbol, btn.cx, baseY, textPaint)
         }
 
-        // Nut vai
         for (btn in shoulderButtons) {
             drawPill(canvas, btn, dp(10f), dp(13f))
         }
 
-        // SELECT / START
         for (btn in centerButtons) {
             drawPill(canvas, btn, dp(14f), dp(10.5f))
         }
     }
 
     private fun drawDpad(canvas: Canvas) {
-        // Vong nen mo phia sau D-Pad
-        bgPaint.color = Color.argb(90, 15, 23, 42)
-        strokePaint.color = Color.argb(120, 125, 211, 252)
+        bgPaint.color = Color.argb(102, 22, 50, 92)
+        strokePaint.color = Color.argb(150, 186, 230, 253)
         canvas.drawCircle(dpadCx, dpadCy, dpadR * 1.08f, bgPaint)
         canvas.drawCircle(dpadCx, dpadCy, dpadR * 1.08f, strokePaint)
 
@@ -285,14 +279,12 @@ class Ps1PadView @JvmOverloads constructor(
         val armLen = dpadR * 0.94f
         val corner = dp(8f)
 
-        // Ve 4 nhanh D-pad rieng de sang dung chieu dang nhan
         drawDpadArm(canvas, BTN_UP, RectF(dpadCx - armW * 0.5f, dpadCy - armLen, dpadCx + armW * 0.5f, dpadCy - armW * 0.2f), corner, 0f, -1f)
         drawDpadArm(canvas, BTN_DOWN, RectF(dpadCx - armW * 0.5f, dpadCy + armW * 0.2f, dpadCx + armW * 0.5f, dpadCy + armLen), corner, 0f, 1f)
         drawDpadArm(canvas, BTN_LEFT, RectF(dpadCx - armLen, dpadCy - armW * 0.5f, dpadCx - armW * 0.2f, dpadCy + armW * 0.5f), corner, -1f, 0f)
         drawDpadArm(canvas, BTN_RIGHT, RectF(dpadCx + armW * 0.2f, dpadCy - armW * 0.5f, dpadCx + armLen, dpadCy + armW * 0.5f), corner, 1f, 0f)
 
-        // Tam D-pad
-        bgPaint.color = Color.argb(150, 30, 41, 59)
+        bgPaint.color = Color.argb(165, 34, 66, 112)
         canvas.drawCircle(dpadCx, dpadCy, armW * 0.36f, bgPaint)
     }
 
@@ -310,7 +302,6 @@ class Ps1PadView @JvmOverloads constructor(
         canvas.drawRoundRect(rect, corner, corner, bgPaint)
         canvas.drawRoundRect(rect, corner, corner, strokePaint)
 
-        // Tam giac chi huong
         val cx = rect.centerX() + dirX * dp(4f)
         val cy = rect.centerY() + dirY * dp(4f)
         val s = dp(6.5f)
@@ -320,7 +311,7 @@ class Ps1PadView @JvmOverloads constructor(
         arrowPath.lineTo(cx - dirX * s * 0.65f + dirY * s * 0.78f, cy - dirY * s * 0.65f - dirX * s * 0.78f)
         arrowPath.close()
 
-        bgPaint.color = if (active) Color.parseColor("#0F172A") else Color.argb(215, 226, 232, 240)
+        bgPaint.color = if (active) Color.parseColor("#0F2942") else Color.argb(235, 224, 242, 254)
         canvas.drawPath(arrowPath, bgPaint)
     }
 
@@ -331,7 +322,7 @@ class Ps1PadView @JvmOverloads constructor(
         canvas.drawRoundRect(btn.rect, radius, radius, bgPaint)
         canvas.drawRoundRect(btn.rect, radius, radius, strokePaint)
 
-        textPaint.color = if (active) Color.parseColor("#0F172A") else Color.argb(235, 241, 245, 249)
+        textPaint.color = if (active) Color.parseColor("#0F2942") else Color.argb(245, 240, 249, 255)
         textPaint.textSize = textPx
         val baseY = btn.rect.centerY() - (textPaint.descent() + textPaint.ascent()) * 0.5f
         canvas.drawText(btn.label, btn.rect.centerX(), baseY, textPaint)
