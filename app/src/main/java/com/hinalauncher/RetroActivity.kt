@@ -2532,3 +2532,404 @@ class RetroActivity : AppCompatActivity(), SurfaceHolder.Callback, RetroBridge.L
         }
 
         private fun createPlayer(fileName: String): MediaPlayer? {
+            val mp = MediaPlayer()
+            return try {
+                val assetPath = "music/$fileName"
+                try {
+                    context.assets.openFd(assetPath).use { afd ->
+                        mp.setDataSource(afd.fileDescriptor, afd.startOffset, afd.length)
+                    }
+                } catch (_: Exception) {
+                    val cacheDir = File(context.cacheDir, "bgm_cache").apply { mkdirs() }
+                    val outFile = File(cacheDir, fileName)
+                    if (!outFile.exists() || outFile.length() == 0L) {
+                        context.assets.open(assetPath).use { inp ->
+                            FileOutputStream(outFile).use { out -> inp.copyTo(out) }
+                        }
+                    }
+                    mp.setDataSource(outFile.absolutePath)
+                }
+                mp.isLooping = true
+                mp.setVolume(0f, 0f)
+                mp.prepare()
+                player = mp
+                mp
+            } catch (_: Exception) {
+                try { mp.release() } catch (_: Exception) {}
+                null
+            }
+        }
+    }
+
+    // ─── Nen dong phong cach Blue Archive (vong halo + dai sang cheo) ───
+    private class BaBackdropView(context: Context) : View(context) {
+        private var phase = 0f
+        private var animator: ValueAnimator? = null
+        private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val bandPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+        private val haloPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+        private val bandPath = Path()
+        private var lastW = 0
+        private var lastH = 0
+
+        fun startAnim() {
+            if (animator == null) {
+                animator = ValueAnimator.ofFloat(0f, 1f).apply {
+                    duration = 20000L
+                    repeatCount = ValueAnimator.INFINITE
+                    interpolator = LinearInterpolator()
+                    addUpdateListener {
+                        phase = it.animatedValue as Float
+                        invalidate()
+                    }
+                }
+            }
+            if (animator?.isStarted == false) animator?.start() else animator?.resume()
+        }
+
+        fun pauseAnim() {
+            animator?.pause()
+        }
+
+        fun stopAnim() {
+            animator?.cancel()
+            animator = null
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            super.onDraw(canvas)
+            val w = width.toFloat()
+            val h = height.toFloat()
+            if (w <= 4f || h <= 4f) return
+
+            if (width != lastW || height != lastH) {
+                lastW = width
+                lastH = height
+                bgPaint.shader = LinearGradient(
+                    0f, 0f, w, h,
+                    intArrayOf(
+                        Color.parseColor("#DCECFB"),
+                        Color.parseColor("#F2F8FE"),
+                        Color.parseColor("#CFE4F9")
+                    ),
+                    null,
+                    Shader.TileMode.CLAMP
+                )
+            }
+            canvas.drawRect(0f, 0f, w, h, bgPaint)
+
+            // Dai cheo nhe kieu giao dien Schale
+            val shift = (sin(phase * Math.PI * 2.0) * 18f).toFloat()
+            bandPaint.color = Color.argb(65, 255, 255, 255)
+            bandPath.reset()
+            bandPath.moveTo(w * 0.22f + shift, 0f)
+            bandPath.lineTo(w * 0.36f + shift, 0f)
+            bandPath.lineTo(w * 0.16f + shift, h)
+            bandPath.lineTo(w * 0.02f + shift, h)
+            bandPath.close()
+            canvas.drawPath(bandPath, bandPaint)
+
+            bandPaint.color = Color.argb(42, 56, 189, 248)
+            bandPath.reset()
+            bandPath.moveTo(w * 0.72f - shift * 0.8f, 0f)
+            bandPath.lineTo(w * 0.82f - shift * 0.8f, 0f)
+            bandPath.lineTo(w * 0.64f - shift * 0.8f, h)
+            bandPath.lineTo(w * 0.54f - shift * 0.8f, h)
+            bandPath.close()
+            canvas.drawPath(bandPath, bandPaint)
+
+            // Vong halo quay cham ben phai
+            val cx = w * 0.82f
+            val cy = h * 0.28f
+            val r1 = h * 0.48f
+            val angle = phase * 360f
+            haloPaint.color = Color.argb(72, 14, 165, 233)
+            haloPaint.strokeWidth = 3f
+            canvas.drawCircle(cx, cy, r1, haloPaint)
+
+            haloPaint.color = Color.argb(95, 255, 255, 255)
+            haloPaint.strokeWidth = 10f
+            val arcRect = RectF(cx - r1 * 0.78f, cy - r1 * 0.78f, cx + r1 * 0.78f, cy + r1 * 0.78f)
+            canvas.drawArc(arcRect, angle, 110f, false, haloPaint)
+            canvas.drawArc(arcRect, angle + 180f, 70f, false, haloPaint)
+
+            // Diem tron sang troi nhe
+            val dotX = cx + cos(Math.toRadians(angle.toDouble())).toFloat() * r1
+            val dotY = cy + sin(Math.toRadians(angle.toDouble())).toFloat() * r1
+            bandPaint.color = Color.argb(120, 253, 224, 71)
+            canvas.drawCircle(dotX, dotY, 6f, bandPaint)
+        }
+    }
+
+    // ─── Poster du phong dep kieu Blue Archive khi game chua co anh bia ───
+    private class Ps1FallbackPosterView(context: Context) : View(context) {
+        private var gameTitle: String = "PS1 GAME"
+        private var formatLabel: String = "CHD"
+        private val d = context.resources.displayMetrics.density
+        private val p = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            textAlign = Paint.Align.CENTER
+            color = Color.argb(55, 255, 255, 255)
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD_ITALIC)
+        }
+
+        fun setGameTitle(title: String, ext: String) {
+            gameTitle = title
+            formatLabel = ext
+            invalidate()
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            super.onDraw(canvas)
+            val w = width.toFloat()
+            val h = height.toFloat()
+            if (w <= 4f || h <= 4f) return
+
+            p.style = Paint.Style.FILL
+            p.shader = LinearGradient(
+                0f, 0f, w, h,
+                intArrayOf(
+                    Color.parseColor("#16325C"),
+                    Color.parseColor("#0369A1"),
+                    Color.parseColor("#38BDF8")
+                ),
+                null,
+                Shader.TileMode.CLAMP
+            )
+            canvas.drawRect(0f, 0f, w, h, p)
+            p.shader = null
+
+            // Dai sang cheo nhe
+            p.color = Color.argb(26, 255, 255, 255)
+            val path = Path().apply {
+                moveTo(w * 0.56f, 0f)
+                lineTo(w * 0.80f, 0f)
+                lineTo(w * 0.45f, h)
+                lineTo(w * 0.21f, h)
+                close()
+            }
+            canvas.drawPath(path, p)
+
+            // Bieu tuong dia CD / Halo giua poster
+            val cx = w * 0.5f
+            val cy = h * 0.42f
+            val r = minOf(w, h) * 0.27f
+
+            p.color = Color.argb(46, 255, 255, 255)
+            canvas.drawCircle(cx, cy, r, p)
+
+            p.style = Paint.Style.STROKE
+            p.strokeWidth = 3f * d
+            p.color = Color.argb(140, 253, 224, 71)
+            canvas.drawCircle(cx, cy, r * 1.12f, p)
+
+            p.strokeWidth = 1.6f * d
+            p.color = Color.argb(180, 224, 242, 254)
+            canvas.drawCircle(cx, cy, r, p)
+            canvas.drawCircle(cx, cy, r * 0.34f, p)
+
+            p.style = Paint.Style.FILL
+            p.color = Color.parseColor("#16325C")
+            canvas.drawCircle(cx, cy, r * 0.16f, p)
+
+            // Chu watermark mo phia sau
+            titlePaint.textSize = r * 0.42f
+            canvas.drawText("PS1 • $formatLabel", cx, cy + r * 1.48f, titlePaint)
+        }
+    }
+
+    // ─── Drawables & Icons dung chung voi phong cach CampaignHubUi ───
+    private class SkewPillDrawable(
+        fillColor: Int,
+        strokeColor: Int,
+        strokePx: Float,
+        private val skewPx: Float
+    ) : Drawable() {
+        private val corner = CornerPathEffect(strokePx * 3f)
+        private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+            color = fillColor
+            pathEffect = corner
+        }
+        private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            color = strokeColor
+            strokeWidth = strokePx
+            pathEffect = corner
+        }
+        private val path = Path()
+
+        override fun draw(canvas: Canvas) {
+            val b = bounds
+            val inset = strokePaint.strokeWidth * 0.6f
+            val l = b.left + inset
+            val t = b.top + inset
+            val r = b.right - inset
+            val bt = b.bottom - inset
+            val sk = skewPx.coerceAtMost((r - l) * 0.25f)
+            path.reset()
+            path.moveTo(l + sk, t)
+            path.lineTo(r, t)
+            path.lineTo(r - sk, bt)
+            path.lineTo(l, bt)
+            path.close()
+            canvas.drawPath(path, fillPaint)
+            canvas.drawPath(path, strokePaint)
+        }
+
+        override fun setAlpha(alpha: Int) {
+            fillPaint.alpha = alpha
+            strokePaint.alpha = alpha
+            invalidateSelf()
+        }
+
+        override fun setColorFilter(colorFilter: ColorFilter?) {
+            fillPaint.colorFilter = colorFilter
+            strokePaint.colorFilter = colorFilter
+            invalidateSelf()
+        }
+
+        @Deprecated("Deprecated in Java")
+        override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
+    }
+
+    private class TopRibbonDrawable(
+        fillColor: Int,
+        borderColor: Int,
+        private val shadowPx: Float
+    ) : Drawable() {
+        private val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#240F172A") }
+        private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = fillColor }
+        private val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = borderColor; strokeWidth = 2f }
+
+        override fun draw(canvas: Canvas) {
+            val b = bounds
+            val bt = b.bottom - shadowPx
+            canvas.drawRect(b.left.toFloat(), bt, b.right.toFloat(), b.bottom.toFloat(), shadowPaint)
+            canvas.drawRect(b.left.toFloat(), b.top.toFloat(), b.right.toFloat(), bt, fillPaint)
+            canvas.drawLine(b.left.toFloat(), bt, b.right.toFloat(), bt, linePaint)
+        }
+
+        override fun setAlpha(alpha: Int) {
+            fillPaint.alpha = alpha
+            linePaint.alpha = alpha
+            invalidateSelf()
+        }
+
+        override fun setColorFilter(colorFilter: ColorFilter?) {
+            fillPaint.colorFilter = colorFilter
+            invalidateSelf()
+        }
+
+        @Deprecated("Deprecated in Java")
+        override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
+    }
+
+    private class SlashDividerView(context: Context) : View(context) {
+        private val d = context.resources.displayMetrics.density
+        private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#6694A3B8")
+            strokeWidth = d * 1.1f
+            strokeCap = Paint.Cap.ROUND
+        }
+
+        init {
+            layoutParams = LinearLayout.LayoutParams((d * 10f).toInt(), (d * 18f).toInt()).apply {
+                marginStart = (d * 2f).toInt()
+                marginEnd = (d * 2f).toInt()
+            }
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            val w = width.toFloat()
+            val h = height.toFloat()
+            canvas.drawLine(w * 0.65f, h * 0.14f, w * 0.35f, h * 0.86f, paint)
+        }
+    }
+
+    private enum class VectorIcon { BACK_ARROW, PLAY, SEARCH, MUSIC_ON, MUSIC_OFF, DISC }
+
+    private class VectorIconView(
+        context: Context,
+        private var icon: VectorIcon,
+        private var color: Int
+    ) : View(context) {
+        private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
+            color = this@VectorIconView.color
+        }
+        private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+            color = this@VectorIconView.color
+        }
+        private val path = Path()
+
+        fun setIconType(newIcon: VectorIcon) {
+            icon = newIcon
+            invalidate()
+        }
+
+        fun setIconColor(newColor: Int) {
+            color = newColor
+            stroke.color = newColor
+            fill.color = newColor
+            invalidate()
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            super.onDraw(canvas)
+            val s = minOf(width, height).toFloat()
+            if (s <= 2f) return
+            val cx = width * 0.5f
+            val cy = height * 0.5f
+
+            when (icon) {
+                VectorIcon.BACK_ARROW -> {
+                    stroke.strokeWidth = s * 0.12f
+                    canvas.drawLine(cx - s * 0.28f, cy, cx + s * 0.32f, cy, stroke)
+                    path.reset()
+                    path.moveTo(cx - s * 0.04f, cy - s * 0.25f)
+                    path.lineTo(cx - s * 0.30f, cy)
+                    path.lineTo(cx - s * 0.04f, cy + s * 0.25f)
+                    canvas.drawPath(path, stroke)
+                }
+                VectorIcon.PLAY -> {
+                    path.reset()
+                    path.moveTo(cx - s * 0.26f, cy - s * 0.36f)
+                    path.lineTo(cx + s * 0.38f, cy)
+                    path.lineTo(cx - s * 0.26f, cy + s * 0.36f)
+                    path.close()
+                    canvas.drawPath(path, fill)
+                }
+                VectorIcon.SEARCH -> {
+                    stroke.strokeWidth = s * 0.13f
+                    canvas.drawCircle(cx - s * 0.08f, cy - s * 0.08f, s * 0.26f, stroke)
+                    canvas.drawLine(cx + s * 0.12f, cy + s * 0.12f, cx + s * 0.34f, cy + s * 0.34f, stroke)
+                }
+                VectorIcon.MUSIC_ON -> {
+                    stroke.strokeWidth = s * 0.11f
+                    canvas.drawLine(cx - s * 0.12f, cy - s * 0.32f, cx - s * 0.12f, cy + s * 0.22f, stroke)
+                    canvas.drawLine(cx + s * 0.28f, cy - s * 0.38f, cx + s * 0.28f, cy + s * 0.15f, stroke)
+                    canvas.drawLine(cx - s * 0.12f, cy - s * 0.32f, cx + s * 0.28f, cy - s * 0.38f, stroke)
+                    canvas.drawCircle(cx - s * 0.23f, cy + s * 0.22f, s * 0.13f, fill)
+                    canvas.drawCircle(cx + s * 0.17f, cy + s * 0.15f, s * 0.13f, fill)
+                }
+                VectorIcon.MUSIC_OFF -> {
+                    stroke.strokeWidth = s * 0.11f
+                    canvas.drawLine(cx - s * 0.12f, cy - s * 0.32f, cx - s * 0.12f, cy + s * 0.22f, stroke)
+                    canvas.drawLine(cx - s * 0.12f, cy - s * 0.32f, cx + s * 0.22f, cy - s * 0.22f, stroke)
+                    canvas.drawCircle(cx - s * 0.23f, cy + s * 0.22f, s * 0.12f, fill)
+                    canvas.drawLine(cx - s * 0.36f, cy - s * 0.32f, cx + s * 0.36f, cy + s * 0.34f, stroke)
+                }
+                VectorIcon.DISC -> {
+                    stroke.strokeWidth = s * 0.08f
+                    canvas.drawCircle(cx, cy, s * 0.42f, stroke)
+                    canvas.drawCircle(cx, cy, s * 0.16f, stroke)
+                    canvas.drawCircle(cx, cy, s * 0.06f, fill)
+                }
+            }
+        }
+    }
+}
