@@ -24,39 +24,65 @@ internal class LobbyMusicWidget(context: Context) : LinearLayout(context) {
     var onSkipClick: (() -> Unit)? = null
 
     private val discView: VinylDiscView
+    private val statusChip: TextView
     private val titleText: TextView
     private val waveView: SoundWaveView
 
     init {
-        orientation = HORIZONTAL
-        gravity = Gravity.CENTER_VERTICAL
+        val d = resources.displayMetrics.density
+        orientation = VERTICAL
         background = GradientDrawable().apply {
-            val d = resources.displayMetrics.density
-            setColor(Color.parseColor("#78070E1A"))
+            setColor(Color.parseColor("#E6F8FBFF"))
             cornerRadius = 11f * d
-            setStroke((1f * d).toInt().coerceAtLeast(1), Color.parseColor("#557DD3FC"))
+            setStroke((1.5f * d).toInt().coerceAtLeast(1), Color.parseColor("#CC7DD3FC"))
         }
-        setPadding(px(6), px(5), px(8), px(5))
+        elevation = 4f * d
+        setPadding(px(8), px(6), px(9), px(6))
+
+        val topRow = LinearLayout(context).apply {
+            orientation = HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                .apply { bottomMargin = px(4) }
+        }
 
         discView = VinylDiscView(context).apply {
-            layoutParams = LayoutParams(px(32), px(32)).apply { marginEnd = px(7) }
+            layoutParams = LayoutParams(px(28), px(28)).apply { marginEnd = px(7) }
             ModManagerUi.attachPressAnim(this)
             setOnClickListener { onDiscClick?.invoke() }
         }
-        addView(discView)
+        topRow.addView(discView)
 
-        val rightCol = LinearLayout(context).apply {
+        val metaCol = LinearLayout(context).apply {
             orientation = VERTICAL
-            gravity = Gravity.CENTER_VERTICAL
             layoutParams = LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
             ModManagerUi.attachPressAnim(this)
             setOnClickListener { onSkipClick?.invoke() }
         }
 
+        val tagRow = LinearLayout(context).apply {
+            orientation = HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        statusChip = TextView(context).apply {
+            text = "PLAYING"
+            textSize = 7.5f
+            letterSpacing = 0.08f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.WHITE)
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#0284C7"))
+                cornerRadius = 4f * d
+            }
+            setPadding(px(5), px(1), px(5), px(1))
+        }
+        tagRow.addView(statusChip)
+        metaCol.addView(tagRow)
+
         titleText = TextView(context).apply {
-            text = "♪ Chưa có nhạc sảnh"
-            textSize = 10.5f
-            setTextColor(Color.parseColor("#F1F5F9"))
+            text = "Chưa có nhạc sảnh"
+            textSize = 10f
+            setTextColor(Color.parseColor("#16325C"))
             setTypeface(null, Typeface.BOLD)
             isSingleLine = true
             ellipsize = TextUtils.TruncateAt.MARQUEE
@@ -64,28 +90,49 @@ internal class LobbyMusicWidget(context: Context) : LinearLayout(context) {
             isSelected = true
             isFocusable = true
             isFocusableInTouchMode = false
-            setShadowLayer(4f, 0f, 1f, Color.parseColor("#DD000000"))
             layoutParams = LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-                .apply { bottomMargin = px(3) }
+                .apply { topMargin = px(1) }
         }
-        rightCol.addView(titleText)
+        metaCol.addView(titleText)
+
+        topRow.addView(metaCol)
+        addView(topRow)
 
         waveView = SoundWaveView(context).apply {
-            layoutParams = LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, px(13))
+            layoutParams = LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, px(22))
+            ModManagerUi.attachPressAnim(this)
+            setOnClickListener { onSkipClick?.invoke() }
         }
-        rightCol.addView(waveView)
-
-        addView(rightCol)
+        addView(waveView)
     }
 
     fun updateState(trackName: String?, isPlaying: Boolean) {
+        val d = resources.displayMetrics.density
         val clean = trackName?.trim().orEmpty()
         titleText.text = when {
-            clean.isEmpty() -> "♪ Chưa có nhạc sảnh"
-            isPlaying -> "♪ $clean"
-            else -> "❚❚ $clean"
+            clean.isEmpty() -> "Chưa có nhạc sảnh"
+            isPlaying -> clean
+            else -> clean
         }
         titleText.isSelected = true
+
+        statusChip.text = when {
+            clean.isEmpty() -> "NO AUDIO"
+            isPlaying -> "♪ BGM"
+            else -> "❚❚ TẮT"
+        }
+        statusChip.background = GradientDrawable().apply {
+            setColor(
+                Color.parseColor(
+                    when {
+                        clean.isEmpty() -> "#64748B"
+                        isPlaying -> "#0284C7"
+                        else -> "#94A3B8"
+                    }
+                )
+            )
+            cornerRadius = 4f * d
+        }
         discView.setPlaying(isPlaying)
         waveView.setPlaying(isPlaying, clean.hashCode())
     }
@@ -106,12 +153,12 @@ internal class LobbyMusicWidget(context: Context) : LinearLayout(context) {
 
         private val discPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.FILL
-            color = Color.parseColor("#0F172A")
+            color = Color.parseColor("#16325C")
         }
         private val groovePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
             strokeWidth = 1f * resources.displayMetrics.density
-            color = Color.parseColor("#38CBD5E1")
+            color = Color.parseColor("#44CBD5E1")
         }
         private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
@@ -123,25 +170,18 @@ internal class LobbyMusicWidget(context: Context) : LinearLayout(context) {
         private val accentArcPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
             strokeCap = Paint.Cap.ROUND
-            strokeWidth = 2.2f * resources.displayMetrics.density
-            color = Color.parseColor("#CC7DD3FC")
+            strokeWidth = 2f * resources.displayMetrics.density
+            color = Color.parseColor("#D97DD3FC")
         }
         private val holePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.FILL
-            color = Color.parseColor("#090E1A")
+            color = Color.parseColor("#F8FBFF")
         }
         private val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.FILL
             color = Color.WHITE
         }
-        private val shinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
-            strokeCap = Paint.Cap.ROUND
-            strokeWidth = 1.6f * resources.displayMetrics.density
-            color = Color.parseColor("#4DFFFFFF")
-        }
         private val arcRect = RectF()
-        private val shineRect = RectF()
 
         fun setPlaying(isPlaying: Boolean) {
             playing = isPlaying
@@ -176,7 +216,7 @@ internal class LobbyMusicWidget(context: Context) : LinearLayout(context) {
             val dt = ((now - lastMs).coerceIn(0L, 60L)) / 1000f
             lastMs = now
 
-            val targetSpeed = if (playing) 82f else 0f
+            val targetSpeed = if (playing) 86f else 0f
             speed += (targetSpeed - speed) * (dt * 6f).coerceAtMost(1f)
             if (!playing && speed < 0.8f) speed = 0f
             angle = (angle + speed * dt) % 360f
@@ -185,35 +225,27 @@ internal class LobbyMusicWidget(context: Context) : LinearLayout(context) {
             val cy = h * 0.5f
             val r = (minOf(w, h) * 0.5f) - borderPaint.strokeWidth
 
-            // Nen dia than + ranh dia
             canvas.drawCircle(cx, cy, r, discPaint)
             canvas.drawCircle(cx, cy, r * 0.78f, groovePaint)
             canvas.drawCircle(cx, cy, r * 0.60f, groovePaint)
 
-            // Phan xoay theo goc angle
             canvas.save()
             canvas.rotate(angle, cx, cy)
-
             arcRect.set(cx - r * 0.70f, cy - r * 0.70f, cx + r * 0.70f, cy + r * 0.70f)
             canvas.drawArc(arcRect, -25f, 65f, false, accentArcPaint)
             canvas.drawArc(arcRect, 155f, 45f, false, accentArcPaint)
 
-            // Nhan mau o tam dia
             labelPaint.shader = LinearGradient(
-                cx - r * 0.42f, cy - r * 0.42f, cx + r * 0.42f, cy + r * 0.42f,
-                Color.parseColor("#38BDF8"), Color.parseColor("#4ADE80"),
+                cx - r * 0.44f, cy - r * 0.44f, cx + r * 0.44f, cy + r * 0.44f,
+                Color.parseColor("#0284C7"), Color.parseColor("#38BDF8"),
                 Shader.TileMode.CLAMP
             )
-            canvas.drawCircle(cx, cy, r * 0.42f, labelPaint)
+            canvas.drawCircle(cx, cy, r * 0.44f, labelPaint)
             canvas.drawCircle(cx + r * 0.22f, cy, r * 0.08f, dotPaint)
             canvas.drawCircle(cx, cy, r * 0.14f, holePaint)
             canvas.restore()
 
-            // Anh phan chieu co dinh + vien sang khi dang phat
-            shineRect.set(cx - r * 0.86f, cy - r * 0.86f, cx + r * 0.86f, cy + r * 0.86f)
-            canvas.drawArc(shineRect, -135f, 52f, false, shinePaint)
-
-            borderPaint.color = Color.parseColor(if (playing) "#CC4ADE80" else "#6694A3B8")
+            borderPaint.color = Color.parseColor(if (playing) "#CC0284C7" else "#8094A3B8")
             canvas.drawCircle(cx, cy, r, borderPaint)
 
             if (attached && (playing || speed > 0f)) {
@@ -224,13 +256,17 @@ internal class LobbyMusicWidget(context: Context) : LinearLayout(context) {
 
     private class SoundWaveView(context: Context) : View(context) {
         private val barCount = 18
-        private val levels = FloatArray(barCount) { 0.14f }
+        private val levels = FloatArray(barCount) { 0.16f }
         private var playing = false
         private var seed = 7
         private var phase = 0f
         private var lastMs = System.currentTimeMillis()
         private var attached = false
 
+        private val trackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+            color = Color.parseColor("#1A0284C7")
+        }
         private val barPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.FILL
         }
@@ -271,11 +307,12 @@ internal class LobbyMusicWidget(context: Context) : LinearLayout(context) {
                 barPaint.shader = LinearGradient(
                     0f, h, w, 0f,
                     intArrayOf(
+                        Color.parseColor("#0284C7"),
                         Color.parseColor("#38BDF8"),
-                        Color.parseColor("#4ADE80"),
-                        Color.parseColor("#FDE047")
+                        Color.parseColor("#22C55E"),
+                        Color.parseColor("#F59E0B")
                     ),
-                    floatArrayOf(0f, 0.58f, 1f),
+                    floatArrayOf(0f, 0.45f, 0.78f, 1f),
                     Shader.TileMode.CLAMP
                 )
             }
@@ -283,34 +320,37 @@ internal class LobbyMusicWidget(context: Context) : LinearLayout(context) {
             val now = System.currentTimeMillis()
             val dt = ((now - lastMs).coerceIn(0L, 60L)) / 1000f
             lastMs = now
-            if (playing) phase += dt * 4.4f
+            if (playing) phase += dt * 4.5f
 
             var stillSettling = false
-            val gap = (w * 0.022f).coerceAtLeast(1.5f * resources.displayMetrics.density)
-            val barW = ((w - gap * (barCount - 1)) / barCount).coerceAtLeast(2f)
+            val gap = (w * 0.022f).coerceAtLeast(1.8f * resources.displayMetrics.density)
+            val barW = ((w - gap * (barCount - 1)) / barCount).coerceAtLeast(2.2f)
             val radius = barW * 0.5f
 
             val beatPulse = 0.65f + 0.35f * sin(phase * 1.45f + seed * 0.1f).toFloat()
 
             for (i in 0 until barCount) {
+                val left = i * (barW + gap)
+                barRect.set(left, 0f, left + barW, h)
+                canvas.drawRoundRect(barRect, radius, radius, trackPaint)
+
                 val target = if (playing) {
                     val pos = i.toFloat() / (barCount - 1)
-                    val envelope = 0.55f + 0.45f * sin(pos * Math.PI).toFloat()
+                    val envelope = 0.52f + 0.48f * sin(pos * Math.PI).toFloat()
                     val w1 = abs(sin(phase * (1.15f + (i % 5) * 0.22f) + i * 0.72f + seed)).toFloat()
                     val w2 = abs(sin(phase * 2.35f - i * 0.48f + seed * 0.3f)).toFloat()
                     (0.18f + (w1 * 0.55f + w2 * 0.45f) * envelope * beatPulse).coerceIn(0.16f, 1f)
                 } else {
-                    0.14f
+                    0.16f
                 }
 
                 val factor = if (target > levels[i]) 0.42f else 0.18f
                 levels[i] += (target - levels[i]) * factor
-                if (!playing && abs(levels[i] - 0.14f) > 0.015f) {
+                if (!playing && abs(levels[i] - 0.16f) > 0.015f) {
                     stillSettling = true
                 }
 
-                val barH = (levels[i] * h).coerceAtLeast(2.2f * resources.displayMetrics.density)
-                val left = i * (barW + gap)
+                val barH = (levels[i] * h).coerceAtLeast(2.6f * resources.displayMetrics.density)
                 barRect.set(left, h - barH, left + barW, h)
                 canvas.drawRoundRect(barRect, radius, radius, barPaint)
             }
