@@ -1710,19 +1710,30 @@ class RetroActivity : AppCompatActivity(), SurfaceHolder.Callback, RetroBridge.L
     }
 
     private fun decodeSampledBitmapFromUri(uri: Uri, maxDim: Int): Bitmap? {
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        contentResolver.openInputStream(uri)?.use {
-            BitmapFactory.decodeStream(it, null, bounds)
-        } ?: return null
-        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        var tmpFile: File? = null
+        return try {
+            val stream = contentResolver.openInputStream(uri) ?: return null
+            val tmp = File.createTempFile("hina_cover_", ".tmp", cacheDir)
+            tmpFile = tmp
+            stream.use { inp ->
+                FileOutputStream(tmp).use { out -> inp.copyTo(out) }
+            }
+            if (tmp.length() <= 0L) return null
 
-        var sample = 1
-        while (bounds.outWidth / sample > maxDim || bounds.outHeight / sample > maxDim) {
-            sample *= 2
-        }
-        val opts = BitmapFactory.Options().apply { inSampleSize = sample }
-        return contentResolver.openInputStream(uri)?.use {
-            BitmapFactory.decodeStream(it, null, opts)
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(tmp.absolutePath, bounds)
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+
+            var sample = 1
+            while (bounds.outWidth / sample > maxDim || bounds.outHeight / sample > maxDim) {
+                sample *= 2
+            }
+            val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+            BitmapFactory.decodeFile(tmp.absolutePath, opts)
+        } catch (_: Exception) {
+            null
+        } finally {
+            tmpFile?.delete()
         }
     }
 
