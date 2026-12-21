@@ -1,6 +1,7 @@
 package com.hinalauncher
 
 import android.content.Context
+import android.content.Intent
 import android.content.res.AssetFileDescriptor
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -52,6 +53,7 @@ class CampaignHubUi(
         fun onOpenMinecraft()
         fun onOpenOpsu()
         fun onOpenPs1()
+        fun onOpenVn(): Boolean = false
         fun onOpenStats()
         fun onRefreshStorage()
         fun onOpenRam()
@@ -63,6 +65,7 @@ class CampaignHubUi(
     companion object {
         private const val ICON_FOLDER = "loppy_icons"
         private const val BG_KEY = "campaign_bg"
+        private const val VN_LIBRARY_ACTIVITY_CLASS = "com.hinalauncher.vn.VnLibraryActivity"
         private const val TAN_ANGLE = 0.088f // ~5.0 do nghieng song song sat anh mau
         private const val MAX_BG_DIM = 1920
         private const val MAX_CARD_DIM = 512
@@ -855,7 +858,7 @@ class CampaignHubUi(
         placeSlanted(lockScrim, padX, botY + padY + (slimH + slimGap) * 2f, slimW, slimH)
         animatedCards.add(lockScrim)
 
-        // ── DUOI PHAI: Hang 1 (3 the doc: Retro PS1 | Khoa | Khoa) ──
+        // ── DUOI PHAI: Hang 1 (3 the doc: Retro PS1 | Hina VN | Khoa) ──
         val rightX0 = leftPanelW + panelGap + padX
         val rightInnerW = rightPanelW - padX * 2f
         val rGapY = dpF(5.5f)
@@ -883,21 +886,25 @@ class CampaignHubUi(
         placeSlanted(ps1Card, rightX0, botY + padY, r1CardW, r1H)
         animatedCards.add(ps1Card)
 
-        val lockJfd = buildFooterCard(
-            iconKey = "campaign_locked_jfd",
-            title = "Đang khóa",
+        val vnCard = buildFooterCard(
+            iconKey = "campaign_vn",
+            title = "Hina VN",
             subtitle = null,
             heightPx = r1H,
             footerRatio = 0.27f,
-            locked = true,
-            fallbackStart = "#64748B",
-            fallbackEnd = "#1E293B",
-            titleSizeSp = 8.2f,
+            locked = false,
+            fallbackStart = "#EC4899",
+            fallbackEnd = "#4C1D95",
+            titleSizeSp = 9.2f,
             subSizeSp = 0f,
-            showDot = false
-        ) { view -> onLockedClick(view) }
-        placeSlanted(lockJfd, rightX0 + r1CardW + r1GapX, botY + padY, r1CardW, r1H)
-        animatedCards.add(lockJfd)
+            showDot = true
+        ) {
+            if (!callbacks.onOpenVn()) {
+                openVnHub()
+            }
+        }
+        placeSlanted(vnCard, rightX0 + r1CardW + r1GapX, botY + padY, r1CardW, r1H)
+        animatedCards.add(vnCard)
 
         val lockGrand = buildFooterCard(
             iconKey = "campaign_locked_grand",
@@ -1158,6 +1165,21 @@ class CampaignHubUi(
 
         attachPress(wrap, onAction = { onClick(wrap) })
         return wrap
+    }
+
+    private fun openVnHub() {
+        val intent = Intent().apply {
+            setClassName(context, VN_LIBRARY_ACTIVITY_CLASS)
+        }
+        runCatching {
+            context.startActivity(intent)
+        }.onFailure {
+            Toast.makeText(
+                context,
+                "Không mở được Hina VN (${it.javaClass.simpleName}) — kiểm tra khai báo VnLibraryActivity trong AndroidManifest.xml.",
+                Toast.LENGTH_LONG
+            ).show()
+        }
     }
 
     private fun onLockedClick(view: View) {
