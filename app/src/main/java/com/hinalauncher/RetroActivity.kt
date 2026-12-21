@@ -121,6 +121,7 @@ class RetroActivity : AppCompatActivity(), SurfaceHolder.Callback, RetroBridge.L
         private const val PREFS_NAME = "hina_ps1_prefs"
         private const val KEY_BGM_MUTED = "ps1_bgm_muted"
         private const val PS1_BGM_STEM = "ps1_bgm"
+        private const val SUGGEST_GAMES_URL = "https://archive.org/download/ps1-rip-chd-ck"
 
         private val ROM_EXTS = setOf("chd", "pbp", "cue", "iso", "img", "bin", "mdf")
         private val AUDIO_EXTS = setOf("mp3", "ogg", "wav", "m4a", "aac", "flac")
@@ -166,6 +167,7 @@ class RetroActivity : AppCompatActivity(), SurfaceHolder.Callback, RetroBridge.L
     private lateinit var coreStatusChip: TextView
     private lateinit var bgmToggleBtn: FrameLayout
     private lateinit var bgmToggleIcon: VectorIconView
+    private var browserOverlay: HinaBrowserOverlay? = null
 
     // Showcase elements
     private lateinit var showcaseContentWrap: FrameLayout
@@ -317,6 +319,26 @@ class RetroActivity : AppCompatActivity(), SurfaceHolder.Callback, RetroBridge.L
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
+        )
+
+        // 6. Trinh duyet noi Hina Browser (lazy-init WebView, dat tren pickerOverlay)
+        browserOverlay = HinaBrowserOverlay(
+            activity = this,
+            root = root,
+            dismissOnOutsideTap = false,
+            onVisibilityChanged = { visible ->
+                if (visible) {
+                    stopPickerAmbient()
+                } else {
+                    applyImmersive()
+                    if (isForeground && !isGameplayActive && pickerOverlay.visibility == View.VISIBLE) {
+                        startPickerAmbient()
+                    }
+                }
+            },
+            onFullscreenChanged = { full ->
+                if (!full) applyImmersive()
+            }
         )
 
         root.addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
@@ -606,7 +628,7 @@ class RetroActivity : AppCompatActivity(), SurfaceHolder.Callback, RetroBridge.L
             }
         })
 
-        // Nut goi y tai game (chi tao nut cho san, chua gan lien ket)
+        // Nut goi y tai game -> mo Hina Browser vao kho game PS1
         val suggestBtn = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
@@ -626,16 +648,17 @@ class RetroActivity : AppCompatActivity(), SurfaceHolder.Callback, RetroBridge.L
                 includeFontPadding = false
             })
             attachPress(this) {
-                Toast.makeText(
-                    this@RetroActivity,
-                    "Nút gợi ý tải game đang chờ tích hợp liên kết tìm kiếm!",
-                    Toast.LENGTH_SHORT
-                ).show()
+                openSuggestedGamesBrowser()
             }
         }
         card.addView(suggestBtn)
 
         return card
+    }
+
+    private fun openSuggestedGamesBrowser() {
+        val overlay = browserOverlay ?: return
+        overlay.open(SUGGEST_GAMES_URL)
     }
 
     private fun buildRightShowcase(): FrameLayout {
@@ -885,7 +908,9 @@ class RetroActivity : AppCompatActivity(), SurfaceHolder.Callback, RetroBridge.L
         pickerOverlay.scaleY = 1f
 
         refreshRomList(animateRows = animateEnter)
-        startPickerAmbient()
+        if (browserOverlay?.isShowing() != true) {
+            startPickerAmbient()
+        }
 
         if (animateEnter) {
             playPickerEnterAnim()
@@ -1965,6 +1990,7 @@ class RetroActivity : AppCompatActivity(), SurfaceHolder.Callback, RetroBridge.L
             return
         }
 
+        browserOverlay?.hide()
         isGameplayActive = true
         activeRom = rom
         isPaused = false
@@ -2299,6 +2325,7 @@ class RetroActivity : AppCompatActivity(), SurfaceHolder.Callback, RetroBridge.L
         padView.clearAll()
         stopPickerAmbient()
         bgmPlayer?.pauseImmediate()
+        browserOverlay?.onHostPause()
         if (emuThread?.isAlive == true) {
             RetroBridge.nativeSetPaused(true)
         }
@@ -2309,8 +2336,11 @@ class RetroActivity : AppCompatActivity(), SurfaceHolder.Callback, RetroBridge.L
         super.onResume()
         isForeground = true
         applyImmersive()
+        browserOverlay?.onHostResume()
         if (!isGameplayActive && pickerOverlay.visibility == View.VISIBLE) {
-            startPickerAmbient()
+            if (browserOverlay?.isShowing() != true) {
+                startPickerAmbient()
+            }
             bgmPlayer?.startOrResume()
         } else if (!isPaused && isGameplayActive && emuThread?.isAlive == true) {
             RetroBridge.nativeSetPaused(false)
@@ -2319,6 +2349,9 @@ class RetroActivity : AppCompatActivity(), SurfaceHolder.Callback, RetroBridge.L
 
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
+        if (browserOverlay?.handleBack() == true) {
+            return
+        }
         if (pickerOverlay.visibility == View.VISIBLE) {
             finish()
         } else {
@@ -2334,6 +2367,8 @@ class RetroActivity : AppCompatActivity(), SurfaceHolder.Callback, RetroBridge.L
         bgmPlayer?.release()
         bgmPlayer = null
         activeEditorDialog?.dismiss()
+        browserOverlay?.release()
+        browserOverlay = null
         if (::showcasePosterImage.isInitialized) showcasePosterImage.setImageBitmap(null)
         coverBitmapCache.clear()
         fallbackAvatarCache.clear()
