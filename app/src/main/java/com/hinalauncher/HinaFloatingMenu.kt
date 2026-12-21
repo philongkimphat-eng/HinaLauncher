@@ -37,7 +37,22 @@ class HinaFloatingMenu(
     private val thirdTileGlyph: String = "F3",
     private val extraTileLabel: String? = null,
     private val extraTileGlyph: String = "🖱",
-    private val onExtraTileClick: (() -> Unit)? = null
+    private val onExtraTileClick: (() -> Unit)? = null,
+    private val hideTileLabelOn: String = "Ẩn nút",
+    private val hideTileLabelOff: String = "Hiện nút",
+    private val initialButtonsShown: Boolean = true,
+    private val logTileLabelOn: String = "Ẩn LOG",
+    private val logTileLabelOff: String = "LOG",
+    private val logTileGlyph: String = "≡",
+    private val initialLogShown: Boolean = true,
+    private val logDotWhenOn: Boolean = false,
+    private val thirdTileIconAsset: String = "icon_f3",
+    private val logTileIconAsset: String = "icon_log",
+    private val extraTileIconAsset: String = "icon_pc",
+    private val closeOnToggleButtons: Boolean = true,
+    private val closeOnToggleLog: Boolean = true,
+    private val closeOnThirdTile: Boolean = true,
+    private val closeOnExtraTile: Boolean = true
 ) {
 
     private val uiHandler = Handler(Looper.getMainLooper())
@@ -50,8 +65,10 @@ class HinaFloatingMenu(
     private var isPanelOpen = false
     private var menuEnabled = true
 
-    private var buttonsShown = true
-    private var logShown = true
+    private var buttonsShown = initialButtonsShown
+    private var logShown = initialLogShown
+    private var extraActive = false
+    private var extraActiveLabel: String? = null
 
     private val bubbleSizePx = px(44)
     private val edgeMarginPx = px(6)
@@ -68,6 +85,8 @@ class HinaFloatingMenu(
     private lateinit var hideTileDot: View
     private lateinit var logTileLabel: TextView
     private lateinit var logTileDot: View
+    private var extraTileLabelView: TextView? = null
+    private var extraTileDot: View? = null
 
     private val autoDockRunnable = Runnable { dockToEdge() }
     private val clockTickRunnable = object : Runnable {
@@ -245,7 +264,7 @@ class HinaFloatingMenu(
         })
         body.addView(statusBar)
 
-        // Hang 1: An nut, Cai dat, F3 / Go chu
+        // Hang 1: An nut, Cai dat, F3 / Menu
         val row1 = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             layoutParams = LinearLayout.LayoutParams(
@@ -255,10 +274,10 @@ class HinaFloatingMenu(
             ).apply { bottomMargin = px(5) }
         }
 
-        val hideTile = createAppTile("icon_hide", "Ẩn nút", "◎", "#E0F2FE", "#0284C7") {
+        val hideTile = createAppTile("icon_hide", hideTileLabelOn, "◎", "#E0F2FE", "#0284C7") {
             buttonsShown = onToggleButtons()
             refreshTileStates()
-            closePanel()
+            if (closeOnToggleButtons) closePanel()
         }
         hideTileLabel = hideTile.second
         hideTileDot = hideTile.third
@@ -270,14 +289,14 @@ class HinaFloatingMenu(
         }
         row1.addView(settingsTile.first)
 
-        val f3Tile = createAppTile("icon_f3", thirdTileLabel, thirdTileGlyph, "#F0F9FF", "#0369A1") {
+        val f3Tile = createAppTile(thirdTileIconAsset, thirdTileLabel, thirdTileGlyph, "#F0F9FF", "#0369A1") {
             onPressF3()
-            closePanel()
+            if (closeOnThirdTile) closePanel()
         }
         row1.addView(f3Tile.first)
         body.addView(row1)
 
-        // Hang 2: LOG, Thoat, + O tuy chon (PC Touch hoac o trong can luoi)
+        // Hang 2: LOG / Auto, Thoat, + O tuy chon (PC Touch / Skip)
         val row2 = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             layoutParams = LinearLayout.LayoutParams(
@@ -287,10 +306,10 @@ class HinaFloatingMenu(
             )
         }
 
-        val logTile = createAppTile("icon_log", "LOG", "≡", "#F0F9FF", "#0284C7") {
+        val logTile = createAppTile(logTileIconAsset, logTileLabelOff, logTileGlyph, "#F0F9FF", "#0284C7") {
             logShown = onToggleLog()
             refreshTileStates()
-            closePanel()
+            if (closeOnToggleLog) closePanel()
         }
         logTileLabel = logTile.second
         logTileDot = logTile.third
@@ -303,10 +322,12 @@ class HinaFloatingMenu(
         row2.addView(exitTile.first)
 
         if (extraTileLabel != null && onExtraTileClick != null) {
-            val extraTile = createAppTile("icon_pc", extraTileLabel, extraTileGlyph, "#ECFEFF", "#0891B2") {
-                closePanel()
+            val extraTile = createAppTile(extraTileIconAsset, extraTileLabel, extraTileGlyph, "#ECFEFF", "#0891B2") {
                 onExtraTileClick.invoke()
+                if (closeOnExtraTile) closePanel()
             }
+            extraTileLabelView = extraTile.second
+            extraTileDot = extraTile.third
             row2.addView(extraTile.first)
         } else {
             row2.addView(View(ctx).apply {
@@ -386,7 +407,7 @@ class HinaFloatingMenu(
             iconBox.addView(
                 TextView(ctx).apply {
                     text = fallbackGlyph
-                    textSize = 15f
+                    textSize = 14f
                     setTypeface(null, Typeface.BOLD)
                     setTextColor(Color.parseColor(fallbackFgHex))
                     gravity = Gravity.CENTER
@@ -433,14 +454,30 @@ class HinaFloatingMenu(
     }
 
     private fun refreshTileStates() {
-        hideTileLabel.text = if (buttonsShown) "Ẩn nút" else "Hiện nút"
+        hideTileLabel.text = if (buttonsShown) hideTileLabelOn else hideTileLabelOff
         hideTileDot.visibility = if (!buttonsShown) View.VISIBLE else View.GONE
-        logTileLabel.text = if (logShown) "Ẩn LOG" else "LOG"
-        logTileDot.visibility = if (logShown) View.VISIBLE else View.GONE
+        logTileLabel.text = if (logShown) logTileLabelOn else logTileLabelOff
+        val showLogDot = if (logDotWhenOn) logShown else !logShown
+        logTileDot.visibility = if (showLogDot) View.VISIBLE else View.GONE
+        if (extraTileLabel != null) {
+            extraTileLabelView?.text = if (extraActive) extraActiveLabel ?: extraTileLabel else extraTileLabel
+            extraTileDot?.visibility = if (extraActive) View.VISIBLE else View.GONE
+        }
+    }
+
+    fun syncButtonsVisible(visible: Boolean) {
+        buttonsShown = visible
+        refreshTileStates()
     }
 
     fun syncLogVisible(visible: Boolean) {
         logShown = visible
+        refreshTileStates()
+    }
+
+    fun syncExtraActive(active: Boolean, activeLabel: String? = null) {
+        extraActive = active
+        extraActiveLabel = activeLabel
         refreshTileStates()
     }
 
