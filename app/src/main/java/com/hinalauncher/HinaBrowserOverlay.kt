@@ -9,10 +9,11 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Color
-import android.graphics.Outline
 import android.graphics.Typeface
+import android.graphics.drawable.ClipDrawable
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.LayerDrawable
 import android.net.Uri
 import android.text.TextUtils
 import android.view.Gravity
@@ -21,7 +22,6 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.ViewGroup
-import android.view.ViewOutlineProvider
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.webkit.CookieManager
@@ -191,7 +191,7 @@ class HinaBrowserOverlay(
         backdrop = View(activity).apply {
             setBackgroundColor(Color.parseColor("#660F172A"))
             visibility = View.GONE
-            elevation = px(38).toFloat()
+            elevation = 0f
             isClickable = true
             setOnClickListener {
                 if (dismissOnOutsideTap) hide()
@@ -199,30 +199,23 @@ class HinaBrowserOverlay(
         }
         root.addView(backdrop, matchParent())
 
+        // Tránh clipToOutline + elevation trên khung chứa WebView để không gây lỗi HWUI/chớp trắng tràn khung
         panel = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
-            background = cardBg("#F8FBFF", 16f, "#7DD3FC", 1.8f)
-            setPadding(px(2), px(2), px(2), px(2))
+            background = cardBg("#F8FBFF", 12f, "#7DD3FC", 1.8f)
+            setPadding(px(2), px(2), px(2), px(8))
             visibility = View.GONE
-            elevation = px(40).toFloat()
+            elevation = 0f
+            clipChildren = true
+            clipToPadding = true
             isClickable = true
-            outlineProvider = object : ViewOutlineProvider() {
-                override fun getOutline(view: View, outline: Outline) {
-                    val r = if (isMaximized) 0f else px(16).toFloat()
-                    outline.setRoundRect(0, 0, view.width, view.height, r)
-                }
-            }
-            clipToOutline = true
         }
 
         // --- Header / thanh kéo ---
         headerBar = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            background = GradientDrawable(
-                GradientDrawable.Orientation.LEFT_RIGHT,
-                intArrayOf(Color.parseColor("#0284C7"), Color.parseColor("#38BDF8"))
-            )
+            background = headerBg(10f)
             setPadding(px(10), px(5), px(6), px(5))
         }
 
@@ -256,7 +249,6 @@ class HinaBrowserOverlay(
             isMaximized = !isMaximized
             maxBtn.text = if (isMaximized) "❐" else "□"
             applyPanelGeometry(resetCenter = false)
-            panel.invalidateOutline()
         }
         headerBar.addView(maxBtn, LinearLayout.LayoutParams(
             px(28), px(24)
@@ -298,6 +290,7 @@ class HinaBrowserOverlay(
         reloadBtn = navIconBtn("↻") {
             val wv = webView ?: return@navIconBtn
             if (showingHome) return@navIconBtn
+            resumeWebSurface(wv)
             if (isLoading) wv.stopLoading() else wv.reload()
         }
         val homeBtn = navIconBtn("⌂") { showHome() }
@@ -351,13 +344,22 @@ class HinaBrowserOverlay(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
         ))
 
-        // --- Thanh tiến trình mảnh ---
+        // --- Thanh tiến trình mảnh chạy đúng % ---
         progressBar = ProgressBar(activity, null, android.R.attr.progressBarStyleHorizontal).apply {
             max = 100
             progress = 0
             visibility = View.INVISIBLE
-            progressDrawable = GradientDrawable().apply {
-                setColor(Color.parseColor("#38BDF8"))
+            val trackBg = GradientDrawable().apply {
+                setColor(Color.parseColor("#E0F2FE"))
+            }
+            val fillClip = ClipDrawable(
+                GradientDrawable().apply { setColor(Color.parseColor("#38BDF8")) },
+                Gravity.START,
+                ClipDrawable.HORIZONTAL
+            )
+            progressDrawable = LayerDrawable(arrayOf(trackBg, fillClip)).apply {
+                setId(0, android.R.id.background)
+                setId(1, android.R.id.progress)
             }
         }
         panel.addView(progressBar, LinearLayout.LayoutParams(
@@ -366,7 +368,9 @@ class HinaBrowserOverlay(
 
         // --- Khu nội dung (Home native + WebView lazy) ---
         contentWrap = FrameLayout(activity).apply {
-            setBackgroundColor(Color.WHITE)
+            setBackgroundColor(Color.parseColor("#F8FBFF"))
+            clipChildren = true
+            clipToPadding = true
         }
         panel.addView(contentWrap, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f
@@ -385,7 +389,7 @@ class HinaBrowserOverlay(
         fullscreenContainer = FrameLayout(activity).apply {
             setBackgroundColor(Color.BLACK)
             visibility = View.GONE
-            elevation = px(60).toFloat()
+            elevation = 0f
         }
         root.addView(fullscreenContainer, matchParent())
 
@@ -402,6 +406,8 @@ class HinaBrowserOverlay(
             isOpen = true
             backdrop.visibility = View.VISIBLE
             panel.visibility = View.VISIBLE
+            backdrop.bringToFront()
+            panel.bringToFront()
             if (root.width > 0 && root.height > 0) {
                 viewportW = root.width
                 viewportH = root.height
@@ -413,7 +419,9 @@ class HinaBrowserOverlay(
                     applyPanelGeometry(resetCenter = !hasPositionedWindow)
                 }
             }
-            webView?.onResume()
+            if (!showingHome) {
+                webView?.let { resumeWebSurface(it) }
+            }
             onVisibilityChanged?.invoke(true)
         }
         if (!initialUrlOrQuery.isNullOrBlank()) {
@@ -427,7 +435,7 @@ class HinaBrowserOverlay(
         if (!isOpen) return
         hideKeyboard()
         if (customView != null) exitFullscreenVideo()
-        if (pauseMedia) pauseWebMedia()
+        if (pauseMedia) pauseWebMedia(pauseCompositor = true)
         isOpen = false
         panel.visibility = View.GONE
         backdrop.visibility = View.GONE
@@ -472,11 +480,13 @@ class HinaBrowserOverlay(
     }
 
     fun onHostPause() {
-        pauseWebMedia()
+        pauseWebMedia(pauseCompositor = true)
     }
 
     fun onHostResume() {
-        if (isOpen) webView?.onResume()
+        if (isOpen && !showingHome) {
+            webView?.let { resumeWebSurface(it) }
+        }
     }
 
     fun release() {
@@ -500,7 +510,8 @@ class HinaBrowserOverlay(
         webView?.let { return it }
 
         val wv = WebView(activity).apply {
-            setBackgroundColor(Color.WHITE)
+            setBackgroundColor(Color.parseColor("#F8FBFF"))
+            overScrollMode = View.OVER_SCROLL_NEVER
             isFocusable = true
             isFocusableInTouchMode = true
 
@@ -544,6 +555,7 @@ class HinaBrowserOverlay(
                 }
 
                 override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                    if (showingHome) return
                     isLoading = true
                     if (!url.isNullOrBlank()) {
                         currentUrl = url
@@ -554,7 +566,15 @@ class HinaBrowserOverlay(
                     updateNavState()
                 }
 
+                override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
+                    if (showingHome || url.isNullOrBlank() || url == "about:blank") return
+                    currentUrl = url
+                    if (!addressBar.hasFocus()) addressBar.setText(url)
+                    updateNavState()
+                }
+
                 override fun onPageFinished(view: WebView?, url: String?) {
+                    if (showingHome) return
                     isLoading = false
                     progressBar.visibility = View.INVISIBLE
                     if (!url.isNullOrBlank()) {
@@ -562,7 +582,7 @@ class HinaBrowserOverlay(
                         if (!addressBar.hasFocus()) addressBar.setText(url)
                         val title = view?.title?.takeIf { it.isNotBlank() } ?: hostOf(url)
                         currentTitle = title
-                        if (!showingHome) titleText.text = title
+                        titleText.text = title
                         if (url != "about:blank") pushHistory(title, url)
                     }
                     updateNavState()
@@ -571,11 +591,12 @@ class HinaBrowserOverlay(
 
             webChromeClient = object : WebChromeClient() {
                 override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                    if (showingHome) return
                     progressBar.progress = newProgress.coerceIn(0, 100)
                     if (newProgress >= 100) {
                         progressBar.visibility = View.INVISIBLE
                         isLoading = false
-                    } else if (!showingHome) {
+                    } else {
                         progressBar.visibility = View.VISIBLE
                         isLoading = true
                     }
@@ -583,9 +604,10 @@ class HinaBrowserOverlay(
                 }
 
                 override fun onReceivedTitle(view: WebView?, title: String?) {
+                    if (showingHome) return
                     if (!title.isNullOrBlank()) {
                         currentTitle = title
-                        if (!showingHome) titleText.text = title
+                        titleText.text = title
                     }
                 }
 
@@ -600,6 +622,7 @@ class HinaBrowserOverlay(
                     fullscreenContainer.removeAllViews()
                     fullscreenContainer.addView(view, matchParent())
                     fullscreenContainer.visibility = View.VISIBLE
+                    fullscreenContainer.bringToFront()
                     panel.visibility = View.GONE
                     backdrop.visibility = View.GONE
                     onFullscreenChanged?.invoke(true)
@@ -894,6 +917,7 @@ class HinaBrowserOverlay(
         showingHome = false
         homeView.visibility = View.GONE
         wv.visibility = View.VISIBLE
+        resumeWebSurface(wv)
         if (!addressBar.hasFocus()) addressBar.setText(url)
         titleText.text = hostOf(url)
         wv.loadUrl(url)
@@ -905,27 +929,42 @@ class HinaBrowserOverlay(
         showingHome = false
         homeView.visibility = View.GONE
         wv.visibility = View.VISIBLE
+        resumeWebSurface(wv)
         titleText.text = currentTitle.ifBlank { hostOf(currentUrl) }
         if (!addressBar.hasFocus()) addressBar.setText(currentUrl)
         updateNavState()
     }
 
     private fun showHome() {
+        if (customView != null) exitFullscreenVideo()
         showingHome = true
-        pauseWebMedia()
-        webView?.visibility = View.GONE
+        isLoading = false
+        webView?.let { wv ->
+            wv.stopLoading()
+            // Không gọi wv.onPause() khi chỉ ẩn về Home để tránh đóng băng compositor Chromium
+            pauseWebMedia(pauseCompositor = false)
+            wv.visibility = View.GONE
+        }
         homeView.visibility = View.VISIBLE
         progressBar.visibility = View.INVISIBLE
+        progressBar.progress = 0
         titleText.text = "HINA BROWSER"
         if (!addressBar.hasFocus()) addressBar.setText("")
         rebuildHomeLists()
         updateNavState()
     }
 
+    private fun resumeWebSurface(wv: WebView) {
+        wv.onResume()
+        wv.requestFocus()
+        wv.postInvalidateOnAnimation()
+    }
+
     private fun goBackStep() {
         val wv = webView
         if (showingHome || wv == null) return
         if (wv.canGoBack()) {
+            resumeWebSurface(wv)
             wv.goBack()
         } else {
             showHome()
@@ -952,7 +991,10 @@ class HinaBrowserOverlay(
         modeBadge.text = if (desktopMode) "PC" else "MB"
         webView?.let { wv ->
             wv.settings.userAgentString = if (desktopMode) DESKTOP_UA else defaultUserAgent
-            if (!showingHome) wv.reload()
+            if (!showingHome) {
+                resumeWebSurface(wv)
+                wv.reload()
+            }
         }
         Toast.makeText(
             activity,
@@ -1011,7 +1053,7 @@ class HinaBrowserOverlay(
             val intent = Intent.parseUri(rawUrl, Intent.URI_INTENT_SCHEME)
             val fallback = intent.getStringExtra("browser_fallback_url")
             if (!fallback.isNullOrBlank() && (fallback.startsWith("http://") || fallback.startsWith("https://"))) {
-                webView?.loadUrl(fallback)
+                webView?.let { resumeWebSurface(it); it.loadUrl(fallback) }
                 return true
             }
             AlertDialog.Builder(activity)
@@ -1056,17 +1098,22 @@ class HinaBrowserOverlay(
         if (isOpen) {
             backdrop.visibility = View.VISIBLE
             panel.visibility = View.VISIBLE
+            backdrop.bringToFront()
+            panel.bringToFront()
+            if (!showingHome) webView?.let { resumeWebSurface(it) }
         }
         onFullscreenChanged?.invoke(false)
     }
 
-    private fun pauseWebMedia() {
+    private fun pauseWebMedia(pauseCompositor: Boolean) {
         val wv = webView ?: return
         wv.evaluateJavascript(
             "(function(){document.querySelectorAll('video,audio').forEach(function(e){try{e.pause();}catch(_){}});})();",
             null
         )
-        wv.onPause()
+        if (pauseCompositor) {
+            wv.onPause()
+        }
     }
 
     private fun attachDragHandle(target: View) {
@@ -1118,6 +1165,7 @@ class HinaBrowserOverlay(
             panel.x = 0f
             panel.y = 0f
             panel.background = cardBg("#F8FBFF", 0f, "#7DD3FC", 0f)
+            headerBar.background = headerBg(0f)
             panel.setPadding(0, 0, 0, 0)
         } else {
             val targetW = (viewportW * 0.86f).toInt().coerceIn(px(300).coerceAtMost(viewportW), px(820).coerceAtMost(viewportW))
@@ -1125,8 +1173,9 @@ class HinaBrowserOverlay(
             lp.width = targetW
             lp.height = targetH
             panel.layoutParams = lp
-            panel.background = cardBg("#F8FBFF", 16f, "#7DD3FC", 1.8f)
-            panel.setPadding(px(2), px(2), px(2), px(2))
+            panel.background = cardBg("#F8FBFF", 12f, "#7DD3FC", 1.8f)
+            headerBar.background = headerBg(10f)
+            panel.setPadding(px(2), px(2), px(2), px(8))
 
             val maxX = (viewportW - targetW).coerceAtLeast(0).toFloat()
             val maxY = (viewportH - targetH).coerceAtLeast(0).toFloat()
@@ -1141,7 +1190,6 @@ class HinaBrowserOverlay(
             panel.x = windowX
             panel.y = windowY
         }
-        panel.invalidateOutline()
     }
 
     private fun pushHistory(title: String, url: String) {
@@ -1248,6 +1296,14 @@ class HinaBrowserOverlay(
         setTextColor(Color.parseColor("#94A3B8"))
         background = cardBg("#F1F5F9", 9f, "#E2E8F0", 1f)
         setPadding(px(10), px(8), px(10), px(8))
+    }
+
+    private fun headerBg(radiusDp: Float) = GradientDrawable(
+        GradientDrawable.Orientation.LEFT_RIGHT,
+        intArrayOf(Color.parseColor("#0284C7"), Color.parseColor("#38BDF8"))
+    ).apply {
+        val r = radiusDp * d
+        cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)
     }
 
     private fun cardBg(fillHex: String, radiusDp: Float, strokeHex: String, strokeDp: Float) =
