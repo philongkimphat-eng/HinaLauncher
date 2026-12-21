@@ -98,6 +98,7 @@ class MainActivity : AppCompatActivity() {
     private var startDotPulseAnim: ObjectAnimator? = null
     private var campaignHub: CampaignHubUi? = null
     private var momoTalk: MomoTalkOverlayUi? = null
+    private var browserOverlay: HinaBrowserOverlay? = null
 
     private val statsTicker = object : Runnable {
         override fun run() {
@@ -299,7 +300,7 @@ class MainActivity : AppCompatActivity() {
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP
         ))
 
-        // 2. Cum 5 nut "Sap toi" nho gon ben trai
+        // 2. Cum nut MomoTalk, Browser & "Sap toi" nho gon ben trai
         comingSoonContainer = buildComingSoonGrid()
         rootFrame.addView(comingSoonContainer, FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -789,7 +790,7 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    // ────────── LEFT: 5 nut "Sap toi" (nho gon) ──────────
+    // ────────── LEFT: MomoTalk, Browser (Search) & 4 nut "Sap toi" ──────────
     private fun buildComingSoonGrid(): LinearLayout {
         comingSoonItems.clear()
         val wrap = LinearLayout(this).apply {
@@ -805,7 +806,7 @@ class MainActivity : AppCompatActivity() {
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply { bottomMargin = dp(6) }
         }
-        listOf("notice", "momotalk", "attendance").forEach { slotId ->
+        listOf("notice", "momotalk", "browser").forEach { slotId ->
             val item = makeComingSoonItem(slotId)
             comingSoonItems.add(item)
             row1.addView(item)
@@ -815,7 +816,7 @@ class MainActivity : AppCompatActivity() {
             orientation = LinearLayout.HORIZONTAL
             clipChildren = false
         }
-        listOf("tasks", "cash_shop").forEach { slotId ->
+        listOf("attendance", "tasks", "cash_shop").forEach { slotId ->
             val item = makeComingSoonItem(slotId)
             comingSoonItems.add(item)
             row2.addView(item)
@@ -827,7 +828,12 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun makeComingSoonItem(slotId: String): LinearLayout {
-        val iconView = makeLoppyIconView("coming_soon", 38, "#38BDF8")
+        val (iconKey, label, fallbackHex) = when (slotId) {
+            "momotalk" -> Triple("btn_momotalk", "MomoTalk", "#FB7185")
+            "browser" -> Triple("btn_search", "Tìm kiếm", "#0EA5E9")
+            else -> Triple("coming_soon", "Sắp tới", "#38BDF8")
+        }
+        val iconView = makeLoppyIconView(iconKey, 38, fallbackHex)
         return LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
@@ -837,10 +843,11 @@ class MainActivity : AppCompatActivity() {
 
             addView(iconView, LinearLayout.LayoutParams(dp(38), dp(38)))
             addView(TextView(this@MainActivity).apply {
-                text = if (slotId == "momotalk") "MomoTalk" else "Sắp tới"
+                text = label
                 textSize = 9.2f
                 gravity = Gravity.CENTER
                 maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
                 setTextColor(Color.WHITE)
                 setTypeface(null, Typeface.BOLD)
                 setShadowLayer(4f, 0f, 1.2f, Color.parseColor("#E60F172A"))
@@ -856,18 +863,45 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun onComingSoonClicked(slotId: String) {
-        if (slotId == "momotalk") {
-            if (momoTalk == null) {
-                momoTalk = MomoTalkOverlayUi(this, rootFrame, object : MomoTalkOverlayUi.Callbacks {
-                    override fun onDismissed() {
+        when (slotId) {
+            "momotalk" -> {
+                if (momoTalk == null) {
+                    momoTalk = MomoTalkOverlayUi(this, rootFrame, object : MomoTalkOverlayUi.Callbacks {
+                        override fun onDismissed() {
+                            enableImmersiveMode()
+                        }
+                    })
+                }
+                momoTalk?.show()
+            }
+            "browser" -> openBrowserOverlay()
+            else -> Toast.makeText(this, "Tính năng \"$slotId\" đang sắp tới!", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun openBrowserOverlay() {
+        if (browserOverlay == null) {
+            browserOverlay = HinaBrowserOverlay(
+                activity = this,
+                root = rootFrame,
+                onVisibilityChanged = { visible ->
+                    if (visible) {
+                        musicPlayer.onPause()
+                        try { bgVideoPlayer?.takeIf { it.isPlaying }?.pause() } catch (_: Exception) {}
+                    } else {
+                        if (campaignHub?.isShowing != true || campaignHub?.hasCustomBg != true) {
+                            try { bgVideoPlayer?.takeIf { !it.isPlaying }?.start() } catch (_: Exception) {}
+                        }
+                        musicPlayer.onResume()
                         enableImmersiveMode()
                     }
-                })
-            }
-            momoTalk?.show()
-            return
+                },
+                onFullscreenChanged = { isFullscreen ->
+                    if (!isFullscreen) enableImmersiveMode()
+                }
+            )
         }
-        Toast.makeText(this, "Tính năng \"$slotId\" đang sắp tới!", Toast.LENGTH_SHORT).show()
+        browserOverlay?.show()
     }
 
     // ────────── BOTTOM: Thanh dock 8 nut (manh 28dp, icon 36dp gon thoang) ──────────
@@ -1753,6 +1787,8 @@ class MainActivity : AppCompatActivity() {
             "stat_time" -> "⏱"
             "stat_storage" -> "DB"
             "stat_ram" -> "RAM"
+            "btn_momotalk" -> "MT"
+            "btn_search" -> "WEB"
             else -> "★"
         }
         val tp = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -1791,10 +1827,14 @@ class MainActivity : AppCompatActivity() {
         uiHandler.removeCallbacks(statsTicker)
         uiHandler.postDelayed(statsTicker, STATS_TICK_MS)
 
-        musicPlayer.onResume()
+        val browserOpen = browserOverlay?.isShowing() == true
+        if (!browserOpen) {
+            musicPlayer.onResume()
+        }
         startIdlePulse()
         campaignHub?.onResume()
-        if (campaignHub?.isShowing != true || campaignHub?.hasCustomBg != true) {
+        browserOverlay?.onHostResume()
+        if (!browserOpen && (campaignHub?.isShowing != true || campaignHub?.hasCustomBg != true)) {
             try {
                 val mp = bgVideoPlayer
                 if (mp != null && !mp.isPlaying) mp.start()
@@ -1812,6 +1852,7 @@ class MainActivity : AppCompatActivity() {
         flushSessionUsage()
         musicPlayer.onPause()
         campaignHub?.onPause()
+        browserOverlay?.onHostPause()
         try {
             val mp = bgVideoPlayer
             if (mp != null && mp.isPlaying) mp.pause()
@@ -1821,6 +1862,9 @@ class MainActivity : AppCompatActivity() {
 
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
+        if (browserOverlay?.handleBack() == true) {
+            return
+        }
         if (momoTalk?.isShowing == true) {
             momoTalk?.dismiss()
             return
@@ -1836,6 +1880,8 @@ class MainActivity : AppCompatActivity() {
         stopIdlePulse()
         uiHandler.removeCallbacksAndMessages(null)
         flushSessionUsage()
+        browserOverlay?.release()
+        browserOverlay = null
         momoTalk?.release()
         campaignHub?.release()
         musicWidget.release()
@@ -2562,7 +2608,7 @@ class MainActivity : AppCompatActivity() {
                         videoW,
                         videoH
                     )
-                    if (campaignHub?.isShowing != true || campaignHub?.hasCustomBg != true) {
+                    if (browserOverlay?.isShowing() != true && (campaignHub?.isShowing != true || campaignHub?.hasCustomBg != true)) {
                         player.start()
                     }
                 }
