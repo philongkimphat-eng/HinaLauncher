@@ -18,7 +18,15 @@ object VnNativeCore {
     const val EXTRA_LOAD_LIBS = "vn_load_libs"
     const val EXTRA_ONS_VARIANT = "vn_ons_variant"
 
-    private val optionalSdlLibs = listOf("SDL2", "SDL2_image", "SDL2_mixer", "SDL2_ttf")
+    // Nạp c++_shared đầu tiên nếu bản build .so dùng ANDROID_STL=c++_shared
+    private val optionalSdlLibs = listOf("c++_shared", "SDL2", "SDL2_image", "SDL2_mixer", "SDL2_ttf")
+
+    private fun candidatesFor(variant: VnEngineDetector.OnsVariant): List<String> = when (variant) {
+        VnEngineDetector.OnsVariant.ONSCRIPTER_RU -> listOf("ons_ru", "onscripter_ru", "onsyuri", "onscripter")
+        VnEngineDetector.OnsVariant.PONSCRIPTER -> listOf("ponscripter", "onsyuri", "onscripter")
+        VnEngineDetector.OnsVariant.CLASSIC_NS -> listOf("onscripter", "onsyuri", "onscripter_jh", "onscripter_en", "ponscripter", "ons_ru")
+        VnEngineDetector.OnsVariant.NONE -> listOf("onscripter", "onsyuri", "ons_ru", "ponscripter")
+    }s
 
     data class CoreDiagnostics(
         val engineLibName: String?,
