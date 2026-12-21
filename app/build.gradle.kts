@@ -10,7 +10,7 @@ android {
     defaultConfig {
         applicationId = "com.hinalauncher"
         minSdk = 24
-        targetSdk = 34
+        targetSdk = 33
         versionCode = 7
         versionName = "0.6.0-alpha"
         ndk {
