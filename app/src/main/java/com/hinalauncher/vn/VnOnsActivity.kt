@@ -20,8 +20,9 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.TimeUnit
+import com.yuri.onscripter.ONScripter
 
-class VnOnsActivity : SDLActivity() {
+class VnOnsActivity : ONScripter() {
 
     private val logTag = "HinaVN"
     private var engineLib: String = "onsyuri"
@@ -63,6 +64,7 @@ class VnOnsActivity : SDLActivity() {
         }
 
         super.onCreate(savedInstanceState)
+        nativeInitJavaCallbacks()
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         applyImmersive()
     }
