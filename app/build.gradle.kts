@@ -31,6 +31,9 @@ android {
     }
 
     buildTypes {
+        getByName("debug") {
+            isDebuggable = false
+        }
         release {
             isMinifyEnabled = false
         }
