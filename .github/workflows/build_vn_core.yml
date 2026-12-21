@@ -24,14 +24,14 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - name: Ensure NDK 26.1.10909125 & CMake 3.22.1
+      - name: Ensure NDK 26.3.11579264 & CMake 3.22.1
         run: |
           SDK_DIR="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
           echo "SDK_DIR=$SDK_DIR" >> "$GITHUB_ENV"
-          echo "NDK_DIR=$SDK_DIR/ndk/26.1.10909125" >> "$GITHUB_ENV"
+          echo "NDK_DIR=$SDK_DIR/ndk/26.3.11579264" >> "$GITHUB_ENV"
           yes | "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
-          if [ ! -d "$SDK_DIR/ndk/26.1.10909125" ]; then
-            "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" "ndk;26.1.10909125"
+          if [ ! -d "$SDK_DIR/ndk/26.3.11579264" ]; then
+            "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" "ndk;26.3.11579264"
           fi
           if [ ! -d "$SDK_DIR/cmake/3.22.1" ]; then
             "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" "cmake;3.22.1"
@@ -62,7 +62,6 @@ jobs:
           if [ -n "$GRADLE_FILE" ]; then
             PROJECT_DIR=$(dirname "$GRADLE_FILE")
             echo "Phát hiện dự án Gradle tại: $PROJECT_DIR"
-            # Nếu file nằm trong module app/ thì lùi về thư mục gốc có gradlew
             ROOT_CANDIDATE="$PROJECT_DIR"
             while [ "$ROOT_CANDIDATE" != "." ] && [ "$ROOT_CANDIDATE" != "/" ]; do
               if [ -f "$ROOT_CANDIDATE/gradlew" ]; then
@@ -73,7 +72,6 @@ jobs:
             done
             echo "Chạy Gradle tại: $PROJECT_DIR"
             echo "sdk.dir=$SDK_DIR" > "$PROJECT_DIR/local.properties"
-            echo "ndk.dir=$NDK_DIR" >> "$PROJECT_DIR/local.properties"
             if [ -f "$PROJECT_DIR/gradlew" ]; then
               chmod +x "$PROJECT_DIR/gradlew"
               (cd "$PROJECT_DIR" && ./gradlew assembleDebug --no-daemon)
@@ -91,9 +89,23 @@ jobs:
             "$SDK_DIR/cmake/3.22.1/bin/cmake" --build build_arm64 --parallel
           fi
 
+          # Chỉ quét các thư mục thực sự tồn tại để tránh lỗi pipefail
+          SEARCH_DIRS=(vn_src)
+          if [ -d build_arm64 ]; then
+            SEARCH_DIRS+=(build_arm64)
+          fi
+
           # Gom mọi file .so arm64-v8a tạo ra
-          find vn_src build_arm64 -type f -name "*.so" 2>/dev/null | grep -E "arm64-v8a|build_arm64" | sort -u | while read -r so; do
+          find "${SEARCH_DIRS[@]}" -type f -name "*.so" 2>/dev/null | (grep -E "arm64-v8a|build_arm64" || true) | sort -u | while IFS= read -r so; do
+            [ -n "$so" ] || continue
             echo "Thu thập: $so"
+            cp -f "$so" out/jniLibs/arm64-v8a/
+          done
+
+          # Ưu tiên ghi đè bằng bản stripped nếu Gradle có tạo ra
+          find vn_src -type f -path "*/stripped_native_libs/*/arm64-v8a/*.so" 2>/dev/null | sort -u | while IFS= read -r so; do
+            [ -n "$so" ] || continue
+            echo "Ghi đè bản stripped: $so"
             cp -f "$so" out/jniLibs/arm64-v8a/
           done
 
@@ -108,7 +120,8 @@ jobs:
           fi
 
           # Gom Java wrapper của SDL2
-          find vn_src -path "*/org/libsdl/app/*.java" 2>/dev/null | sort -u | while read -r jf; do
+          find vn_src -path "*/org/libsdl/app/*.java" 2>/dev/null | sort -u | while IFS= read -r jf; do
+            [ -n "$jf" ] || continue
             echo "Thu thập Java: $jf"
             cp -f "$jf" out/java/org/libsdl/app/
           done
