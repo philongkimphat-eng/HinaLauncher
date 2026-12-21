@@ -1,5 +1,8 @@
 package com.hinalauncher.vn
 
+import android.app.ActivityManager
+import android.app.ApplicationExitInfo
+import android.content.Context
 import android.os.Build
 import android.os.Bundle
 import android.os.Process
@@ -8,6 +11,7 @@ import android.view.View
 import android.view.WindowManager
 import android.widget.Toast
 import org.libsdl.app.SDLActivity
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.io.PrintWriter
@@ -128,6 +132,129 @@ class VnOnsActivity : SDLActivity() {
         }
     }
 
+    private fun dumpExitReasons(): String {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            return "exitReasons=unsupported(sdk=${Build.VERSION.SDK_INT})"
+        }
+        return runCatching {
+            val am = getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+                ?: return@runCatching "exitReasons=no_activity_manager"
+            val reasons = am.getHistoricalProcessExitReasons(packageName, 0, 10)
+            if (reasons.isEmpty()) return@runCatching "exitReasons=empty"
+
+            val fmt = SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.US)
+            val sb = StringBuilder()
+            sb.appendLine("--- Historical Process Exit Reasons (${reasons.size}) ---")
+            for (info in reasons) {
+                val ts = fmt.format(Date(info.timestamp))
+                val reasonName = exitReasonName(info.reason)
+                val statusStr = if (
+                    info.reason == ApplicationExitInfo.REASON_CRASH_NATIVE ||
+                    info.reason == ApplicationExitInfo.REASON_SIGNALED
+                ) {
+                    "${info.status} (${signalName(info.status)})"
+                } else {
+                    info.status.toString()
+                }
+                sb.appendLine(
+                    "[$ts] proc=${info.processName} pid=${info.pid} reason=$reasonName(${info.reason}) status=$statusStr desc=${info.description}"
+                )
+                if (info.processName.endsWith(":vn") || info.reason == ApplicationExitInfo.REASON_CRASH_NATIVE) {
+                    val traceSummary = runCatching { extractTraceHints(info) }.getOrNull()
+                    if (!traceSummary.isNullOrBlank()) {
+                        sb.appendLine("  traceHints:")
+                        sb.appendLine(traceSummary)
+                    }
+                }
+            }
+            sb.toString().trimEnd()
+        }.getOrElse { "exitReasons=error(${it.javaClass.simpleName}: ${it.message})" }
+    }
+
+    private fun exitReasonName(reason: Int): String = when (reason) {
+        ApplicationExitInfo.REASON_EXIT_SELF -> "EXIT_SELF"
+        ApplicationExitInfo.REASON_SIGNALED -> "SIGNALED"
+        ApplicationExitInfo.REASON_LOW_MEMORY -> "LOW_MEMORY"
+        ApplicationExitInfo.REASON_CRASH -> "CRASH_JAVA"
+        ApplicationExitInfo.REASON_CRASH_NATIVE -> "CRASH_NATIVE"
+        ApplicationExitInfo.REASON_ANR -> "ANR"
+        ApplicationExitInfo.REASON_INITIALIZATION_FAILURE -> "INIT_FAIL"
+        ApplicationExitInfo.REASON_PERMISSION_CHANGE -> "PERM_CHANGE"
+        ApplicationExitInfo.REASON_EXCESSIVE_RESOURCE_USAGE -> "EXCESSIVE_RES"
+        ApplicationExitInfo.REASON_USER_REQUESTED -> "USER_REQ"
+        ApplicationExitInfo.REASON_USER_STOPPED -> "USER_STOPPED"
+        ApplicationExitInfo.REASON_DEPENDENCY_DIED -> "DEP_DIED"
+        ApplicationExitInfo.REASON_OTHER -> "OTHER"
+        else -> "UNKNOWN_$reason"
+    }
+
+    private fun signalName(sig: Int): String = when (sig) {
+        4 -> "SIGILL"
+        6 -> "SIGABRT"
+        7 -> "SIGBUS"
+        8 -> "SIGFPE"
+        9 -> "SIGKILL"
+        11 -> "SIGSEGV"
+        13 -> "SIGPIPE"
+        15 -> "SIGTERM"
+        31 -> "SIGSYS"
+        else -> "SIG_$sig"
+    }
+
+    private fun extractTraceHints(info: ApplicationExitInfo): String {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return ""
+        val stream = info.traceInputStream ?: return "    (traceInputStream=null)"
+        val buf = ByteArray(8192)
+        val out = ByteArrayOutputStream()
+        val maxBytes = 256 * 1024
+        stream.use { inp ->
+            while (out.size() < maxBytes) {
+                val left = maxBytes - out.size()
+                val n = inp.read(buf, 0, minOf(buf.size, left))
+                if (n <= 0) break
+                out.write(buf, 0, n)
+            }
+        }
+        val data = out.toByteArray()
+        if (data.isEmpty()) return "    (traceBytes=0)"
+
+        val tokens = mutableListOf<String>()
+        val cur = StringBuilder()
+        for (b in data) {
+            val c = b.toInt() and 0xFF
+            if (c in 0x20..0x7E) {
+                cur.append(c.toChar())
+            } else {
+                if (cur.length >= 5) tokens.add(cur.toString().trim())
+                cur.setLength(0)
+            }
+        }
+        if (cur.length >= 5) tokens.add(cur.toString().trim())
+
+        val keywords = listOf(
+            "abort", "fatal", "signal", "sigsegv", "sigabrt", "sigill", "sigbus", "sigsys",
+            "fault", "sdl", "onsyuri", "jni", "checkjni", "dlopen", "linker", "register",
+            "pending", "exception", "error", "not found", "cannot", "failed", "missing",
+            "denied", "align", "page", "lib", "class", "method", "main", "backtrace"
+        )
+        val filtered = tokens
+            .filter { it.length >= 5 }
+            .filter { s ->
+                val low = s.lowercase(Locale.US)
+                keywords.any { kw -> low.contains(kw) }
+            }
+            .distinct()
+            .take(60)
+
+        val chosen = if (filtered.isNotEmpty()) filtered else tokens.distinct().take(40)
+        return buildString {
+            appendLine("    (traceBytes=${data.size}, matched=${filtered.size}/${tokens.size})")
+            for (s in chosen) {
+                appendLine("    $s")
+            }
+        }.trimEnd()
+    }
+
     private fun readBrokenLibrariesFlag(): Boolean? = runCatching {
         val field = SDLActivity::class.java.getDeclaredField("mBrokenLibraries")
         field.isAccessible = true
@@ -187,6 +314,12 @@ class VnOnsActivity : SDLActivity() {
         sb.appendLine("sdk=${Build.VERSION.SDK_INT} abis=${Build.SUPPORTED_ABIS.joinToString(",")}")
         sb.appendLine("pid=${Process.myPid()} engineLib=$engineLib")
         sb.appendLine("nativeLibraryDir=${applicationInfo.nativeLibraryDir}")
+        val nativeDir = File(applicationInfo.nativeLibraryDir)
+        val soFiles = nativeDir.listFiles()?.sortedBy { it.name.lowercase(Locale.US) }.orEmpty()
+        sb.appendLine("nativeDirCount=${soFiles.size}")
+        soFiles.forEach { f ->
+            sb.appendLine("  .so: ${f.name} (${f.length()} B)")
+        }
         sb.appendLine("candidateSo=${candidateSo.absolutePath} exists=${candidateSo.exists()}")
         sb.appendLine("mainSoPath=$mainSoPath")
         sb.appendLine("loadLibs=${loadLibs.joinToString(", ")}")
@@ -202,6 +335,7 @@ class VnOnsActivity : SDLActivity() {
         } else {
             sb.appendLine("gameDir=NULL")
         }
+        sb.appendLine(dumpExitReasons())
         val text = sb.toString()
         runCatching {
             FileOutputStream(logFile(), false).use { out ->
