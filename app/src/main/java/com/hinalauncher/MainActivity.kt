@@ -311,6 +311,9 @@ class MainActivity : AppCompatActivity() {
         musicWidget = LobbyMusicWidget(this).apply {
             onDiscClick = { toggleLobbyMusic() }
             onSkipClick = { skipLobbyMusic() }
+            elevation = 0f
+            translationZ = 0f
+            stateListAnimator = null
         }
         rootFrame.addView(musicWidget, FrameLayout.LayoutParams(
             dp(176), ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM or Gravity.START
