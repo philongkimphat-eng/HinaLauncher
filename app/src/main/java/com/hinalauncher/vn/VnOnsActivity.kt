@@ -1,5 +1,6 @@
 package com.hinalauncher.vn
 
+import android.os.Build
 import android.os.Bundle
 import android.os.Process
 import android.util.Log
@@ -8,8 +9,10 @@ import android.view.WindowManager
 import android.widget.Toast
 import org.libsdl.app.SDLActivity
 import java.io.File
+import java.io.FileOutputStream
 import java.io.PrintWriter
 import java.io.StringWriter
+import java.lang.reflect.Modifier
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -58,17 +61,36 @@ class VnOnsActivity : SDLActivity() {
             return
         }
 
-        // SDLActivity.onCreate() gọi loadLibraries() bên trong super.onCreate(),
-        // nên toàn bộ biến cấu hình phải được gán trước dòng này.
+        appendLog("BEFORE super.onCreate()")
         super.onCreate(savedInstanceState)
+        val broken = readBrokenLibrariesFlag()
+        appendLog("AFTER super.onCreate() OK (mBrokenLibraries=$broken)")
+
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         applyImmersive()
-        appendLog("super.onCreate() completed OK")
     }
 
     override fun getLibraries(): Array<String> {
         appendLog("getLibraries() -> ${loadLibs.joinToString(", ")}")
         return loadLibs
+    }
+
+    override fun loadLibraries() {
+        val libs = getLibraries()
+        appendLog("loadLibraries() start (count=${libs.size})")
+        for (lib in libs) {
+            appendLog("BEFORE loadLibrary: lib$lib.so")
+            try {
+                System.loadLibrary(lib)
+                appendLog("AFTER loadLibrary: lib$lib.so OK")
+            } catch (t: Throwable) {
+                val sw = StringWriter()
+                t.printStackTrace(PrintWriter(sw))
+                appendLog("FAILED loadLibrary: lib$lib.so -> ${t.javaClass.name}: ${t.message}\n$sw")
+                throw t
+            }
+        }
+        appendLog("loadLibraries() DONE (all ${libs.size} libs loaded)")
     }
 
     override fun getMainSharedObject(): String {
@@ -105,6 +127,12 @@ class VnOnsActivity : SDLActivity() {
             Process.killProcess(Process.myPid())
         }
     }
+
+    private fun readBrokenLibrariesFlag(): Boolean? = runCatching {
+        val field = SDLActivity::class.java.getDeclaredField("mBrokenLibraries")
+        field.isAccessible = true
+        if (Modifier.isStatic(field.modifiers)) field.getBoolean(null) else field.getBoolean(this)
+    }.getOrNull()
 
     private fun buildLaunchArgs(gameDir: File, fontPath: String?): Array<String> {
         val customFile = File(gameDir, "hina_ons_args.txt")
@@ -156,6 +184,7 @@ class VnOnsActivity : SDLActivity() {
         val ts = SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.US).format(Date())
         val sb = StringBuilder()
         sb.appendLine("=== Hina VN Launch Report ($ts) ===")
+        sb.appendLine("sdk=${Build.VERSION.SDK_INT} abis=${Build.SUPPORTED_ABIS.joinToString(",")}")
         sb.appendLine("pid=${Process.myPid()} engineLib=$engineLib")
         sb.appendLine("nativeLibraryDir=${applicationInfo.nativeLibraryDir}")
         sb.appendLine("candidateSo=${candidateSo.absolutePath} exists=${candidateSo.exists()}")
@@ -173,15 +202,26 @@ class VnOnsActivity : SDLActivity() {
         } else {
             sb.appendLine("gameDir=NULL")
         }
-        runCatching { logFile().writeText(sb.toString()) }
-        Log.i(logTag, sb.toString())
+        val text = sb.toString()
+        runCatching {
+            FileOutputStream(logFile(), false).use { out ->
+                out.write(text.toByteArray(Charsets.UTF_8))
+                out.fd.sync()
+            }
+        }
+        Log.i(logTag, text)
     }
 
     private fun appendLog(line: String) {
         val ts = SimpleDateFormat("HH:mm:ss.SSS", Locale.US).format(Date())
-        val msg = "[$ts] $line"
-        Log.i(logTag, msg)
-        runCatching { logFile().appendText("$msg\n") }
+        val msg = "[$ts] $line\n"
+        Log.i(logTag, msg.trimEnd())
+        runCatching {
+            FileOutputStream(logFile(), true).use { out ->
+                out.write(msg.toByteArray(Charsets.UTF_8))
+                out.fd.sync()
+            }
+        }
     }
 
     private fun installCrashLogger() {
