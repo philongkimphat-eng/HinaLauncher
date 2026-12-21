@@ -49,6 +49,83 @@ jobs:
           find vn_src -maxdepth 3 -not -path '*/.git/*' | sort | head -n 120 >> "$GITHUB_STEP_SUMMARY"
           echo '```' >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Fetch SDL2 thirdparty dependencies
+        run: |
+          set -euo pipefail
+          TP_DIR="vn_src/thirdparty/port"
+          mkdir -p "$TP_DIR"
+
+          # Ghi lại cấu trúc thirdparty và CMakeLists.txt vào Summary để dễ kiểm tra nếu thiếu thêm thư viện
+          {
+            echo "### thirdparty layout (before fetch)"
+            echo '```'
+            find vn_src/thirdparty -maxdepth 3 2>/dev/null | sort | head -n 80 || true
+            echo '```'
+            echo "### onsyuri_android/app/cpp/CMakeLists.txt"
+            echo '```cmake'
+            cat vn_src/src/onsyuri_android/app/cpp/CMakeLists.txt 2>/dev/null || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          fetch_dep() {
+            local name="$1"
+            local tar_url="$2"
+            local git_url="$3"
+            local git_tag="$4"
+            local must_exist="${5:-}"
+            local dest="$TP_DIR/$name"
+
+            if [ -d "$dest" ] && { [ -z "$must_exist" ] || [ -e "$dest/$must_exist" ]; }; then
+              echo "Đã có sẵn: $dest"
+              return 0
+            fi
+
+            echo "Đang tải $name từ release tarball..."
+            rm -rf "$dest"
+            if curl -fsSL "$tar_url" | tar -xz -C "$TP_DIR"; then
+              if [ -d "$dest" ] && { [ -z "$must_exist" ] || [ -e "$dest/$must_exist" ]; }; then
+                echo "Tải và giải nén thành công: $dest"
+                return 0
+              fi
+              echo "::warning::Tarball $name thiếu $must_exist, thử clone git --recursive..."
+            else
+              echo "::warning::Không tải được tarball $tar_url, thử clone git --recursive..."
+            fi
+
+            rm -rf "$dest"
+            git clone --depth 1 --branch "$git_tag" --recursive "$git_url" "$dest"
+            if [ ! -d "$dest" ] || { [ -n "$must_exist" ] && [ ! -e "$dest/$must_exist" ]; }; then
+              echo "::error::Không thể chuẩn bị $dest (thiếu $must_exist)"
+              exit 1
+            fi
+          }
+
+          if [ -d "vn_src/src/onsyuri_android" ]; then
+            fetch_dep "SDL2-2.26.3" \
+              "https://github.com/libsdl-org/SDL/releases/download/release-2.26.3/SDL2-2.26.3.tar.gz" \
+              "https://github.com/libsdl-org/SDL.git" \
+              "release-2.26.3" \
+              "CMakeLists.txt"
+
+            fetch_dep "SDL2_image-2.6.3" \
+              "https://github.com/libsdl-org/SDL_image/releases/download/release-2.6.3/SDL2_image-2.6.3.tar.gz" \
+              "https://github.com/libsdl-org/SDL_image.git" \
+              "release-2.6.3" \
+              "external/jpeg/CMakeLists.txt"
+
+            fetch_dep "SDL2_ttf-2.20.2" \
+              "https://github.com/libsdl-org/SDL_ttf/releases/download/release-2.20.2/SDL2_ttf-2.20.2.tar.gz" \
+              "https://github.com/libsdl-org/SDL_ttf.git" \
+              "release-2.20.2" \
+              "CMakeLists.txt"
+
+            fetch_dep "SDL2_mixer-2.6.3" \
+              "https://github.com/libsdl-org/SDL_mixer/releases/download/release-2.6.3/SDL2_mixer-2.6.3.tar.gz" \
+              "https://github.com/libsdl-org/SDL_mixer.git" \
+              "release-2.6.3" \
+              "CMakeLists.txt"
+          fi
+
       - name: Build arm64-v8a libraries
         run: |
           set -euo pipefail
@@ -119,12 +196,18 @@ jobs:
             fi
           fi
 
-          # Gom Java wrapper của SDL2
-          find vn_src -path "*/org/libsdl/app/*.java" 2>/dev/null | sort -u | while IFS= read -r jf; do
-            [ -n "$jf" ] || continue
-            echo "Thu thập Java: $jf"
-            cp -f "$jf" out/java/org/libsdl/app/
-          done
+          # Ưu tiên Java wrapper của onsyuri_android (bỏ qua bản mẫu gốc trong thirdparty nếu dự án đã có)
+          SDL_JAVA_SRC=$(find vn_src -path "*/org/libsdl/app/*.java" -not -path "*/thirdparty/*" 2>/dev/null | sort -u || true)
+          if [ -z "$SDL_JAVA_SRC" ]; then
+            SDL_JAVA_SRC=$(find vn_src -path "*/org/libsdl/app/*.java" 2>/dev/null | sort -u || true)
+          fi
+          if [ -n "$SDL_JAVA_SRC" ]; then
+            echo "$SDL_JAVA_SRC" | while IFS= read -r jf; do
+              [ -n "$jf" ] || continue
+              echo "Thu thập Java: $jf"
+              cp -f "$jf" out/java/org/libsdl/app/
+            done
+          fi
 
           echo "### Artifact contents" >> "$GITHUB_STEP_SUMMARY"
           echo '```' >> "$GITHUB_STEP_SUMMARY"
