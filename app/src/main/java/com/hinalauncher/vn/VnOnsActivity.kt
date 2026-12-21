@@ -2,19 +2,32 @@ package com.hinalauncher.vn
 
 import android.os.Bundle
 import android.os.Process
+import android.util.Log
 import android.view.View
 import android.view.WindowManager
 import android.widget.Toast
 import org.libsdl.app.SDLActivity
 import java.io.File
+import java.io.PrintWriter
+import java.io.StringWriter
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 class VnOnsActivity : SDLActivity() {
 
+    private val logTag = "HinaVN"
     private var engineLib: String = "onsyuri"
     private var loadLibs: Array<String> = emptyArray()
     private var launchArgs: Array<String> = emptyArray()
+    private var mainSoPath: String = "libonsyuri.so"
+    private var earlyError: Boolean = false
+    private var startTimeMs: Long = 0L
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        startTimeMs = System.currentTimeMillis()
+        installCrashLogger()
+
         val dirPath = intent?.getStringExtra(VnNativeCore.EXTRA_GAME_DIR)
         val gameDir = dirPath?.let { File(it) }
         val fontPath = intent?.getStringExtra(VnNativeCore.EXTRA_FONT_PATH)
@@ -24,38 +37,54 @@ class VnOnsActivity : SDLActivity() {
         loadLibs = intent?.getStringArrayExtra(VnNativeCore.EXTRA_LOAD_LIBS)
             ?.takeIf { it.isNotEmpty() }
             ?: VnNativeCore.defaultLoadLibs(this, engineLib).toTypedArray()
+
+        val candidateSo = File(applicationInfo.nativeLibraryDir, "lib$engineLib.so")
+        mainSoPath = if (candidateSo.exists()) candidateSo.absolutePath else "lib$engineLib.so"
+
         launchArgs = if (gameDir != null && gameDir.isDirectory) {
             buildLaunchArgs(gameDir, fontPath)
         } else {
             emptyArray()
         }
 
+        writeLaunchReport(gameDir, fontPath, candidateSo)
+
+        if (gameDir == null || !gameDir.isDirectory) {
+            earlyError = true
+            appendLog("ERROR: gameDir missing or not a directory: $dirPath")
+            super.onCreate(savedInstanceState)
+            Toast.makeText(this, "Không tìm thấy thư mục game VN.", Toast.LENGTH_LONG).show()
+            finish()
+            return
+        }
+
         // SDLActivity.onCreate() gọi loadLibraries() bên trong super.onCreate(),
-        // nên các biến trên phải khởi tạo xong trước dòng này.
+        // nên toàn bộ biến cấu hình phải được gán trước dòng này.
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         applyImmersive()
-
-        if (gameDir == null || !gameDir.isDirectory) {
-            Toast.makeText(this, "Không tìm thấy thư mục game VN.", Toast.LENGTH_LONG).show()
-            finish()
-        }
+        appendLog("super.onCreate() completed OK")
     }
 
-    override fun getLibraries(): Array<String> = loadLibs
+    override fun getLibraries(): Array<String> {
+        appendLog("getLibraries() -> ${loadLibs.joinToString(", ")}")
+        return loadLibs
+    }
 
     override fun getMainSharedObject(): String {
-        val candidate = File(applicationInfo.nativeLibraryDir, "lib$engineLib.so")
-        return if (candidate.exists()) {
-            candidate.absolutePath
-        } else {
-            "lib$engineLib.so"
-        }
+        appendLog("getMainSharedObject() -> $mainSoPath")
+        return mainSoPath
     }
 
-    override fun getMainFunction(): String = "SDL_main"
+    override fun getMainFunction(): String {
+        appendLog("getMainFunction() -> SDL_main")
+        return "SDL_main"
+    }
 
-    override fun getArguments(): Array<String> = launchArgs
+    override fun getArguments(): Array<String> {
+        appendLog("getArguments() -> ${launchArgs.joinToString(" ")}")
+        return launchArgs
+    }
 
     override fun onResume() {
         super.onResume()
@@ -69,9 +98,10 @@ class VnOnsActivity : SDLActivity() {
 
     override fun onDestroy() {
         val exiting = isFinishing
+        val elapsed = System.currentTimeMillis() - startTimeMs
+        appendLog("onDestroy(isFinishing=$exiting, earlyError=$earlyError, elapsedMs=$elapsed)")
         super.onDestroy()
-        // Giải phóng sạch state tĩnh C++ của libonsyuri khi đóng game (:vn tách riêng khỏi main)
-        if (exiting) {
+        if (exiting && !earlyError) {
             Process.killProcess(Process.myPid())
         }
     }
@@ -114,6 +144,54 @@ class VnOnsActivity : SDLActivity() {
             args.add("--enc:utf8")
         }
         return args.toTypedArray()
+    }
+
+    private fun logFile(): File {
+        val base = getExternalFilesDir(null) ?: filesDir
+        base.mkdirs()
+        return File(base, "vn_last_launch.log")
+    }
+
+    private fun writeLaunchReport(gameDir: File?, fontPath: String?, candidateSo: File) {
+        val ts = SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.US).format(Date())
+        val sb = StringBuilder()
+        sb.appendLine("=== Hina VN Launch Report ($ts) ===")
+        sb.appendLine("pid=${Process.myPid()} engineLib=$engineLib")
+        sb.appendLine("nativeLibraryDir=${applicationInfo.nativeLibraryDir}")
+        sb.appendLine("candidateSo=${candidateSo.absolutePath} exists=${candidateSo.exists()}")
+        sb.appendLine("mainSoPath=$mainSoPath")
+        sb.appendLine("loadLibs=${loadLibs.joinToString(", ")}")
+        sb.appendLine("fontPath=$fontPath fontExists=${!fontPath.isNullOrBlank() && File(fontPath).isFile}")
+        sb.appendLine("launchArgs=${launchArgs.joinToString(" | ")}")
+        if (gameDir != null) {
+            sb.appendLine("gameDir=${gameDir.absolutePath} exists=${gameDir.exists()} isDir=${gameDir.isDirectory}")
+            val children = gameDir.listFiles()?.sortedBy { it.name.lowercase(Locale.US) }.orEmpty()
+            sb.appendLine("gameDirCount=${children.size}")
+            children.forEach { f ->
+                sb.appendLine("  - ${f.name} (${if (f.isDirectory) "DIR" else "${f.length()} B"})")
+            }
+        } else {
+            sb.appendLine("gameDir=NULL")
+        }
+        runCatching { logFile().writeText(sb.toString()) }
+        Log.i(logTag, sb.toString())
+    }
+
+    private fun appendLog(line: String) {
+        val ts = SimpleDateFormat("HH:mm:ss.SSS", Locale.US).format(Date())
+        val msg = "[$ts] $line"
+        Log.i(logTag, msg)
+        runCatching { logFile().appendText("$msg\n") }
+    }
+
+    private fun installCrashLogger() {
+        val prev = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
+            val sw = StringWriter()
+            throwable.printStackTrace(PrintWriter(sw))
+            appendLog("UNCAUGHT EXCEPTION on ${thread.name}:\n$sw")
+            prev?.uncaughtException(thread, throwable)
+        }
     }
 
     @Suppress("DEPRECATION")
