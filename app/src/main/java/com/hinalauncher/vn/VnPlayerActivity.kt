@@ -1,14 +1,17 @@
 package com.hinalauncher.vn
 
 import android.annotation.SuppressLint
-import android.app.AlertDialog
 import android.graphics.Color
 import android.graphics.Typeface
-import android.graphics.drawable.ColorDrawable
-import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import android.view.Gravity
+import android.view.InputDevice
+import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
@@ -43,17 +46,21 @@ class VnPlayerActivity : AppCompatActivity() {
 
     private val d: Float get() = resources.displayMetrics.density
     private fun px(v: Int): Int = (v * d + 0.5f).toInt()
+    private val uiHandler = Handler(Looper.getMainLooper())
 
     private lateinit var root: FrameLayout
     private lateinit var webView: WebView
     private lateinit var loadingWrap: LinearLayout
     private lateinit var customViewContainer: FrameLayout
+    private lateinit var overlayRoot: FrameLayout
+    private var vnHud: VnHudController? = null
     private var customView: View? = null
     private var customViewCallback: WebChromeClient.CustomViewCallback? = null
 
     @Volatile private var localServer: VnLocalServer? = null
     private var activeTitle: String = "Visual Novel"
     private var activeEngineLabel: String = "HTML5 / Web"
+    private var activeGameKey: String = "web_default"
     private var activePort: Int = -1
     private var launchUrl: String? = null
 
@@ -68,7 +75,7 @@ class VnPlayerActivity : AppCompatActivity() {
                 if (customView != null) {
                     hideCustomView()
                 } else {
-                    openMenuDialog()
+                    vnHud?.openExitConfirm() ?: finish()
                 }
             }
         })
@@ -156,29 +163,75 @@ class VnPlayerActivity : AppCompatActivity() {
         }
         root.addView(loadingWrap, matchParent())
 
-        val menuPill = TextView(this).apply {
-            text = "||  MENU"
-            textSize = 10.5f
-            setTypeface(null, Typeface.BOLD)
-            setTextColor(Color.WHITE)
-            background = cardBg("#CC16325C", 14f, "#7DD3FC", 1.2f)
-            setPadding(px(12), px(5), px(12), px(5))
-            setOnClickListener { openMenuDialog() }
-        }
-        root.addView(
-            menuPill,
-            FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply {
-                gravity = Gravity.TOP or Gravity.END
-                topMargin = px(10)
-                marginEnd = px(12)
-            }
-        )
+        overlayRoot = FrameLayout(this)
+        root.addView(overlayRoot, matchParent())
 
         setContentView(root)
         resolveAndStartServer()
+    }
+
+    private fun attachHud() {
+        if (vnHud != null) return
+        vnHud = VnHudController(
+            activity = this,
+            root = overlayRoot,
+            gameKey = activeGameKey,
+            gameTitle = activeTitle,
+            onTapCenter = { dispatchWebTap() },
+            onRightClick = { dispatchWebRightClick() },
+            onSendKey = { keyCode, down -> dispatchWebKey(keyCode, down) },
+            onExitConfirmed = { finish() },
+            onApplyImmersive = { applyImmersive() },
+            extraActionLabel = "Tải lại game ($activeEngineLabel)",
+            onExtraAction = {
+                loadingWrap.visibility = View.VISIBLE
+                launchUrl?.let { webView.loadUrl(it) } ?: webView.reload()
+            }
+        )
+    }
+
+    private fun dispatchWebTap() {
+        if (!::webView.isInitialized || webView.width <= 0 || webView.height <= 0) return
+        val x = webView.width * 0.50f
+        val y = webView.height * 0.55f
+        val downTime = SystemClock.uptimeMillis()
+        runCatching {
+            val down = MotionEvent.obtain(downTime, downTime, MotionEvent.ACTION_DOWN, x, y, 0).apply {
+                source = InputDevice.SOURCE_TOUCHSCREEN
+            }
+            webView.dispatchTouchEvent(down)
+            down.recycle()
+        }
+        uiHandler.postDelayed({
+            runCatching {
+                val upTime = SystemClock.uptimeMillis()
+                val up = MotionEvent.obtain(downTime, upTime, MotionEvent.ACTION_UP, x, y, 0).apply {
+                    source = InputDevice.SOURCE_TOUCHSCREEN
+                }
+                webView.dispatchTouchEvent(up)
+                up.recycle()
+            }
+        }, 55L)
+    }
+
+    private fun dispatchWebRightClick() {
+        if (!::webView.isInitialized) return
+        val x = webView.width * 0.50f
+        val y = webView.height * 0.55f
+        val js = "(function(){var el=document.elementFromPoint($x,$y)||document.body;if(el)el.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,button:2,clientX:$x,clientY:$y}));})();"
+        webView.evaluateJavascript(js, null)
+    }
+
+    private fun dispatchWebKey(keyCode: Int, down: Boolean) {
+        if (!::webView.isInitialized) return
+        val now = SystemClock.uptimeMillis()
+        val action = if (down) KeyEvent.ACTION_DOWN else KeyEvent.ACTION_UP
+        val meta = if (keyCode == KeyEvent.KEYCODE_CTRL_LEFT && down) {
+            KeyEvent.META_CTRL_ON or KeyEvent.META_CTRL_LEFT_ON
+        } else 0
+        runCatching {
+            webView.dispatchKeyEvent(KeyEvent(now, now, action, keyCode, 0, meta))
+        }
     }
 
     private fun resolveAndStartServer() {
@@ -197,11 +250,13 @@ class VnPlayerActivity : AppCompatActivity() {
             }
             activeTitle = entry.title
             activeEngineLabel = entry.engine.label
+            activeGameKey = entry.id
             dir = File(path)
             entryFile = entry.entryRelativePath ?: "index.html"
         } else if (!testDir.isNullOrBlank()) {
             dir = File(testDir)
             activeTitle = dir.name
+            activeGameKey = dir.name
             val detected = VnEngineDetector.detect(dir)
             activeEngineLabel = detected.engine.label
             entryFile = intent.getStringExtra(EXTRA_TEST_ENTRY)
@@ -216,6 +271,8 @@ class VnPlayerActivity : AppCompatActivity() {
             failAndClose("Thư mục game không tồn tại: ${dir.name}")
             return
         }
+
+        attachHud()
 
         Thread({
             try {
@@ -245,66 +302,6 @@ class VnPlayerActivity : AppCompatActivity() {
         }, "HinaVnServer").start()
     }
 
-    private fun openMenuDialog() {
-        val shell = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            background = cardBg("#FFFFFF", 16f, "#7DD3FC", 1.6f)
-            setPadding(px(16), px(14), px(16), px(14))
-        }
-        shell.addView(TextView(this).apply {
-            text = activeTitle
-            textSize = 14.5f
-            setTypeface(null, Typeface.BOLD)
-            setTextColor(Color.parseColor("#16325C"))
-        })
-        shell.addView(TextView(this).apply {
-            text = "Engine: $activeEngineLabel • Nội bộ (127.0.0.1)"
-            textSize = 10.5f
-            setTextColor(Color.parseColor("#64748B"))
-            setPadding(0, px(2), 0, px(10))
-        })
-
-        lateinit var dialog: AlertDialog
-        val actions = listOf(
-            "Tiếp tục đọc" to ("#0EA5E9" to "#FFFFFF"),
-            "Tải lại game" to ("#E0F2FE" to "#0369A1"),
-            "Thoát về sảnh" to ("#FEE2E2" to "#B91C1C")
-        )
-        actions.forEachIndexed { idx, (label, colors) ->
-            val btn = TextView(this).apply {
-                text = label
-                textSize = 12f
-                gravity = Gravity.CENTER
-                setTypeface(null, Typeface.BOLD)
-                setTextColor(Color.parseColor(colors.second))
-                background = cardBg(colors.first, 9f, "#7DD3FC", 1.1f)
-                layoutParams = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, px(36)
-                ).apply { bottomMargin = if (idx < actions.lastIndex) px(7) else 0 }
-                setOnClickListener {
-                    dialog.dismiss()
-                    when (idx) {
-                        0 -> applyImmersive()
-                        1 -> {
-                            loadingWrap.visibility = View.VISIBLE
-                            launchUrl?.let { webView.loadUrl(it) } ?: webView.reload()
-                        }
-                        2 -> finish()
-                    }
-                }
-            }
-            shell.addView(btn)
-        }
-
-        dialog = AlertDialog.Builder(this).setView(shell).create().apply {
-            window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
-            setOnDismissListener { applyImmersive() }
-            show()
-            val w = minOf((resources.displayMetrics.widthPixels * 0.56f).toInt(), px(310))
-            window?.setLayout(w, ViewGroup.LayoutParams.WRAP_CONTENT)
-        }
-    }
-
     private fun hideCustomView() {
         customView?.let { customViewContainer.removeView(it) }
         customView = null
@@ -321,6 +318,7 @@ class VnPlayerActivity : AppCompatActivity() {
     }
 
     override fun onPause() {
+        vnHud?.pauseAutomation()
         webView.onPause()
         webView.pauseTimers()
         super.onPause()
@@ -334,6 +332,9 @@ class VnPlayerActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        vnHud?.release()
+        vnHud = null
+        uiHandler.removeCallbacksAndMessages(null)
         hideCustomView()
         localServer?.stop()
         localServer = null
@@ -353,13 +354,6 @@ class VnPlayerActivity : AppCompatActivity() {
     private fun matchParent() = FrameLayout.LayoutParams(
         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
     )
-
-    private fun cardBg(fillHex: String, radiusDp: Float, strokeHex: String, strokeDp: Float) =
-        GradientDrawable().apply {
-            setColor(Color.parseColor(fillHex))
-            cornerRadius = radiusDp * d
-            setStroke((strokeDp * d).toInt().coerceAtLeast(1), Color.parseColor(strokeHex))
-        }
 
     @Suppress("DEPRECATION")
     private fun applyImmersive() {
