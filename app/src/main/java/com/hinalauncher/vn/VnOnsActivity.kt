@@ -3,6 +3,7 @@ package com.hinalauncher.vn
 import android.app.ActivityManager
 import android.app.ApplicationExitInfo
 import android.content.Context
+import android.content.pm.ApplicationInfo
 import android.os.Build
 import android.os.Bundle
 import android.os.Process
@@ -20,6 +21,7 @@ import java.lang.reflect.Modifier
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.math.abs
 
 class VnOnsActivity : SDLActivity() {
 
@@ -140,36 +142,125 @@ class VnOnsActivity : SDLActivity() {
             val am = getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
                 ?: return@runCatching "exitReasons=no_activity_manager"
             val reasons = am.getHistoricalProcessExitReasons(packageName, 0, 10)
-            if (reasons.isEmpty()) return@runCatching "exitReasons=empty"
+            val latestVn = reasons.firstOrNull { it.processName.endsWith(":vn") }
+                ?: return@runCatching "exitReasons=no_vn_entry(total=${reasons.size})"
 
             val fmt = SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.US)
-            val sb = StringBuilder()
-            sb.appendLine("--- Historical Process Exit Reasons (${reasons.size}) ---")
-            for (info in reasons) {
-                val ts = fmt.format(Date(info.timestamp))
-                val reasonName = exitReasonName(info.reason)
-                val statusStr = if (
-                    info.reason == ApplicationExitInfo.REASON_CRASH_NATIVE ||
-                    info.reason == ApplicationExitInfo.REASON_SIGNALED
-                ) {
-                    "${info.status} (${signalName(info.status)})"
-                } else {
-                    info.status.toString()
-                }
-                sb.appendLine(
-                    "[$ts] proc=${info.processName} pid=${info.pid} reason=$reasonName(${info.reason}) status=$statusStr desc=${info.description}"
-                )
-                if (info.processName.endsWith(":vn") || info.reason == ApplicationExitInfo.REASON_CRASH_NATIVE) {
-                    val traceSummary = runCatching { extractTraceHints(info) }.getOrNull()
-                    if (!traceSummary.isNullOrBlank()) {
-                        sb.appendLine("  traceHints:")
-                        sb.appendLine(traceSummary)
-                    }
-                }
+            val ts = fmt.format(Date(latestVn.timestamp))
+            val reasonName = exitReasonName(latestVn.reason)
+            val statusStr = if (
+                latestVn.reason == ApplicationExitInfo.REASON_CRASH_NATIVE ||
+                latestVn.reason == ApplicationExitInfo.REASON_SIGNALED
+            ) {
+                "${latestVn.status} (${signalName(latestVn.status)})"
+            } else {
+                latestVn.status.toString()
             }
+            val sb = StringBuilder()
+            sb.appendLine("--- Latest :vn Exit Reason ---")
+            sb.appendLine("[$ts] proc=${latestVn.processName} pid=${latestVn.pid} reason=$reasonName(${latestVn.reason}) status=$statusStr desc=${latestVn.description}")
+            sb.appendLine(
+                runCatching { extractJniAbortDetails(latestVn) }
+                    .getOrElse { "(traceError: ${it.javaClass.simpleName}: ${it.message})" }
+            )
             sb.toString().trimEnd()
         }.getOrElse { "exitReasons=error(${it.javaClass.simpleName}: ${it.message})" }
     }
+
+    private fun extractJniAbortDetails(info: ApplicationExitInfo): String {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return ""
+        val stream = info.traceInputStream ?: return "(traceInputStream=null)"
+        val buf = ByteArray(16384)
+        val out = ByteArrayOutputStream()
+        val maxBytes = 2 * 1024 * 1024
+        stream.use { inp ->
+            while (out.size() < maxBytes) {
+                val left = maxBytes - out.size()
+                val n = inp.read(buf, 0, minOf(buf.size, left))
+                if (n <= 0) break
+                out.write(buf, 0, n)
+            }
+        }
+        val data = out.toByteArray()
+        if (data.isEmpty()) return "(traceBytes=0)"
+
+        val chars = CharArray(data.size)
+        for (i in data.indices) {
+            val c = data[i].toInt() and 0xFF
+            chars[i] = when {
+                c in 0x20..0x7E -> c.toChar()
+                c == 0x0A || c == 0x0D || c == 0x09 -> '\n'
+                else -> ' '
+            }
+        }
+        val full = String(chars)
+
+        val sb = StringBuilder()
+        sb.appendLine("(traceBytes=${data.size})")
+
+        val markers = listOf(
+            "JNI DETECTED ERROR IN APPLICATION" to 2,
+            "Abort message" to 2,
+            "in call to" to 2,
+            "Pending exception" to 2,
+            "NoSuchMethod" to 1,
+            "NoClassDef" to 1,
+            "libSDL2" to 1
+        )
+        val seenPositions = mutableListOf<Int>()
+        for ((marker, perMarkerLimit) in markers) {
+            var searchFrom = 0
+            var count = 0
+            while (count < perMarkerLimit) {
+                val idx = full.indexOf(marker, searchFrom, ignoreCase = true)
+                if (idx < 0) break
+                searchFrom = idx + marker.length
+                if (seenPositions.any { abs(it - idx) < 400 }) continue
+                seenPositions.add(idx)
+
+                val start = (idx - 80).coerceAtLeast(0)
+                val end = (idx + 900).coerceAtMost(full.length)
+                val snippet = full.substring(start, end)
+                    .replace(Regex("[ ]{2,}"), " ")
+                    .replace(Regex("\n[ ]*"), "\n")
+                    .replace(Regex("\n{2,}"), "\n")
+                    .trim()
+                sb.appendLine(">>> MATCH [$marker @ $idx]:")
+                sb.appendLine(snippet)
+                count++
+            }
+        }
+        if (seenPositions.isEmpty()) {
+            sb.appendLine("(no marker matched)")
+        }
+        return sb.toString().trimEnd()
+    }
+
+    private fun dumpSdlNativeMethods(): String = runCatching {
+        val classes = listOf(
+            "org.libsdl.app.SDLActivity",
+            "org.libsdl.app.SDLAudioManager",
+            "org.libsdl.app.SDLControllerManager",
+            "org.libsdl.app.HIDDeviceManager"
+        )
+        buildString {
+            appendLine("--- SDL Native Methods ---")
+            for (name in classes) {
+                val cls = runCatching { Class.forName(name, false, classLoader) }.getOrNull()
+                if (cls == null) {
+                    appendLine("$name: MISSING")
+                    continue
+                }
+                val natives = cls.declaredMethods.filter { Modifier.isNative(it.modifiers) }
+                appendLine("$name (${natives.size} native):")
+                for (m in natives.sortedBy { it.name }) {
+                    val params = m.parameterTypes.joinToString(",") { it.simpleName }
+                    val prefix = if (Modifier.isStatic(m.modifiers)) "static " else ""
+                    appendLine("  $prefix${m.name}($params):${m.returnType.simpleName}")
+                }
+            }
+        }.trimEnd()
+    }.getOrElse { "sdlMethods=error(${it.message})" }
 
     private fun exitReasonName(reason: Int): String = when (reason) {
         ApplicationExitInfo.REASON_EXIT_SELF -> "EXIT_SELF"
@@ -199,60 +290,6 @@ class VnOnsActivity : SDLActivity() {
         15 -> "SIGTERM"
         31 -> "SIGSYS"
         else -> "SIG_$sig"
-    }
-
-    private fun extractTraceHints(info: ApplicationExitInfo): String {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return ""
-        val stream = info.traceInputStream ?: return "    (traceInputStream=null)"
-        val buf = ByteArray(8192)
-        val out = ByteArrayOutputStream()
-        val maxBytes = 256 * 1024
-        stream.use { inp ->
-            while (out.size() < maxBytes) {
-                val left = maxBytes - out.size()
-                val n = inp.read(buf, 0, minOf(buf.size, left))
-                if (n <= 0) break
-                out.write(buf, 0, n)
-            }
-        }
-        val data = out.toByteArray()
-        if (data.isEmpty()) return "    (traceBytes=0)"
-
-        val tokens = mutableListOf<String>()
-        val cur = StringBuilder()
-        for (b in data) {
-            val c = b.toInt() and 0xFF
-            if (c in 0x20..0x7E) {
-                cur.append(c.toChar())
-            } else {
-                if (cur.length >= 5) tokens.add(cur.toString().trim())
-                cur.setLength(0)
-            }
-        }
-        if (cur.length >= 5) tokens.add(cur.toString().trim())
-
-        val keywords = listOf(
-            "abort", "fatal", "signal", "sigsegv", "sigabrt", "sigill", "sigbus", "sigsys",
-            "fault", "sdl", "onsyuri", "jni", "checkjni", "dlopen", "linker", "register",
-            "pending", "exception", "error", "not found", "cannot", "failed", "missing",
-            "denied", "align", "page", "lib", "class", "method", "main", "backtrace"
-        )
-        val filtered = tokens
-            .filter { it.length >= 5 }
-            .filter { s ->
-                val low = s.lowercase(Locale.US)
-                keywords.any { kw -> low.contains(kw) }
-            }
-            .distinct()
-            .take(60)
-
-        val chosen = if (filtered.isNotEmpty()) filtered else tokens.distinct().take(40)
-        return buildString {
-            appendLine("    (traceBytes=${data.size}, matched=${filtered.size}/${tokens.size})")
-            for (s in chosen) {
-                appendLine("    $s")
-            }
-        }.trimEnd()
     }
 
     private fun readBrokenLibrariesFlag(): Boolean? = runCatching {
@@ -309,32 +346,14 @@ class VnOnsActivity : SDLActivity() {
 
     private fun writeLaunchReport(gameDir: File?, fontPath: String?, candidateSo: File) {
         val ts = SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.US).format(Date())
+        val isDebuggable = (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
         val sb = StringBuilder()
         sb.appendLine("=== Hina VN Launch Report ($ts) ===")
-        sb.appendLine("sdk=${Build.VERSION.SDK_INT} abis=${Build.SUPPORTED_ABIS.joinToString(",")}")
-        sb.appendLine("pid=${Process.myPid()} engineLib=$engineLib")
-        sb.appendLine("nativeLibraryDir=${applicationInfo.nativeLibraryDir}")
-        val nativeDir = File(applicationInfo.nativeLibraryDir)
-        val soFiles = nativeDir.listFiles()?.sortedBy { it.name.lowercase(Locale.US) }.orEmpty()
-        sb.appendLine("nativeDirCount=${soFiles.size}")
-        soFiles.forEach { f ->
-            sb.appendLine("  .so: ${f.name} (${f.length()} B)")
-        }
-        sb.appendLine("candidateSo=${candidateSo.absolutePath} exists=${candidateSo.exists()}")
-        sb.appendLine("mainSoPath=$mainSoPath")
+        sb.appendLine("sdk=${Build.VERSION.SDK_INT} debuggable=$isDebuggable pid=${Process.myPid()}")
         sb.appendLine("loadLibs=${loadLibs.joinToString(", ")}")
-        sb.appendLine("fontPath=$fontPath fontExists=${!fontPath.isNullOrBlank() && File(fontPath).isFile}")
         sb.appendLine("launchArgs=${launchArgs.joinToString(" | ")}")
-        if (gameDir != null) {
-            sb.appendLine("gameDir=${gameDir.absolutePath} exists=${gameDir.exists()} isDir=${gameDir.isDirectory}")
-            val children = gameDir.listFiles()?.sortedBy { it.name.lowercase(Locale.US) }.orEmpty()
-            sb.appendLine("gameDirCount=${children.size}")
-            children.forEach { f ->
-                sb.appendLine("  - ${f.name} (${if (f.isDirectory) "DIR" else "${f.length()} B"})")
-            }
-        } else {
-            sb.appendLine("gameDir=NULL")
-        }
+        sb.appendLine("gameDir=$gameDir exists=${gameDir?.exists()} fontExists=${!fontPath.isNullOrBlank() && File(fontPath).isFile}")
+        sb.appendLine(dumpSdlNativeMethods())
         sb.appendLine(dumpExitReasons())
         val text = sb.toString()
         runCatching {
