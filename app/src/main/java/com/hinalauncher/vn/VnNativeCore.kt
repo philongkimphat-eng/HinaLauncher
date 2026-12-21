@@ -26,7 +26,7 @@ object VnNativeCore {
         VnEngineDetector.OnsVariant.PONSCRIPTER -> listOf("ponscripter", "onsyuri", "onscripter")
         VnEngineDetector.OnsVariant.CLASSIC_NS -> listOf("onscripter", "onsyuri", "onscripter_jh", "onscripter_en", "ponscripter", "ons_ru")
         VnEngineDetector.OnsVariant.NONE -> listOf("onscripter", "onsyuri", "ons_ru", "ponscripter")
-    }s
+    }
 
     data class CoreDiagnostics(
         val engineLibName: String?,
@@ -38,13 +38,6 @@ object VnNativeCore {
     )
 
     fun fontsDir(context: Context): File = File(context.filesDir, "vn/fonts").apply { mkdirs() }
-
-    private fun candidatesFor(variant: VnEngineDetector.OnsVariant): List<String> = when (variant) {
-        VnEngineDetector.OnsVariant.ONSCRIPTER_RU -> listOf("ons_ru", "onscripter_ru", "onscripter")
-        VnEngineDetector.OnsVariant.PONSCRIPTER -> listOf("ponscripter", "onscripter")
-        VnEngineDetector.OnsVariant.CLASSIC_NS -> listOf("onscripter", "onscripter_jh", "onscripter_en", "ponscripter", "ons_ru")
-        VnEngineDetector.OnsVariant.NONE -> listOf("onscripter", "ons_ru", "ponscripter")
-    }
 
     fun findBestFont(context: Context, gameDir: File?): File? {
         if (gameDir != null && gameDir.isDirectory) {
