@@ -25,6 +25,15 @@
         </activity>
 
         <activity
+            android:name=".vn.VnPlayerActivity"
+            android:exported="false"
+            android:screenOrientation="sensorLandscape"
+            android:configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize|screenLayout"
+            android:theme="@style/Theme.AppCompat.NoActionBar" />
+
+
+
+        <activity
             android:name=".MainActivity"
             android:exported="false"
             android:screenOrientation="landscape"
@@ -64,4 +73,11 @@
             android:configChanges="orientation|screenSize|keyboardHidden|keyboard"
             android:process=":opsu" />
     </application>
+
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
+    </queries>
 </manifest>
