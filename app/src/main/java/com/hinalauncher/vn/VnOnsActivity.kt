@@ -6,11 +6,20 @@ import android.content.Context
 import android.content.pm.ApplicationInfo
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.Process
+import android.os.SystemClock
 import android.util.Log
+import android.view.InputDevice
+import android.view.MotionEvent
+import android.view.SurfaceView
 import android.view.View
+import android.view.ViewGroup
 import android.view.WindowManager
+import android.widget.FrameLayout
 import android.widget.Toast
+import com.yuri.onscripter.ONScripter
 import org.libsdl.app.SDLActivity
 import java.io.File
 import java.io.FileOutputStream
@@ -20,16 +29,17 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.TimeUnit
-import com.yuri.onscripter.ONScripter
 
 class VnOnsActivity : ONScripter() {
 
     private val logTag = "HinaVN"
+    private val uiHandler = Handler(Looper.getMainLooper())
     private var engineLib: String = "onsyuri"
     private var loadLibs: Array<String> = emptyArray()
     private var launchArgs: Array<String> = emptyArray()
     private var mainSoPath: String = "libonsyuri.so"
     private var earlyError: Boolean = false
+    private var vnHud: VnHudController? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         installCrashLogger()
@@ -67,6 +77,93 @@ class VnOnsActivity : ONScripter() {
         nativeInitJavaCallbacks()
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         applyImmersive()
+
+        setupVnHud(gameDir)
+    }
+
+    private fun setupVnHud(gameDir: File) {
+        val overlayRoot = FrameLayout(this)
+        addContentView(
+            overlayRoot,
+            ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        )
+        vnHud = VnHudController(
+            activity = this,
+            root = overlayRoot,
+            gameKey = gameDir.name,
+            gameTitle = gameDir.name,
+            onTapCenter = { dispatchCenterTap() },
+            onRightClick = { dispatchRightClick() },
+            onSendKey = { keyCode, down -> sendSdlKey(keyCode, down) },
+            onExitConfirmed = {
+                runCatching { SDLActivity.nativeSendQuit() }
+                finish()
+            },
+            onApplyImmersive = { applyImmersive() }
+        )
+    }
+
+    private fun findTargetSurface(): View? {
+        fun walk(v: View?): SurfaceView? {
+            if (v is SurfaceView) return v
+            if (v is ViewGroup) {
+                for (i in 0 until v.childCount) {
+                    val found = walk(v.getChildAt(i))
+                    if (found != null) return found
+                }
+            }
+            return null
+        }
+        return walk(window?.decorView) ?: runCatching { SDLActivity.getContentView() }.getOrNull()
+    }
+
+    private fun dispatchCenterTap() {
+        val target = findTargetSurface() ?: return
+        if (target.width <= 0 || target.height <= 0) return
+        val x = target.width * 0.50f
+        val y = target.height * 0.55f
+        val downTime = SystemClock.uptimeMillis()
+        runCatching {
+            val down = MotionEvent.obtain(downTime, downTime, MotionEvent.ACTION_DOWN, x, y, 0).apply {
+                source = InputDevice.SOURCE_TOUCHSCREEN
+            }
+            target.dispatchTouchEvent(down)
+            down.recycle()
+        }
+        uiHandler.postDelayed({
+            runCatching {
+                val upTime = SystemClock.uptimeMillis()
+                val up = MotionEvent.obtain(downTime, upTime, MotionEvent.ACTION_UP, x, y, 0).apply {
+                    source = InputDevice.SOURCE_TOUCHSCREEN
+                }
+                target.dispatchTouchEvent(up)
+                up.recycle()
+            }
+        }, 55L)
+    }
+
+    private fun dispatchRightClick() {
+        val target = findTargetSurface()
+        val x = (target?.width ?: 1280) * 0.50f
+        val y = (target?.height ?: 720) * 0.55f
+        runCatching {
+            SDLActivity.onNativeMouse(MotionEvent.BUTTON_SECONDARY, MotionEvent.ACTION_DOWN, x, y, false)
+        }
+        uiHandler.postDelayed({
+            runCatching {
+                SDLActivity.onNativeMouse(0, MotionEvent.ACTION_UP, x, y, false)
+            }
+        }, 55L)
+    }
+
+    private fun sendSdlKey(keyCode: Int, down: Boolean) {
+        runCatching {
+            if (down) SDLActivity.onNativeKeyDown(keyCode)
+            else SDLActivity.onNativeKeyUp(keyCode)
+        }
     }
 
     override fun getLibraries(): Array<String> = loadLibs
@@ -88,6 +185,11 @@ class VnOnsActivity : ONScripter() {
 
     override fun getArguments(): Array<String> = launchArgs
 
+    override fun onPause() {
+        vnHud?.pauseAutomation()
+        super.onPause()
+    }
+
     override fun onResume() {
         super.onResume()
         applyImmersive()
@@ -100,6 +202,9 @@ class VnOnsActivity : ONScripter() {
 
     override fun onDestroy() {
         val exiting = isFinishing
+        vnHud?.release()
+        vnHud = null
+        uiHandler.removeCallbacksAndMessages(null)
         super.onDestroy()
         if (exiting && !earlyError) {
             Process.killProcess(Process.myPid())
