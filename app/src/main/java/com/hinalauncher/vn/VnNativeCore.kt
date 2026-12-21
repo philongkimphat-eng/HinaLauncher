@@ -2,8 +2,10 @@ package com.hinalauncher.vn
 
 import android.content.Context
 import android.content.Intent
+import android.os.Build
 import java.io.File
 import java.util.Locale
+import java.util.zip.ZipFile
 
 object VnNativeCore {
 
@@ -18,8 +20,20 @@ object VnNativeCore {
     const val EXTRA_LOAD_LIBS = "vn_load_libs"
     const val EXTRA_ONS_VARIANT = "vn_ons_variant"
 
-    // Nạp c++_shared đầu tiên nếu bản build .so dùng ANDROID_STL=c++_shared
-    private val optionalSdlLibs = listOf("c++_shared", "SDL2", "SDL2_image", "SDL2_mixer", "SDL2_ttf")
+    // Thứ tự nạp chuẩn cho onsyuri_android (libonsyuri.so nạp cuối cùng)
+    private val optionalDepLibs = listOf(
+        "c++_shared",
+        "SDL2",
+        "jpeg",
+        "SDL2_image",
+        "SDL2_mixer",
+        "SDL2_ttf",
+        "lua",
+        "bz2"
+    )
+
+    @Volatile
+    private var cachedApkLibs: Set<String>? = null
 
     private fun candidatesFor(variant: VnEngineDetector.OnsVariant): List<String> = when (variant) {
         VnEngineDetector.OnsVariant.ONSCRIPTER_RU -> listOf("ons_ru", "onscripter_ru", "onsyuri", "onscripter")
@@ -38,6 +52,15 @@ object VnNativeCore {
     )
 
     fun fontsDir(context: Context): File = File(context.filesDir, "vn/fonts").apply { mkdirs() }
+
+    fun defaultLoadLibs(context: Context, engineLib: String): List<String> {
+        val libs = mutableListOf<String>()
+        for (lib in optionalDepLibs) {
+            if (hasNativeLib(context, lib)) libs.add(lib)
+        }
+        if (libs.none { it == engineLib }) libs.add(engineLib)
+        return libs
+    }
 
     fun findBestFont(context: Context, gameDir: File?): File? {
         if (gameDir != null && gameDir.isDirectory) {
@@ -66,17 +89,10 @@ object VnNativeCore {
         gameDir: File? = null,
         variant: VnEngineDetector.OnsVariant = VnEngineDetector.OnsVariant.NONE
     ): CoreDiagnostics {
-        val nativeDir = File(context.applicationInfo.nativeLibraryDir)
         val engineLib = candidatesFor(variant).firstOrNull { name ->
-            File(nativeDir, "lib$name.so").exists()
+            hasNativeLib(context, name)
         }
-
-        val loadOrder = mutableListOf<String>()
-        for (lib in optionalSdlLibs) {
-            if (File(nativeDir, "lib$lib.so").exists()) loadOrder.add(lib)
-        }
-        if (engineLib != null) loadOrder.add(engineLib)
-
+        val loadOrder = if (engineLib != null) defaultLoadLibs(context, engineLib) else emptyList()
         val hasHost = hasClass(SDL_ACTIVITY_CLASS) && hasClass(ONS_ACTIVITY_CLASS)
         val font = findBestFont(context, gameDir)
 
@@ -130,6 +146,42 @@ object VnNativeCore {
             }
         }
         return runCatching { context.startActivity(intent) }
+    }
+
+    private fun hasNativeLib(context: Context, libName: String): Boolean {
+        val nativeDir = File(context.applicationInfo.nativeLibraryDir)
+        if (File(nativeDir, "lib$libName.so").exists()) return true
+        return libName in apkLibNames(context)
+    }
+
+    private fun apkLibNames(context: Context): Set<String> {
+        cachedApkLibs?.let { return it }
+        val found = HashSet<String>()
+        val abis = Build.SUPPORTED_ABIS.toSet()
+        val apkPaths = buildList {
+            context.applicationInfo.sourceDir?.let(::add)
+            context.applicationInfo.splitSourceDirs?.forEach(::add)
+        }
+        for (apkPath in apkPaths) {
+            runCatching {
+                ZipFile(apkPath).use { zip ->
+                    val entries = zip.entries()
+                    while (entries.hasMoreElements()) {
+                        val name = entries.nextElement().name
+                        if (!name.startsWith("lib/") || !name.endsWith(".so")) continue
+                        val parts = name.split('/')
+                        if (parts.size == 3 && parts[1] in abis) {
+                            val fileName = parts[2]
+                            if (fileName.startsWith("lib") && fileName.endsWith(".so")) {
+                                found.add(fileName.removePrefix("lib").removeSuffix(".so"))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        cachedApkLibs = found
+        return found
     }
 
     private fun hasClass(className: String): Boolean {
