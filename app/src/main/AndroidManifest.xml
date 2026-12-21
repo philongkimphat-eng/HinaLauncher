@@ -60,6 +60,22 @@
             android:configChanges="orientation|screenSize|keyboardHidden|keyboard" />
 
         <activity
+            android:name=".vn.VnLibraryActivity"
+            android:exported="false"
+            android:screenOrientation="landscape"
+            android:configChanges="orientation|screenSize|keyboardHidden|keyboard"
+            android:theme="@style/Theme.AppCompat.NoActionBar" />
+
+        <activity
+            android:name=".vn.VnOnsActivity"
+            android:process=":vn"
+            android:exported="false"
+            android:screenOrientation="landscape"
+            android:alwaysRetainTaskState="true"
+            android:configChanges="layoutDirection|locale|orientation|uiMode|screenLayout|screenSize|smallestScreenSize|keyboard|keyboardHidden|navigation|density"
+            android:theme="@android:style/Theme.NoTitleBar.Fullscreen" />
+        
+        <activity
             android:name=".RetroActivity"
             android:exported="false"
             android:screenOrientation="landscape"
