@@ -1728,6 +1728,7 @@ import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
 import java.nio.charset.StandardCharsets;
 import java.security.CodeSource;
 import java.security.Permission;
@@ -2048,6 +2049,109 @@ public final class HinaOpsuTrap {
             report.append('\n').append(lines.get(i));
         }
         trapLog(report.toString());
+    }
+
+    private static void dumpStaticFields(String className) {
+        try {
+            Class<?> c = Class.forName(className, false, HinaOpsuTrap.class.getClassLoader());
+            StringBuilder sb = new StringBuilder("[OPSU-PROBE] FIELDS ").append(className).append(':');
+            Field[] fs = c.getDeclaredFields();
+            int shown = 0;
+            for (int i = 0; i < fs.length && shown < 25; i++) {
+                Field f = fs[i];
+                if (!Modifier.isStatic(f.getModifiers())) continue;
+                String fn = f.getName();
+                String low = fn.toLowerCase();
+                if (!(low.contains("width") || low.contains("height") || low.contains("size")
+                    || low.contains("grab") || low.contains("mouse") || low.contains("cursor")
+                    || low.contains("scale") || low.contains("window") || low.contains("last")
+                    || low.equals("x") || low.equals("y"))) continue;
+                try {
+                    f.setAccessible(true);
+                    sb.append(' ').append(fn).append('=').append(f.get(null));
+                    shown++;
+                } catch (Throwable ignored) {
+                }
+            }
+            trapLog(sb.toString());
+        } catch (Throwable t) {
+            trapLog("[OPSU-PROBE] FIELDS " + className + " err=" + t);
+        }
+    }
+
+    private static void startRuntimeProbe() {
+        Thread t = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    Thread.sleep(4000L);
+                } catch (InterruptedException ignored) {
+                }
+                try {
+                    StringBuilder envSb = new StringBuilder("[OPSU-PROBE] ENV:");
+                    for (Map.Entry<String, String> e : new TreeMap<String, String>(System.getenv()).entrySet()) {
+                        String k = e.getKey().toUpperCase();
+                        if (k.startsWith("LIBGL") || k.startsWith("GL") || k.startsWith("POJAV")
+                            || k.startsWith("LWJGL") || k.startsWith("SDL") || k.startsWith("EGL")) {
+                            envSb.append(' ').append(e.getKey()).append('=').append(e.getValue());
+                        }
+                    }
+                    trapLog(envSb.toString());
+                } catch (Throwable ignored) {
+                }
+
+                try {
+                    Class<?> disp = Class.forName("org.lwjgl.opengl.Display", false, HinaOpsuTrap.class.getClassLoader());
+                    Object w = disp.getMethod("getWidth").invoke(null);
+                    Object h = disp.getMethod("getHeight").invoke(null);
+                    Object fs = disp.getMethod("isFullscreen").invoke(null);
+                    Object dm = disp.getMethod("getDisplayMode").invoke(null);
+                    Object ddm = disp.getMethod("getDesktopDisplayMode").invoke(null);
+                    Object modes = disp.getMethod("getAvailableDisplayModes").invoke(null);
+                    int modeCount = modes instanceof Object[] ? ((Object[]) modes).length : -1;
+                    trapLog("[OPSU-PROBE] Display w=" + w + " h=" + h + " fullscreen=" + fs
+                        + " mode=" + dm + " desktop=" + ddm + " modesCount=" + modeCount);
+                } catch (Throwable err) {
+                    trapLog("[OPSU-PROBE] Display err=" + err);
+                }
+
+                try {
+                    Class<?> ren = Class.forName("org.newdawn.slick.opengl.renderer.Renderer", false, HinaOpsuTrap.class.getClassLoader());
+                    Object impl = ren.getMethod("get").invoke(null);
+                    trapLog("[OPSU-PROBE] SlickRenderer=" + (impl != null ? impl.getClass().getName() : "NULL"));
+                } catch (Throwable ignored) {
+                }
+
+                dumpStaticFields("org.lwjgl.glfw.CallbackBridge");
+                dumpStaticFields("org.lwjgl.glfw.GLFW");
+                dumpStaticFields("org.lwjgl.input.Mouse");
+
+                try {
+                    Class<?> mouse = Class.forName("org.lwjgl.input.Mouse", false, HinaOpsuTrap.class.getClassLoader());
+                    boolean grabbed = Boolean.TRUE.equals(mouse.getMethod("isGrabbed").invoke(null));
+                    Object mx = mouse.getMethod("getX").invoke(null);
+                    Object my = mouse.getMethod("getY").invoke(null);
+                    trapLog("[OPSU-PROBE] t=4s Mouse grabbed=" + grabbed + " x=" + mx + " y=" + my);
+
+                    Thread.sleep(2000L);
+                    if (grabbed) {
+                        mouse.getMethod("setGrabbed", boolean.class).invoke(null, Boolean.FALSE);
+                        trapLog("[OPSU-PROBE] t=6s -> Forced Mouse.setGrabbed(false)!");
+                    }
+                    for (int s = 1; s <= 3; s++) {
+                        Thread.sleep(1500L);
+                        Object g2 = mouse.getMethod("isGrabbed").invoke(null);
+                        Object x2 = mouse.getMethod("getX").invoke(null);
+                        Object y2 = mouse.getMethod("getY").invoke(null);
+                        trapLog("[OPSU-PROBE] sample#" + s + " grabbed=" + g2 + " x=" + x2 + " y=" + y2);
+                    }
+                } catch (Throwable err) {
+                    trapLog("[OPSU-PROBE] Mouse err=" + err);
+                }
+            }
+        }, "HinaOpsuProbe");
+        t.setDaemon(true);
+        t.start();
     }
 
     public static void main(String[] args) throws Throwable {
