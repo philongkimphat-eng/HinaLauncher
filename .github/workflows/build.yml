@@ -78,80 +78,110 @@ jobs:
 
       - name: Check LWJGL versions
         run: |
-          JAR="app/src/main/assets/lwjgl3/lwjgl-glfw-classes.jar"
-          SO1="app/src/main/jniLibs/arm64-v8a/liblwjgl.so"
-          SO2="app/src/main/jniLibs/arm64-v8a/liblwjgl_opengl.so"
-          OBJDUMP=$(find /usr/local/lib/android/sdk/ndk -name llvm-objdump 2>/dev/null | head -n 1 || true)
+          python3 - <<'PY'
+          import glob, hashlib, re, subprocess, zipfile
 
-          echo "=== 1. Version clinit & SHA1 check ==="
-          javap -c -p -cp "$JAR" org.lwjgl.Version 2>/dev/null | sed -n '/<clinit>/,$p' | head -n 35 || true
-          echo "--- JAR META-INF / sha1 ---"
-          unzip -l "$JAR" | grep -iE 'sha1|liblwjgl|git|version' | head -n 20 || true
-          for f in $(unzip -Z1 "$JAR" | grep -i '\.sha1$' | head -n 10 || true); do
-            echo "JAR $f = $(unzip -p "$JAR" "$f" 2>/dev/null || true)"
-          done
-          echo "ACTUAL sha1 liblwjgl.so        = $(sha1sum "$SO1" | awk '{print $1}')"
-          echo "ACTUAL sha1 liblwjgl_opengl.so = $(sha1sum "$SO2" | awk '{print $1}')"
+          jar = "app/src/main/assets/lwjgl3/lwjgl-glfw-classes.jar"
+          so1 = "app/src/main/jniLibs/arm64-v8a/liblwjgl.so"
+          so2 = "app/src/main/jniLibs/arm64-v8a/liblwjgl_opengl.so"
+          shim = "app/src/main/cpp/generated_lwjgl34_shim.c"
 
-          echo "=== 2. GLCapabilities slot index (vs liblwjgl_opengl.so bind=0x3678, del=0x3680, gen=0x3688, chk=0x3690) ==="
-          python3 - "$JAR" <<'PY'
-          import re, subprocess, sys
-          jar = sys.argv[1]
-          out = subprocess.check_output(["javap", "-c", "-p", "-cp", jar, "org.lwjgl.opengl.GLCapabilities"], text=True, errors="replace")
+          def sha1(p):
+              with open(p, "rb") as f:
+                  return hashlib.sha1(f.read()).hexdigest()
+
+          print("=== 1. SHA1 ===")
+          print("ACTUAL liblwjgl.so       :", sha1(so1))
+          print("ACTUAL liblwjgl_opengl.so:", sha1(so2))
+          with zipfile.ZipFile(jar) as z:
+              for n in sorted(z.namelist()):
+                  nl = n.lower()
+                  if nl.endswith(".sha1") and "linux" in nl and "arm64" in nl:
+                      if "liblwjgl" in nl:
+                          print("JAR", n, ":", z.read(n).decode("utf-8", "replace").strip())
+
+          print("=== 2. GLCapabilities vs 0x3678(bind) / 0x3680(del) / 0x3688(gen) ===")
+          out = subprocess.check_output(
+              ["javap", "-c", "-p", "-cp", jar, "org.lwjgl.opengl.GLCapabilities"],
+              text=True, errors="replace"
+          )
           lines = out.splitlines()
           fields = []
           for ln in lines:
-              m = re.match(r"\s+(?:public\s+)?final long ([^;\s]+);", ln)
+              m = re.match(r"^\s+(?:public\s+)?final long ([^;\s]+);", ln)
               if m:
                   fields.append(m.group(1))
-          print(f"Total final long fields: {len(fields)}")
+          print("Total final long fields:", len(fields))
           targets = {
               "glBindFramebuffer", "glDeleteFramebuffers", "glGenFramebuffers", "glCheckFramebufferStatus",
               "glBindFramebufferEXT", "glDeleteFramebuffersEXT", "glGenFramebuffersEXT", "glCheckFramebufferStatusEXT",
-              "glBindRenderbufferEXT", "glGenRenderbuffersEXT",
           }
-          for idx, name in enumerate(fields):
-              if name in targets or (1738 <= idx <= 1752):
-                  print(f"  field[{idx:4d}] offset=0x{idx*8:04x}  {name}")
-          print("--- <init> references to EXTFramebufferObject ---")
+          for i, name in enumerate(fields):
+              if name in targets or (1740 <= i <= 1748):
+                  print(f"  [{i:4d}] 0x{i*8:04x}  {name}")
           for i, ln in enumerate(lines):
-              if any(k in ln for k in ("glBindFramebufferEXT", "glDeleteFramebuffersEXT", "glGenFramebuffersEXT")):
-                  s = max(0, i - 3)
-                  e = min(len(lines), i + 5)
-                  print(f"  @line {i}:")
-                  for k in range(s, e):
-                      print("   ", lines[k])
-          print("--- <init> addresses / getFunctionAddress ---")
-          cnt = 0
+              if "addresses:Lorg/lwjgl/PointerBuffer;" in ln:
+                  for k in range(max(0, i - 1), min(len(lines), i + 5)):
+                      print("  ADDR:", lines[k])
+                  break
           for i, ln in enumerate(lines):
-              if any(k in ln for k in ("GLCapabilities.addresses", "getFunctionAddress", "checkFunctionAddress")):
-                  print(f"  L{i}: {ln.strip()}")
-                  cnt += 1
-                  if cnt >= 10:
+              if "glBindFramebufferEXT" in ln and "putfield" in ln:
+                  for k in range(max(0, i - 3), min(len(lines), i + 4)):
+                      print("  INIT:", lines[k])
+                  break
+
+          print("=== 3. liblwjgl_opengl.so offsets ===")
+          syms = subprocess.check_output(
+              ["readelf", "-Ws", "--wide", so2], text=True, errors="replace"
+          ).splitlines()
+          ods = glob.glob("/usr/local/lib/android/sdk/ndk/*/toolchains/llvm/prebuilt/*/bin/llvm-objdump")
+          objdump = ods[0] if ods else None
+          pats = [
+              "EXTFramebufferObject_glBindFramebufferEXT",
+              "EXTFramebufferObject_nglGenFramebuffersEXT",
+              "GL30C_glBindFramebuffer",
+              "GL30_glBindFramebuffer",
+              "GL30C_nglGenFramebuffers",
+              "GL30_nglGenFramebuffers",
+          ]
+          for pat in pats:
+              for ln in syms:
+                  parts = ln.split()
+                  if len(parts) >= 8 and parts[6] != "UND" and pat in parts[7]:
+                      name = parts[7].split("@")[0]
+                      addr = int(parts[1], 16)
+                      print(f"  SYM {name} @ 0x{addr:x}")
+                      if objdump:
+                          d = subprocess.check_output(
+                              [objdump, "-d", f"--start-address=0x{addr:x}", f"--stop-address=0x{addr+0x20:x}", so2],
+                              text=True, errors="replace"
+                          ).splitlines()
+                          for dl in d:
+                              if re.search(r"\[x\d+,\s*#0x", dl) or "\tbr\t" in dl:
+                                  print("   ", dl.strip())
                       break
-          puts = [ln.strip() for ln in lines if "putfield" in ln and ":J" in ln]
-          print(f"Total putfield :J = {len(puts)}")
-          for k in range(min(5, len(puts))):
-              print(f"  put[{k}] {puts[k]}")
-          for k in range(max(0, 1740), min(len(puts), 1750)):
-              print(f"  put[{k}] {puts[k]}")
+
+          print("=== 4. ThreadLocalUtil.setCapabilities + shim check ===")
+          tlu = subprocess.check_output(
+              ["javap", "-c", "-p", "-cp", jar, "org.lwjgl.system.ThreadLocalUtil"],
+              text=True, errors="replace"
+          ).splitlines()
+          show = False
+          for ln in tlu:
+              if "setCapabilities(" in ln:
+                  show = True
+              if show:
+                  print(" ", ln)
+                  if ln.strip().endswith("return"):
+                      break
+          with open(shim, "r", encoding="utf-8", errors="replace") as f:
+              hits = [
+                  ln.split("(")[0].strip()
+                  for ln in f
+                  if ln.startswith("JNIEXPORT") and any(k in ln for k in ("MemoryAccess", "MemoryUtil", "ThreadLocal", "GLCapabilities", "_opengl_"))
+              ]
+          print("Shim matching symbols:", len(hits), hits[:10])
           PY
-
-          echo "=== 3. Check GL30 / ARB offset in liblwjgl_opengl.so ==="
-          if [ -n "$OBJDUMP" ]; then
-            for pat in 'EXTFramebufferObject_glBindFramebufferEXT' 'EXTFramebufferObject_nglGenFramebuffersEXT' 'GL30C?_glBindFramebuffer(@|$)' 'GL30C?_nglGenFramebuffers' 'ARBFramebufferObject_glBindFramebuffer'; do
-              ADDR=$(readelf -Ws --wide "$SO2" 2>/dev/null | awk -v p="$pat" '$7!="UND" && $8~p {print "0x"$2" "$8; exit}')
-              echo "SYM $pat -> $ADDR"
-              A=$(echo "$ADDR" | awk '{print $1}')
-              if [ -n "$A" ]; then
-                STOP=$(printf "0x%x" $((A + 0x20)))
-                "$OBJDUMP" -d --start-address="$A" --stop-address="$STOP" "$SO2" | tail -n +7 || true
-              fi
-            done
-          fi
-
-          echo "=== 4. Check GLCapabilities creation in GL.class ==="
-          javap -c -p -cp "$JAR" org.lwjgl.opengl.GL 2>/dev/null | grep -B 4 -A 8 -E 'GLCapabilities|setCapabilities|addresses|getFunctionAddress' | head -n 55 || true
 
       - uses: actions/upload-artifact@v4
         with:
