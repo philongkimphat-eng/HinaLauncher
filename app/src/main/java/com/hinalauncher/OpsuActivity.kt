@@ -30,6 +30,8 @@ import androidx.appcompat.app.AppCompatActivity
 import java.io.File
 import java.io.FileOutputStream
 import java.io.RandomAccessFile
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.jar.JarFile
@@ -44,11 +46,16 @@ class OpsuActivity : AppCompatActivity(), SurfaceHolder.Callback {
     companion object {
         private const val REQ_IMPORT_JAR = 4201
         private const val REQ_IMPORT_OSZ = 4202
+        private const val REQ_EXPORT_LOG = 4203
         private const val DEFAULT_MAIN_CLASS = "itdelatrisu.opsu.Opsu"
 
         private const val GLFW_KEY_ESCAPE = 256
+        private const val MAIN_LOG_PREVIEW_BYTES = 64 * 1024
+        private const val MAIN_LOG_CLIP_BYTES = 128 * 1024
+        private const val MAIN_LOG_FILE_BYTES = 4 * 1024 * 1024
         private const val EXTRA_LOG_PREVIEW_BYTES = 24 * 1024
         private const val EXTRA_LOG_FULL_BYTES = 64 * 1024
+        private const val EXTRA_LOG_FILE_BYTES = 256 * 1024
         private const val CLIPBOARD_MAX_CHARS = 180_000
     }
 
@@ -318,7 +325,7 @@ class OpsuActivity : AppCompatActivity(), SurfaceHolder.Callback {
         overlay.addView(scroll)
 
         overlay.addView(TextView(this).apply {
-            text = "Điều khiển thuần cảm ứng: chạm và kéo để chơi, vuốt 2 ngón dọc để cuộn danh sách bài hát, bấm || MENU (hoặc phím Back) để xem log hoặc thoát."
+            text = "Điều khiển thuần cảm ứng: chạm và kéo để chơi, vuốt 2 ngón dọc để cuộn danh sách bài hát, bấm || MENU (hoặc phím Back) để xem/lưu log hoặc thoát."
             textSize = 10.5f
             setTextColor(Color.parseColor("#94A3B8"))
             setPadding(0, px(8), 0, 0)
@@ -429,10 +436,72 @@ class OpsuActivity : AppCompatActivity(), SurfaceHolder.Callback {
     }
 
     @Suppress("DEPRECATION")
+    private fun openExportLogPicker() {
+        val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+        val fileName = "hina_opsu_log_$stamp.txt"
+        val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "text/plain"
+            putExtra(Intent.EXTRA_TITLE, fileName)
+        }
+        try {
+            startActivityForResult(intent, REQ_EXPORT_LOG)
+        } catch (_: Exception) {
+            Thread {
+                try {
+                    val content = collectOpsuDiagnostics(full = true, forFile = true)
+                    val dstDir = getExternalFilesDir(null) ?: filesDir
+                    val outFile = File(dstDir, fileName)
+                    outFile.writeText(content, Charsets.UTF_8)
+                    runOnUiThread {
+                        AlertDialog.Builder(this@OpsuActivity)
+                            .setTitle("Đã lưu file log")
+                            .setMessage("Không mở được trình chọn tệp. Đã lưu tại:\n${outFile.absolutePath}")
+                            .setPositiveButton("Đóng", null)
+                            .setOnDismissListener { applyImmersive() }
+                            .show()
+                    }
+                } catch (e: Exception) {
+                    runOnUiThread {
+                        Toast.makeText(this, "Lưu log lỗi: ${e.message}", Toast.LENGTH_LONG).show()
+                    }
+                }
+            }.start()
+        }
+    }
+
+    @Suppress("DEPRECATION")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         applyImmersive()
         if (resultCode != RESULT_OK || data == null) return
+
+        if (requestCode == REQ_EXPORT_LOG) {
+            val uri = data.data ?: return
+            Thread {
+                try {
+                    val content = collectOpsuDiagnostics(full = true, forFile = true)
+                    val os = try {
+                        contentResolver.openOutputStream(uri, "wt")
+                    } catch (_: Exception) {
+                        contentResolver.openOutputStream(uri)
+                    } ?: throw IllegalStateException("Không mở được luồng ghi tệp")
+                    os.use { out ->
+                        out.write(content.toByteArray(Charsets.UTF_8))
+                        out.flush()
+                    }
+                    val sizeKb = "%.1f".format(Locale.US, content.toByteArray(Charsets.UTF_8).size / 1024.0)
+                    runOnUiThread {
+                        Toast.makeText(this, "Đã lưu file log ($sizeKb KB)!", Toast.LENGTH_LONG).show()
+                    }
+                } catch (e: Exception) {
+                    runOnUiThread {
+                        Toast.makeText(this, "Lưu log lỗi: ${e.message}", Toast.LENGTH_LONG).show()
+                    }
+                }
+            }.start()
+            return
+        }
 
         val uris = mutableListOf<Uri>()
         data.clipData?.let { clip ->
@@ -681,6 +750,9 @@ class OpsuActivity : AppCompatActivity(), SurfaceHolder.Callback {
             logFile.writeText("")
             File(opsuDir, ".opsu.log").delete()
             tmpDir.listFiles()?.forEach { it.deleteRecursively() }
+            File(opsuDir, "Natives").listFiles()
+                ?.filter { it.isFile && it.name.endsWith(".so", ignoreCase = true) }
+                ?.forEach { it.delete() }
         } catch (_: Exception) {
         }
 
@@ -839,20 +911,29 @@ class OpsuActivity : AppCompatActivity(), SurfaceHolder.Callback {
             if (skipped) raf.seek(len - toRead.toLong())
             val buf = ByteArray(toRead)
             raf.readFully(buf)
-            val body = String(buf, Charsets.UTF_8)
+            val body = String(buf, Charsets.UTF_8).replace("\u0000", "")
             if (skipped) "...(đã cắt phần đầu, hiện ${toRead / 1024} KB cuối)...\n$body" else body
         }
     }
 
-    private fun collectOpsuDiagnostics(full: Boolean): String {
-        val maxExtraBytes = if (full) EXTRA_LOG_FULL_BYTES else EXTRA_LOG_PREVIEW_BYTES
+    private fun collectOpsuDiagnostics(full: Boolean, forFile: Boolean = false): String {
+        val maxMainBytes = when {
+            forFile -> MAIN_LOG_FILE_BYTES
+            full -> MAIN_LOG_CLIP_BYTES
+            else -> MAIN_LOG_PREVIEW_BYTES
+        }
+        val maxExtraBytes = when {
+            forFile -> EXTRA_LOG_FILE_BYTES
+            full -> EXTRA_LOG_FULL_BYTES
+            else -> EXTRA_LOG_PREVIEW_BYTES
+        }
         val sb = StringBuilder()
 
         sb.appendLine("=== opsu_latest.log ===")
         try {
             if (logFile.exists() && logFile.length() > 0L) {
-                val raw = readFileSafely(logFile, if (full) 128 * 1024 else 64 * 1024)
-                val content = if (full) raw else raw.lines().takeLast(220).joinToString("\n")
+                val raw = readFileSafely(logFile, maxMainBytes)
+                val content = if (full || forFile) raw else raw.lines().takeLast(220).joinToString("\n")
                 sb.appendLine(content)
             } else {
                 sb.appendLine("(chưa có log — hãy thử bấm CHẠY opsu! trước)")
@@ -889,7 +970,12 @@ class OpsuActivity : AppCompatActivity(), SurfaceHolder.Callback {
             }
         }
 
-        val binaryExts = listOf(".db", ".sqlite", ".jar", ".osz", ".zip", ".png", ".jpg", ".jpeg", ".ogg", ".mp3", ".wav", ".so")
+        val binaryExts = listOf(
+            ".db", ".db-wal", ".db-shm", ".db-journal",
+            ".sqlite", ".sqlite-wal", ".sqlite-shm",
+            ".jar", ".osz", ".zip", ".png", ".jpg", ".jpeg",
+            ".ogg", ".mp3", ".wav", ".so", ".tmp"
+        )
         val extraLogs = allFiles.filter { f ->
             val n = f.name.lowercase(Locale.US)
             f.isFile &&
@@ -897,13 +983,13 @@ class OpsuActivity : AppCompatActivity(), SurfaceHolder.Callback {
                 binaryExts.none { n.endsWith(it) } &&
                 (n.endsWith(".log") || n.endsWith(".txt") || n.endsWith(".err") ||
                     n.endsWith(".cfg") || n.endsWith(".properties") ||
-                    n.startsWith("hs_err") || n.startsWith(".opsu"))
+                    n.startsWith("hs_err") || n == ".opsu.log" || n == ".opsu.cfg")
         }
         for (lf in extraLogs) {
             sb.appendLine("\n=== ${lf.relativeTo(opsuDir).path} ===")
             try {
                 val raw = readFileSafely(lf, maxExtraBytes)
-                val content = if (full) raw else raw.lines().takeLast(140).joinToString("\n")
+                val content = if (full || forFile) raw else raw.lines().takeLast(140).joinToString("\n")
                 sb.appendLine(content)
             } catch (e: Exception) {
                 sb.appendLine("Không đọc được: ${e.message}")
@@ -940,7 +1026,7 @@ class OpsuActivity : AppCompatActivity(), SurfaceHolder.Callback {
         }
 
         val out = sb.toString()
-        return if (full && out.length > CLIPBOARD_MAX_CHARS) {
+        return if (!forFile && full && out.length > CLIPBOARD_MAX_CHARS) {
             "...(đã cắt bớt để vừa bộ nhớ tạm)...\n" + out.takeLast(CLIPBOARD_MAX_CHARS)
         } else {
             out
@@ -948,7 +1034,7 @@ class OpsuActivity : AppCompatActivity(), SurfaceHolder.Callback {
     }
 
     private fun showLogDialog() {
-        val text = collectOpsuDiagnostics(full = false)
+        val text = collectOpsuDiagnostics(full = false, forFile = false)
 
         val tv = TextView(this).apply {
             this.text = text
@@ -966,8 +1052,11 @@ class OpsuActivity : AppCompatActivity(), SurfaceHolder.Callback {
         AlertDialog.Builder(this)
             .setTitle("Nhật ký opsu! (kèm log ẩn)")
             .setView(scroll)
-            .setPositiveButton("Chép log") { _, _ ->
-                val full = collectOpsuDiagnostics(full = true)
+            .setPositiveButton("Lưu .txt") { _, _ ->
+                openExportLogPicker()
+            }
+            .setNeutralButton("Chép") { _, _ ->
+                val full = collectOpsuDiagnostics(full = true, forFile = false)
                 val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                 cm.setPrimaryClip(ClipData.newPlainText("HinaOpsuLog", full))
                 Toast.makeText(this, "Đã chép toàn bộ log!", Toast.LENGTH_SHORT).show()
@@ -981,7 +1070,7 @@ class OpsuActivity : AppCompatActivity(), SurfaceHolder.Callback {
         sendMouse(0, false)
         val items = arrayOf(
             "Gửi phím ESC (Quay lại trong game)",
-            "Xem / Chép log",
+            "Xem / Lưu log (.txt)",
             "Thoát về sảnh chính"
         )
         AlertDialog.Builder(this)
