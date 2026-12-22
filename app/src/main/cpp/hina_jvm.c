@@ -9,6 +9,7 @@
 #include <fcntl.h>
 #include <stdint.h>
 #include <signal.h>
+#include <ucontext.h>
 #include <limits.h>
 #include <dirent.h>
 #include <sys/stat.h>
@@ -28,6 +29,7 @@ static int g_log_fd = -1;
 static void *g_jvm_dl = NULL;
 static void *g_gl_dl = NULL;
 static char g_mg_dir[512] = {0};
+static volatile sig_atomic_t g_in_crash = 0;
 
 void *hina_get_jvm_dl(void) {
     return g_jvm_dl;
@@ -112,6 +114,58 @@ static void write_int(int val) {
     }
 }
 
+static void write_hex(uintptr_t val) {
+    static const char hex[] = "0123456789abcdef";
+    char buf[20];
+    buf[0] = '0';
+    buf[1] = 'x';
+    if (val == 0) {
+        buf[2] = '0';
+        if (g_log_fd >= 0) write(g_log_fd, buf, 3);
+        return;
+    }
+    char rev[18];
+    int i = 0;
+    while (val > 0 && i < 16) {
+        rev[i++] = hex[val & 0xFU];
+        val >>= 4;
+    }
+    int j = 2;
+    while (i > 0) {
+        buf[j++] = rev[--i];
+    }
+    if (g_log_fd >= 0) write(g_log_fd, buf, (size_t)j);
+}
+
+static void write_crash_sym(const char *label, uintptr_t addr) {
+    write_raw(label);
+    write_hex(addr);
+    if (addr != 0) {
+        Dl_info di;
+        memset(&di, 0, sizeof(di));
+        if (dladdr((void *)addr, &di) != 0) {
+            write_raw(" (");
+            write_raw(di.dli_fname ? di.dli_fname : "?");
+            write_raw("+");
+            if (di.dli_fbase && addr >= (uintptr_t)di.dli_fbase) {
+                write_hex(addr - (uintptr_t)di.dli_fbase);
+            } else {
+                write_raw("0x0");
+            }
+            if (di.dli_sname) {
+                write_raw(" ");
+                write_raw(di.dli_sname);
+                if (di.dli_saddr && addr >= (uintptr_t)di.dli_saddr) {
+                    write_raw("+");
+                    write_hex(addr - (uintptr_t)di.dli_saddr);
+                }
+            }
+            write_raw(")");
+        }
+    }
+    write_raw("\n");
+}
+
 static void write_mobileglues_config(const char *mgDir) {
     mkdir(mgDir, 0755);
     char cfgPath[1024];
@@ -137,14 +191,52 @@ static void write_mobileglues_config(const char *mgDir) {
 }
 
 static void hina_crash_handler(int sig, siginfo_t *info, void *ucontext) {
-    (void)ucontext;
+    if (g_in_crash) {
+        signal(sig, SIG_DFL);
+        raise(sig);
+        return;
+    }
+    g_in_crash = 1;
+
     write_raw("\n[JNI-CRASH] Tien trinh bi dung boi signal=");
     write_int(sig);
     if (info) {
         write_raw(" code=");
         write_int(info->si_code);
+        write_raw(" fault=");
+        write_hex((uintptr_t)info->si_addr);
     }
     write_raw("\n");
+
+#if defined(__aarch64__)
+    if (ucontext) {
+        ucontext_t *uc = (ucontext_t *)ucontext;
+        uintptr_t pc = (uintptr_t)uc->uc_mcontext.pc;
+        uintptr_t lr = (uintptr_t)uc->uc_mcontext.regs[30];
+        uintptr_t sp = (uintptr_t)uc->uc_mcontext.sp;
+        uintptr_t x0 = (uintptr_t)uc->uc_mcontext.regs[0];
+        uintptr_t x1 = (uintptr_t)uc->uc_mcontext.regs[1];
+
+        write_raw("[JNI-CRASH] pc=");
+        write_hex(pc);
+        write_raw(" lr=");
+        write_hex(lr);
+        write_raw(" sp=");
+        write_hex(sp);
+        write_raw(" x0=");
+        write_hex(x0);
+        write_raw(" x1=");
+        write_hex(x1);
+        write_raw("\n");
+        if (g_log_fd >= 0) fsync(g_log_fd);
+
+        write_crash_sym("[JNI-CRASH] pc_sym=", pc);
+        write_crash_sym("[JNI-CRASH] lr_sym=", lr);
+    }
+#else
+    (void)ucontext;
+#endif
+
     if (g_log_fd >= 0) fsync(g_log_fd);
     signal(sig, SIG_DFL);
     raise(sig);
