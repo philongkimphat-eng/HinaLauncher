@@ -66,6 +66,10 @@ static int g_gl_fb_logs = 0;
 static int g_fbo_logs = 0;
 static int g_fbo_res_logs = 0;
 static int g_gpa_logs = 0;
+static int g_cur_send_logs = 0;
+static int g_cur_pump_logs = 0;
+static int g_win_attr_logs = 0;
+static int g_gl_probe_mask = 0;
 
 static long hina_tid(void) {
     return (long)syscall(SYS_gettid);
@@ -989,6 +993,11 @@ void hina_set_grabbing(int grabbing) {
 int hina_is_grabbing(void) { return g_is_grabbing; }
 
 void hina_set_window_attrib(int attrib, int value) {
+    if (__sync_fetch_and_add(&g_win_attr_logs, 1) < 20) {
+        char msg[128];
+        snprintf(msg, sizeof(msg), "[WIN-ATTR] attrib=0x%x value=0x%x (prev_grab=%d)", attrib, value, g_is_grabbing);
+        hina_log_line(msg);
+    }
     if (attrib == 0x00033001) {
         hina_set_grabbing(value == 0x00034003);
     } else if (value == 0x00034003) {
@@ -1004,6 +1013,11 @@ JNIEXPORT void JNICALL Java_com_hinalauncher_GameBridge_nativeSendCursorPos(
     (void)env; (void)cls;
     g_cursor_x = (double)x;
     g_cursor_y = (double)y;
+    if (__sync_fetch_and_add(&g_cur_send_logs, 1) < 15) {
+        char msg[160];
+        snprintf(msg, sizeof(msg), "[CUR-SEND] (%.1f, %.1f) surf=%dx%d grab=%d", (double)x, (double)y, g_width, g_height, g_is_grabbing);
+        hina_log_line(msg);
+    }
     HinaInputEvent ev = { EV_CURSOR_POS, 0, 0, 0, 0, (double)x, (double)y };
     push_ev(&ev);
 }
@@ -1245,6 +1259,75 @@ __attribute__((visibility("default"))) void pojavMakeCurrent(void *window) {
     }
 }
 
+static void probe_gl_state_on_frame(int frameNo) {
+    int bit = 0;
+    if (frameNo == 10) bit = 1;
+    else if (frameNo == 60) bit = 2;
+    else if (frameNo == 180) bit = 4;
+    else return;
+    if ((g_gl_probe_mask & bit) != 0) return;
+    g_gl_probe_mask |= bit;
+
+    void *glDl = hina_get_gl_dl();
+    if (!glDl) return;
+    typedef unsigned char (*glIsEnabled_fn)(unsigned int);
+    typedef void (*glGetIntegerv_fn)(unsigned int, int *);
+    typedef void (*glGetFloatv_fn)(unsigned int, float *);
+    glIsEnabled_fn fn_en = (glIsEnabled_fn)dlsym(glDl, "glIsEnabled");
+    glGetIntegerv_fn fn_gi = (glGetIntegerv_fn)dlsym(glDl, "glGetIntegerv");
+    glGetFloatv_fn fn_gf = (glGetFloatv_fn)dlsym(glDl, "glGetFloatv");
+    if (!fn_en || !fn_gi || !fn_gf) return;
+
+    int vp[4] = {0}, sc[4] = {0}, mask[4] = {0};
+    int b_sr = 0, b_dr = 0, b_sa = 0, b_da = 0, b_er = 0, b_ea = 0;
+    int fbo = 0, tex = 0, prog = 0, atex = 0, afunc = 0;
+    float cc[4] = {0}, curc[4] = {0}, proj[16] = {0}, mv[16] = {0}, aref = 0.0f;
+
+    fn_gi(0x0BA2u, vp);
+    fn_gi(0x0C10u, sc);
+    fn_gi(0x0C23u, mask);
+    fn_gi(0x80C9u, &b_sr);
+    fn_gi(0x80C8u, &b_dr);
+    fn_gi(0x80CBu, &b_sa);
+    fn_gi(0x80CAu, &b_da);
+    fn_gi(0x8009u, &b_er);
+    fn_gi(0x883Du, &b_ea);
+    fn_gi(0x8CA6u, &fbo);
+    fn_gi(0x8069u, &tex);
+    fn_gi(0x8B8Du, &prog);
+    fn_gi(0x84E0u, &atex);
+    fn_gi(0x0BC1u, &afunc);
+    fn_gf(0x0BC2u, &aref);
+    fn_gf(0x0C22u, cc);
+    fn_gf(0x0B00u, curc);
+    fn_gf(0x0BA7u, proj);
+    fn_gf(0x0BA6u, mv);
+
+    char msg[384];
+    snprintf(msg, sizeof(msg),
+        "[GL-STATE f=%d] surf=%dx%d vp=(%d,%d,%d,%d) sc=(%d,%d,%d,%d) fbo=%d tex=%d prog=%d atex=0x%x",
+        frameNo, g_width, g_height, vp[0], vp[1], vp[2], vp[3], sc[0], sc[1], sc[2], sc[3], fbo, tex, prog, atex);
+    hina_log_line(msg);
+
+    snprintf(msg, sizeof(msg),
+        "[GL-STATE f=%d] EN blend=%d alpha=%d tex2d=%d scis=%d depth=%d cull=%d mask=%d%d%d%d",
+        frameNo,
+        fn_en(0x0BE2u), fn_en(0x0BC0u), fn_en(0x0DE1u), fn_en(0x0C11u), fn_en(0x0B71u), fn_en(0x0B44u),
+        mask[0], mask[1], mask[2], mask[3]);
+    hina_log_line(msg);
+
+    snprintf(msg, sizeof(msg),
+        "[GL-STATE f=%d] BLEND srcRGB=0x%x dstRGB=0x%x srcA=0x%x dstA=0x%x eqRGB=0x%x eqA=0x%x afunc=0x%x aref=%.2f",
+        frameNo, b_sr, b_dr, b_sa, b_da, b_er, b_ea, afunc, aref);
+    hina_log_line(msg);
+
+    snprintf(msg, sizeof(msg),
+        "[GL-STATE f=%d] cc=(%.2f,%.2f,%.2f,%.2f) col=(%.2f,%.2f,%.2f,%.2f) proj=(%.5f,%.5f,%.2f,%.2f) mv=(%.2f,%.2f,%.2f,%.2f)",
+        frameNo, cc[0], cc[1], cc[2], cc[3], curc[0], curc[1], curc[2], curc[3],
+        proj[0], proj[5], proj[12], proj[13], mv[0], mv[5], mv[12], mv[13]);
+    hina_log_line(msg);
+}
+
 __attribute__((visibility("default"))) void pojavSwapBuffers(void) {
     if (g_display != EGL_NO_DISPLAY && g_surface != EGL_NO_SURFACE) {
         if (__sync_bool_compare_and_swap(&g_swap_started, 0, 1)) {
@@ -1252,6 +1335,7 @@ __attribute__((visibility("default"))) void pojavSwapBuffers(void) {
             snprintf(msg, sizeof(msg), "[EGL] Bat dau eglSwapBuffers lan dau (tid=%ld)", hina_tid());
             hina_log_line(msg);
         }
+        probe_gl_state_on_frame(g_frame_count + 1);
         if (eglSwapBuffers(g_display, g_surface)) {
             g_frame_count++;
             if (g_frame_count == 1) {
@@ -1290,6 +1374,10 @@ __attribute__((visibility("default"))) void pojavTerminate(void) {
     g_fbo_logs = 0;
     g_fbo_res_logs = 0;
     g_gpa_logs = 0;
+    g_cur_send_logs = 0;
+    g_cur_pump_logs = 0;
+    g_win_attr_logs = 0;
+    g_gl_probe_mask = 0;
     pthread_mutex_unlock(&g_egl_lock);
 }
 
@@ -1333,6 +1421,11 @@ __attribute__((visibility("default"))) void pojavPumpEvents(void *window) {
         HinaInputEvent *e = &batch[i];
         switch (e->type) {
             case EV_CURSOR_POS:
+                if (__sync_fetch_and_add(&g_cur_pump_logs, 1) < 15) {
+                    char msg[160];
+                    snprintf(msg, sizeof(msg), "[CUR-PUMP] (%.1f, %.1f) cb=%p grab=%d", e->d1, e->d2, (void *)g_cb_cursor_pos, g_is_grabbing);
+                    hina_log_line(msg);
+                }
                 if (g_cb_cursor_pos) g_cb_cursor_pos(window, e->d1, e->d2);
                 break;
             case EV_MOUSE_BTN:
