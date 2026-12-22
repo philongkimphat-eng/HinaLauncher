@@ -953,20 +953,24 @@ def parse_class_members(data):
         return None
 
 
-def verify_opengl_patch_links(jar_path, so_gl_syms):
+def verify_opengl_patch_links(jar_path, so_gl_syms, replaced_set=None):
     parsed, bad_ver = {}, []
     with zipfile.ZipFile(jar_path) as zf:
         for n in zf.namelist():
             if n.startswith("org/lwjgl/") and n.endswith(".class"):
                 info = parse_class_members(zf.read(n))
                 if info is None:
-                    return False, f"parse_fail={n}"
+                    return False, f"parse_fail={n}", set(), 0, 0
                 cls = n[:-6]
                 parsed[cls] = info
-                if cls.startswith("org/lwjgl/opengl/") and info["major"] > 52:
+                check_ver = (cls in replaced_set) if replaced_set is not None else cls.startswith("org/lwjgl/opengl/")
+                if check_ver and info["major"] > 52:
                     bad_ver.append((cls, info["major"]))
     if bad_ver:
-        return False, f"java_ver>{52}:{bad_ver[0]}"
+        return False, f"java_ver>{52}:{bad_ver[0]}", set(), 0, 0
+
+    def is_mod(c):
+        return (c in replaced_set) if replaced_set is not None else c.startswith("org/lwjgl/opengl/")
 
     def has_member(owner, tag, name, desc, seen=None):
         if seen is None:
@@ -985,47 +989,56 @@ def verify_opengl_patch_links(jar_path, so_gl_syms):
             return True
         return any(has_member(ifc, tag, name, desc, seen) for ifc in info["ifaces"])
 
-    miss_links, miss_cls, miss_nat = [], [], []
+    miss_links, miss_cls, miss_nat = [], [], set()
     for cls, info in parsed.items():
-        in_gl = cls.startswith("org/lwjgl/opengl/")
-        for cr in info["cls_refs"]:
-            if cr.startswith("org/lwjgl/") and (cr.startswith("org/lwjgl/opengl/") != in_gl) and cr not in parsed:
-                miss_cls.append(f"{cls}->{cr}")
-        for tag, owner, nm, desc in info["mem_refs"]:
-            if owner.startswith("org/lwjgl/") and (owner.startswith("org/lwjgl/opengl/") != in_gl):
-                if not has_member(owner, tag, nm, desc):
-                    miss_links.append(f"{owner}.{nm}{desc}")
-        if in_gl and info["natives"]:
+        if replaced_set is None or replaced_set:
+            for cr in info["cls_refs"]:
+                if cr.startswith("org/lwjgl/") and (is_mod(cr) != is_mod(cls)) and cr not in parsed:
+                    miss_cls.append(f"{cls}->{cr}")
+            for tag, owner, nm, desc in info["mem_refs"]:
+                if owner.startswith("org/lwjgl/") and (is_mod(owner) != is_mod(cls)):
+                    if not has_member(owner, tag, nm, desc):
+                        miss_links.append(f"{owner}.{nm}{desc}")
+        if cls.startswith("org/lwjgl/opengl/") and info["natives"]:
             counts = {}
             for nm, _ in info["natives"]:
                 counts[nm] = counts.get(nm, 0) + 1
             cls_jni = jni_escape(cls)
             for nm, desc in info["natives"]:
                 arg_desc = desc[1:].split(")", 1)[0]
-                sym = f"Java_{cls_jni}_{jni_escape(nm)}" + (f"__{jni_escape(arg_desc)}" if counts[nm] > 1 else "")
-                if sym not in so_gl_syms:
-                    miss_nat.append(sym)
-    ok = not miss_cls and not miss_links and not miss_nat
-    if ok:
-        return True, "links_ok"
+                sym_short = f"Java_{cls_jni}_{jni_escape(nm)}"
+                sym_long = f"{sym_short}__{jni_escape(arg_desc)}"
+                sym = sym_long if counts[nm] > 1 else sym_short
+                if sym not in so_gl_syms and sym_long not in so_gl_syms:
+                    miss_nat.add(sym)
+
+    ok = not miss_cls and not miss_links
     parts = []
     if miss_cls:
         parts.append(f"missCls={len(miss_cls)}({miss_cls[0]})")
     if miss_links:
         parts.append(f"missRef={len(miss_links)}({miss_links[0]})")
-    if miss_nat:
-        parts.append(f"missNat={len(miss_nat)}({miss_nat[0]})")
-    return False, " ".join(parts)
+    msg = "links_ok" if ok else " ".join(parts)
+    return ok, msg, miss_nat, len(miss_cls), len(miss_links)
 
 
-def patch_jar_opengl_classes(src_jar, maven_jar, dst_jar):
-    written = set()
-    with zipfile.ZipFile(src_jar) as zs, zipfile.ZipFile(maven_jar) as zm, zipfile.ZipFile(dst_jar, "w", zipfile.ZIP_DEFLATED) as zd:
+def patch_jar_opengl_classes(src_jar, overlay_jar, dst_jar, only_glcap=False):
+    written, replaced_set = set(), set()
+    with zipfile.ZipFile(src_jar) as zs, zipfile.ZipFile(overlay_jar) as zm, zipfile.ZipFile(dst_jar, "w", zipfile.ZIP_DEFLATED) as zd:
+        if only_glcap:
+            replace_tops = {"org/lwjgl/opengl/GLCapabilities"}
+        else:
+            replace_tops = {
+                n[:-6].split("$", 1)[0]
+                for n in zm.namelist()
+                if n.startswith("org/lwjgl/opengl/") and n.endswith(".class")
+            }
         for info in zs.infolist():
             n = info.filename
             nl = n.lower()
             if n.startswith("org/lwjgl/opengl/") and nl.endswith(".class"):
-                continue
+                if n[:-6].split("$", 1)[0] in replace_tops:
+                    continue
             if nl.startswith("meta-inf/") and nl.endswith((".sf", ".rsa", ".dsa")):
                 continue
             if n not in written:
@@ -1033,76 +1046,12 @@ def patch_jar_opengl_classes(src_jar, maven_jar, dst_jar):
                 written.add(n)
         for info in zm.infolist():
             n = info.filename
-            if n.startswith("org/lwjgl/opengl/") and n.endswith(".class") and n not in written:
-                zd.writestr(n, zm.read(n))
-                written.add(n)
-
-
-def collect_apk_lwjgl(apk_path, work_dir, tag):
-    so_dirs, jar_files, hints = {}, [], []
-    def add_so(dir_key, base, data):
-        out_dir = so_dirs.setdefault(dir_key, os.path.join(work_dir, f"{tag}_so_{len(so_dirs)}"))
-        os.makedirs(out_dir, exist_ok=True)
-        with open(os.path.join(out_dir, base), "wb") as f:
-            f.write(data)
-    def add_jar(name, data):
-        p = os.path.join(work_dir, f"{tag}_j_{len(jar_files)}_{os.path.basename(name)}")
-        with open(p, "wb") as f:
-            f.write(data)
-        jar_files.append((name, p))
-    def scan_zip_obj(zf, prefix, depth):
-        for info in zf.infolist():
-            if info.is_dir():
-                continue
-            n, nl = info.filename, info.filename.lower()
-            base = os.path.basename(n)
-            bl = base.lower()
-            if any(b in nl for b in ("x86", "armeabi", "arm32", "mips")):
-                continue
-            if any(k in nl for k in ("lwjgl", "runtime", "jre")) and len(hints) < 12:
-                hints.append(f"{prefix}{n}")
-            if bl.startswith("liblwjgl") and bl.endswith(".so"):
-                add_so(f"{prefix}{os.path.dirname(n)}", base, zf.read(n))
-            elif bl.endswith(".jar") and "lwjgl" in nl:
-                add_jar(f"{prefix}{n}", zf.read(n))
-            elif depth == 0 and nl.endswith((".zip", ".tar.xz", ".txz", ".tar.gz", ".tgz")):
-                nested = os.path.join(work_dir, f"{tag}_n_{len(hints)}_{base}")
-                with zf.open(info) as s, open(nested, "wb") as d:
-                    shutil.copyfileobj(s, d)
-                if nl.endswith(".zip"):
-                    try:
-                        with zipfile.ZipFile(nested) as nz:
-                            scan_zip_obj(nz, f"{prefix}{n}!/", 1)
-                    except Exception:
-                        pass
-                else:
-                    try:
-                        with tarfile.open(nested, "r:*") as tf:
-                            for m in tf.getmembers():
-                                if not m.isfile():
-                                    continue
-                                ml = m.name.lower()
-                                mb = os.path.basename(m.name)
-                                mbl = mb.lower()
-                                if any(b in ml for b in ("x86", "armeabi", "arm32", "mips")):
-                                    continue
-                                ef = tf.extractfile(m)
-                                if not ef:
-                                    continue
-                                if mbl.startswith("liblwjgl") and mbl.endswith(".so"):
-                                    add_so(f"{prefix}{n}!/{os.path.dirname(m.name)}", mb, ef.read())
-                                elif mbl.endswith(".jar") and "lwjgl" in ml:
-                                    add_jar(f"{prefix}{n}!/{m.name}", ef.read())
-                    except Exception:
-                        pass
-    with zipfile.ZipFile(apk_path) as zf:
-        scan_zip_obj(zf, "", 0)
-    valid_sos = []
-    for dk, dpath in sorted(so_dirs.items()):
-        cp, gp = os.path.join(dpath, "liblwjgl.so"), os.path.join(dpath, "liblwjgl_opengl.so")
-        if os.path.exists(cp) and os.path.exists(gp) and is_arm64_elf(cp) and is_arm64_elf(gp):
-            valid_sos.append((dk, dpath, cp, gp))
-    return valid_sos, jar_files, hints
+            if n.startswith("org/lwjgl/opengl/") and n.endswith(".class"):
+                if n[:-6].split("$", 1)[0] in replace_tops and n not in written:
+                    zd.writestr(n, zm.read(n))
+                    written.add(n)
+                    replaced_set.add(n[:-6])
+    return replaced_set
 
 
 def ensure_aligned_lwjgl3():
@@ -1124,8 +1073,9 @@ def ensure_aligned_lwjgl3():
         print("[OK] Bundled LWJGL3 jar and native .so GLCapabilities offsets match (full table).")
         return
 
-    print("[WARN] Pojav LWJGL3 pair misaligned! Running PASS1/PASS2 (Android APKs) and PASS3 (Maven pure-Java opengl patch)...")
+    print("[WARN] Pojav LWJGL3 pair misaligned! Running PASS1/PASS2 (Android APKs) and PASS3 (LWJGLX-safe opengl patch)...")
     so_cands = []
+    extra_33_jars = []
     seen_so_sha = {(file_sha1(cur_core), file_sha1(cur_gl))}
     audit_rows = []
 
@@ -1180,7 +1130,11 @@ def ensure_aligned_lwjgl3():
                             so_cands.append((label, dpath, cp, gp, len(sys_miss), so_fn, gl_syms))
                     for jm, jp in jar_files:
                         jv = get_jar_lwjgl_version(jp)
-                        if not jv or jv[:2] != (3, 3) or not jar_has_pojav_glfw(jp):
+                        if not jv or jv[:2] != (3, 3):
+                            continue
+                        if "merged-modules" in jm.lower() and not any(x[0].endswith(jm) for x in extra_33_jars):
+                            extra_33_jars.append((f"apk:{repo}/{aname}:{jm}", jp))
+                        if not jar_has_pojav_glfw(jp):
                             continue
                         j_off, j_max = get_all_jar_glcap_offsets(jp)
                         j_sys = get_required_core_jni_syms(jp) & cur_core_syms
@@ -1201,61 +1155,83 @@ def ensure_aligned_lwjgl3():
                     if jar_files:
                         audit_rows.append(f"  INFO  {aname} lwjgl jars: {', '.join(n for n, _ in jar_files[:6])}")
 
-        # PASS3: Pure-Java org.lwjgl:lwjgl-opengl from Maven Central vs Android ARM64 .so (NEVER copy Maven .so!)
+        # Diagnostic baseline for Pojav jar + liblwjgl_opengl.so
+        _, _, cur_base_miss, _, _ = verify_opengl_patch_links(cur_jar, cur_gl_syms, set())
+        with open(cur_gl, "rb") as f:
+            gl_raw = f.read()
+        amd_so = sorted(s for s in cur_gl_syms if "AMDDebugOutput" in s)[:2]
+        with zipfile.ZipFile(cur_jar) as zc:
+            has_amd_cls = "org/lwjgl/opengl/AMDDebugOutput.class" in zc.namelist()
+        gl_jp = subprocess.run(["javap", "-c", "-p", "-cp", cur_jar, "org.lwjgl.opengl.GL"], capture_output=True, text=True)
+        gl_has_2222 = bool(re.search(r"\b(?:sipush|bipush|int)\s+2222\b", gl_jp.stdout)) if gl_jp.returncode == 0 else True
+        print(
+            f"[DIAG] Pojav liblwjgl_opengl.so: glSyms={len(cur_gl_syms)} regNat={b'RegisterNatives' in gl_raw} "
+            f"javaCrit={b'JavaCritical_' in gl_raw} amdSo={amd_so} hasAmdCls={has_amd_cls} "
+            f"baseMissNat={len(cur_base_miss)}({sorted(cur_base_miss)[:2]}) glHas2222={gl_has_2222}"
+        )
+
+        # PASS3: LWJGLX-preserving pure-Java org/lwjgl/opengl patch (NEVER copy Maven .so!)
         targets = [("Pojav-current", None, cur_core, cur_gl, 0, cur_so_fn, cur_gl_syms)] + [c for c in so_cands if c[4] == 0]
-        maven_jars = {}
-        for ver in MAVEN_OPENGL_33_VERS + MAVEN_OPENGL_AUDIT_ONLY:
+        overlay_cands = []
+        for ver in MAVEN_OPENGL_33_VERS:
             mj = os.path.join(work, f"lwjgl-opengl-{ver}.jar")
             url = f"https://repo1.maven.org/maven2/org/lwjgl/lwjgl-opengl/{ver}/lwjgl-opengl-{ver}.jar"
             try:
                 download(url, mj)
                 moff, mmax = get_all_jar_glcap_offsets(mj)
-                maven_jars[ver] = (mj, moff, mmax)
+                overlay_cands.append((f"maven:{ver}", mj, moff, mmax))
             except Exception as e:
                 audit_rows.append(f"  PASS3 maven {ver} download_fail={e}")
+        for x_lbl, x_path in extra_33_jars[:2]:
+            xoff, xmax = get_all_jar_glcap_offsets(x_path)
+            overlay_cands.append((x_lbl, x_path, xoff, xmax))
 
-        for ver in MAVEN_OPENGL_33_VERS:
-            if ver not in maven_jars:
-                continue
-            mj, moff, mmax = maven_jars[ver]
-            for label, dpath, cp, gp, _, so_fn, gl_syms in targets:
-                ev = evaluate_glcap_full(moff, mmax, so_fn)
-                status = ""
-                if ev["ok"]:
-                    patched_tmp = os.path.join(work, f"patched_{ver}.jar")
-                    patch_jar_opengl_classes(cur_jar, mj, patched_tmp)
-                    link_ok, link_msg = verify_opengl_patch_links(patched_tmp, gl_syms)
-                    status = f" | {link_msg}"
-                    audit_rows.append(f"  PASS3 maven={ver} vs {label} | {fmt_full_summary(ev)}{status}")
-                    if link_ok:
+        modes = [("overlay", False)]
+        if not gl_has_2222:
+            modes.append(("glcap_only", True))
+
+        for mode_name, only_glcap in modes:
+            for src_lbl, src_jar_p, moff, mmax in overlay_cands:
+                for label, dpath, cp, gp, _, so_fn, gl_syms in targets:
+                    ev = evaluate_glcap_full(moff, mmax, so_fn)
+                    if not ev["ok"]:
+                        if mode_name == "overlay":
+                            audit_rows.append(f"  PASS3 {src_lbl} vs {label} | {fmt_full_summary(ev)}")
+                        continue
+                    _, _, base_miss_nat, _, _ = verify_opengl_patch_links(cur_jar, gl_syms, set())
+                    patched_tmp = os.path.join(work, f"patched_{mode_name}.jar")
+                    replaced_set = patch_jar_opengl_classes(cur_jar, src_jar_p, patched_tmp, only_glcap=only_glcap)
+                    link_ok, link_msg, p_miss_nat, _, _ = verify_opengl_patch_links(patched_tmp, gl_syms, replaced_set)
+                    new_miss_nat = sorted(p_miss_nat - base_miss_nat)
+                    fbo_miss = [s for s in new_miss_nat if "Framebuffer" in s]
+                    audit_rows.append(
+                        f"  PASS3[{mode_name}] {src_lbl} vs {label} | {fmt_full_summary(ev)} | "
+                        f"replaced={len(replaced_set)} {link_msg} newMissNat={len(new_miss_nat)}({new_miss_nat[:3]})"
+                    )
+                    if link_ok and not new_miss_nat and not fbo_miss:
                         if dpath is not None:
                             replace_jni_lwjgl_sos(dpath)
                         shutil.copyfile(patched_tmp, cur_jar)
                         v_off, v_max = get_all_jar_glcap_offsets(cur_jar)
                         v_so, v_syms = get_all_so_glcap_offsets(cur_gl)
                         v_ev = evaluate_glcap_full(v_off, v_max, v_so)
-                        v_ok, v_msg = verify_opengl_patch_links(cur_jar, v_syms)
-                        print(f"[OK] PASS3 PATCHED org/lwjgl/opengl/*.class from Maven {ver} for {label}! Verify: {fmt_full_summary(v_ev)} | {v_msg}")
-                        if not (v_ev["ok"] and v_ok):
+                        v_ok, v_msg, v_miss_nat, _, _ = verify_opengl_patch_links(cur_jar, v_syms, replaced_set)
+                        v_new_miss = sorted(v_miss_nat - base_miss_nat)
+                        print(
+                            f"[OK] PASS3[{mode_name}] PATCHED {len(replaced_set)} classes from {src_lbl} for {label} "
+                            f"(LWJGLX preserved)! Verify: {fmt_full_summary(v_ev)} | {v_msg} | newMissNat={len(v_new_miss)}"
+                        )
+                        if not (v_ev["ok"] and v_ok and not v_new_miss):
                             sys.exit(1)
                         return
-                else:
-                    audit_rows.append(f"  PASS3 maven={ver} vs {label} | {fmt_full_summary(ev)}")
-
-        for ver in MAVEN_OPENGL_AUDIT_ONLY:
-            if ver in maven_jars:
-                _, moff, mmax = maven_jars[ver]
-                for label, _, _, _, _, so_fn, _ in so_cands[:2]:
-                    ev = evaluate_glcap_full(moff, mmax, so_fn)
-                    audit_rows.append(f"  AUDIT-ONLY maven={ver} vs {label} | {fmt_full_summary(ev)}")
 
         print("[INFO] LWJGL3 alignment audit:")
         for row in audit_rows:
             print(row)
 
-    print("[ERROR] No fully aligned LWJGL3 pair or safe pure-Java opengl patch found!")
+    print("[ERROR] No fully aligned LWJGL3 pair or safe LWJGLX-preserving opengl patch found!")
     sys.exit(1)
-
+    
 
 def list_defined_sdl_symbols(c_path):
     syms = set()
