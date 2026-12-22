@@ -13,6 +13,7 @@
 #include <limits.h>
 #include <dirent.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <android/log.h>
 
 typedef int (*JLI_Launch_func)(
@@ -37,6 +38,14 @@ void *hina_get_jvm_dl(void) {
 
 void *hina_get_gl_dl(void) {
     return g_gl_dl;
+}
+
+static long hina_tid_safe(void) {
+    return (long)syscall(SYS_gettid);
+}
+
+static int is_valid_user_ptr(uintptr_t addr) {
+    return (addr >= 0x10000000UL && addr < 0x0001000000000000UL);
 }
 
 static int contains_icase(const char *hay, const char *needle) {
@@ -206,6 +215,8 @@ static void hina_crash_handler(int sig, siginfo_t *info, void *ucontext) {
         write_raw(" fault=");
         write_hex((uintptr_t)info->si_addr);
     }
+    write_raw(" tid=");
+    write_int((int)hina_tid_safe());
     write_raw("\n");
 
 #if defined(__aarch64__)
@@ -213,9 +224,8 @@ static void hina_crash_handler(int sig, siginfo_t *info, void *ucontext) {
         ucontext_t *uc = (ucontext_t *)ucontext;
         uintptr_t pc = (uintptr_t)uc->uc_mcontext.pc;
         uintptr_t lr = (uintptr_t)uc->uc_mcontext.regs[30];
+        uintptr_t fp = (uintptr_t)uc->uc_mcontext.regs[29];
         uintptr_t sp = (uintptr_t)uc->uc_mcontext.sp;
-        uintptr_t x0 = (uintptr_t)uc->uc_mcontext.regs[0];
-        uintptr_t x1 = (uintptr_t)uc->uc_mcontext.regs[1];
 
         write_raw("[JNI-CRASH] pc=");
         write_hex(pc);
@@ -223,15 +233,80 @@ static void hina_crash_handler(int sig, siginfo_t *info, void *ucontext) {
         write_hex(lr);
         write_raw(" sp=");
         write_hex(sp);
-        write_raw(" x0=");
-        write_hex(x0);
+        write_raw(" fp=");
+        write_hex(fp);
+        write_raw("\n[JNI-CRASH] x0=");
+        write_hex((uintptr_t)uc->uc_mcontext.regs[0]);
         write_raw(" x1=");
-        write_hex(x1);
+        write_hex((uintptr_t)uc->uc_mcontext.regs[1]);
+        write_raw(" x2=");
+        write_hex((uintptr_t)uc->uc_mcontext.regs[2]);
+        write_raw(" x3=");
+        write_hex((uintptr_t)uc->uc_mcontext.regs[3]);
         write_raw("\n");
         if (g_log_fd >= 0) fsync(g_log_fd);
 
         write_crash_sym("[JNI-CRASH] pc_sym=", pc);
         write_crash_sym("[JNI-CRASH] lr_sym=", lr);
+        if (g_log_fd >= 0) fsync(g_log_fd);
+
+        uintptr_t cur_fp = fp;
+        for (int i = 0; i < 16; i++) {
+            if (!is_valid_user_ptr(cur_fp) || (cur_fp & 7UL) != 0 || cur_fp < sp || (cur_fp - sp) > 0x10000UL) break;
+            uintptr_t *frame = (uintptr_t *)cur_fp;
+            uintptr_t next_fp = frame[0];
+            uintptr_t ret = frame[1];
+            if (is_valid_user_ptr(ret)) {
+                write_raw("[JNI-CRASH] fp[");
+                write_int(i);
+                write_raw("]=");
+                write_crash_sym("", ret);
+            }
+            if (next_fp <= cur_fp || (next_fp - cur_fp) > 0x10000UL || (next_fp & 7UL) != 0) break;
+            cur_fp = next_fp;
+        }
+        if (g_log_fd >= 0) fsync(g_log_fd);
+
+        if (is_valid_user_ptr(sp) && (sp & 7UL) == 0) {
+            uintptr_t *sptr = (uintptr_t *)sp;
+            int adreno_hits = 0;
+            int other_hits = 0;
+            uintptr_t last_printed = 0;
+            for (int i = 0; i < 512 && (adreno_hits < 10 || other_hits < 24); i++) {
+                uintptr_t val = sptr[i];
+                if (!is_valid_user_ptr(val) || val == last_printed || (val & 3UL) != 0) continue;
+                Dl_info di;
+                memset(&di, 0, sizeof(di));
+                if (dladdr((void *)val, &di) != 0 && di.dli_fname && di.dli_fbase) {
+                    int is_adreno = (strstr(di.dli_fname, "libGLESv2_adreno") != NULL);
+                    if (is_adreno) {
+                        if (adreno_hits >= 10) continue;
+                        adreno_hits++;
+                    } else {
+                        if (other_hits >= 24) continue;
+                        other_hits++;
+                    }
+                    last_printed = val;
+                    write_raw("[JNI-CRASH] stk[");
+                    write_int(i);
+                    write_raw("]=");
+                    write_hex(val);
+                    write_raw(" (");
+                    write_raw(di.dli_fname);
+                    write_raw("+");
+                    write_hex(val >= (uintptr_t)di.dli_fbase ? (val - (uintptr_t)di.dli_fbase) : 0);
+                    if (di.dli_sname) {
+                        write_raw(" ");
+                        write_raw(di.dli_sname);
+                        if (di.dli_saddr && val >= (uintptr_t)di.dli_saddr) {
+                            write_raw("+");
+                            write_hex(val - (uintptr_t)di.dli_saddr);
+                        }
+                    }
+                    write_raw(")\n");
+                }
+            }
+        }
     }
 #else
     (void)ucontext;
