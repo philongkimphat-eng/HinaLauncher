@@ -2083,8 +2083,9 @@ public final class HinaOpsuTrap {
         Thread t = new Thread(new Runnable() {
             @Override
             public void run() {
+                trapLog("[OPSU-PROBE] Probe thread started");
                 try {
-                    Thread.sleep(4000L);
+                    Thread.sleep(3000L);
                 } catch (InterruptedException ignored) {
                 }
                 try {
@@ -2128,22 +2129,17 @@ public final class HinaOpsuTrap {
 
                 try {
                     Class<?> mouse = Class.forName("org.lwjgl.input.Mouse", false, HinaOpsuTrap.class.getClassLoader());
-                    boolean grabbed = Boolean.TRUE.equals(mouse.getMethod("isGrabbed").invoke(null));
-                    Object mx = mouse.getMethod("getX").invoke(null);
-                    Object my = mouse.getMethod("getY").invoke(null);
-                    trapLog("[OPSU-PROBE] t=4s Mouse grabbed=" + grabbed + " x=" + mx + " y=" + my);
-
-                    Thread.sleep(2000L);
-                    if (grabbed) {
-                        mouse.getMethod("setGrabbed", boolean.class).invoke(null, Boolean.FALSE);
-                        trapLog("[OPSU-PROBE] t=6s -> Forced Mouse.setGrabbed(false)!");
-                    }
-                    for (int s = 1; s <= 3; s++) {
-                        Thread.sleep(1500L);
-                        Object g2 = mouse.getMethod("isGrabbed").invoke(null);
-                        Object x2 = mouse.getMethod("getX").invoke(null);
-                        Object y2 = mouse.getMethod("getY").invoke(null);
-                        trapLog("[OPSU-PROBE] sample#" + s + " grabbed=" + g2 + " x=" + x2 + " y=" + y2);
+                    for (int s = 1; s <= 5; s++) {
+                        boolean grabbed = Boolean.TRUE.equals(mouse.getMethod("isGrabbed").invoke(null));
+                        if (grabbed) {
+                            mouse.getMethod("setGrabbed", boolean.class).invoke(null, Boolean.FALSE);
+                        }
+                        Object mx = mouse.getMethod("getX").invoke(null);
+                        Object my = mouse.getMethod("getY").invoke(null);
+                        trapLog("[OPSU-PROBE] sample#" + s + " wasGrabbed=" + grabbed
+                            + " nowGrabbed=" + mouse.getMethod("isGrabbed").invoke(null)
+                            + " x=" + mx + " y=" + my);
+                        Thread.sleep(1000L);
                     }
                 } catch (Throwable err) {
                     trapLog("[OPSU-PROBE] Mouse err=" + err);
@@ -2202,6 +2198,7 @@ public final class HinaOpsuTrap {
             trapLog("[OPSU-AUDIT] Error: " + stackOf(t));
         }
 
+        startRuntimeProbe();
         String realMain = args[0];
         String[] realArgs = Arrays.copyOfRange(args, 1, args.length);
         try {
