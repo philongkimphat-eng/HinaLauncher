@@ -72,6 +72,14 @@ static int g_win_attr_logs = 0;
 static int g_gl_probe_mask = 0;
 static int g_diag_tex_logs = 0;
 static int g_diag_f120_done = 0;
+static int g_vidmode_logged = 0;
+static int g_winsize_logged = 0;
+static volatile int g_err_hook_hits = 0;
+static volatile int g_err_trap_logs = 0;
+static volatile int g_menu_click_count = 0;
+static volatile int g_menu_probe_target_a = 0;
+static volatile int g_menu_probe_target_b = 0;
+static volatile int g_menu_probes_emitted = 0;
 
 static volatile float g_logic_w = 0.0f;
 static volatile float g_logic_h = 0.0f;
@@ -769,6 +777,148 @@ static void hina_glDeleteShader(unsigned int shader) {
     if (real_del) real_del(shader);
 }
 
+typedef void (*glCap_hook_fn)(unsigned int cap);
+typedef void (*glTexEnvi_fn)(unsigned int target, unsigned int pname, int param);
+typedef void (*glTexParameteri_fn)(unsigned int target, unsigned int pname, int param);
+typedef void (*glAlphaFunc_fn)(unsigned int func, float ref);
+typedef void (*glBlendFunc_fn)(unsigned int sfactor, unsigned int dfactor);
+typedef void (*glHint_fn)(unsigned int target, unsigned int mode);
+
+static void bump_err_hook_hit(void) {
+    if (g_err_hook_hits < 100000) {
+        __sync_fetch_and_add(&g_err_hook_hits, 1);
+    }
+}
+
+static int diag_err_trap_pre(const char *fn, unsigned int a0, unsigned int a1) {
+    if (want_gles3() || !hina_is_opsu_cwd()) return 0;
+    if (g_ctx_tid == 0 || hina_tid() != g_ctx_tid) return 0;
+    if (g_err_trap_logs >= 30) return 0;
+    static glGetError_fn s_raw_err = NULL;
+    if (!s_raw_err) s_raw_err = (glGetError_fn)hina_get_raw_gl_proc("glGetError");
+    if (!s_raw_err) return 0;
+    unsigned int pre = s_raw_err();
+    if (pre != 0u) {
+        int idx = __sync_fetch_and_add(&g_err_trap_logs, 1);
+        if (idx < 30) {
+            char msg[192];
+            snprintf(msg, sizeof(msg),
+                "[GL-ERR-PRE #%d] before=%s(0x%x,0x%x) err=0x%x f=%d",
+                idx + 1, fn, a0, a1, pre, g_frame_count);
+            hina_log_line(msg);
+        }
+    }
+    return 1;
+}
+
+static void diag_err_trap_post(const char *fn, unsigned int a0, unsigned int a1, int armed) {
+    if (!armed || g_err_trap_logs >= 30) return;
+    static glGetError_fn s_raw_err = NULL;
+    if (!s_raw_err) s_raw_err = (glGetError_fn)hina_get_raw_gl_proc("glGetError");
+    if (!s_raw_err) return;
+    unsigned int err = s_raw_err();
+    if (err != 0u) {
+        int idx = __sync_fetch_and_add(&g_err_trap_logs, 1);
+        if (idx < 30) {
+            char msg[192];
+            snprintf(msg, sizeof(msg),
+                "[GL-ERR-TRAP #%d] in=%s(0x%x,0x%x) err=0x%x f=%d",
+                idx + 1, fn, a0, a1, err, g_frame_count);
+            hina_log_line(msg);
+        }
+    }
+}
+
+static void hina_glEnable_chk(unsigned int cap) {
+    static glCap_hook_fn real_fn = NULL;
+    if (!real_fn) real_fn = (glCap_hook_fn)hina_get_raw_gl_proc("glEnable");
+    if (!real_fn) return;
+    bump_err_hook_hit();
+    int armed = diag_err_trap_pre("glEnable", cap, 0u);
+    real_fn(cap);
+    diag_err_trap_post("glEnable", cap, 0u, armed);
+}
+
+static void hina_glDisable_chk(unsigned int cap) {
+    static glCap_hook_fn real_fn = NULL;
+    if (!real_fn) real_fn = (glCap_hook_fn)hina_get_raw_gl_proc("glDisable");
+    if (!real_fn) return;
+    bump_err_hook_hit();
+    int armed = diag_err_trap_pre("glDisable", cap, 0u);
+    real_fn(cap);
+    diag_err_trap_post("glDisable", cap, 0u, armed);
+}
+
+static void hina_glGetIntegerv_chk(unsigned int pname, int *params) {
+    static glGetIntegerv_fn real_fn = NULL;
+    if (!real_fn) real_fn = (glGetIntegerv_fn)hina_get_raw_gl_proc("glGetIntegerv");
+    if (!real_fn) return;
+    bump_err_hook_hit();
+    int armed = diag_err_trap_pre("glGetIntegerv", pname, 0u);
+    real_fn(pname, params);
+    diag_err_trap_post("glGetIntegerv", pname, 0u, armed);
+}
+
+static void hina_glTexEnvi_chk(unsigned int target, unsigned int pname, int param) {
+    static glTexEnvi_fn real_fn = NULL;
+    if (!real_fn) real_fn = (glTexEnvi_fn)hina_get_raw_gl_proc("glTexEnvi");
+    if (!real_fn) return;
+    bump_err_hook_hit();
+    int armed = diag_err_trap_pre("glTexEnvi", target, pname);
+    real_fn(target, pname, param);
+    diag_err_trap_post("glTexEnvi", target, pname, armed);
+}
+
+static void hina_glTexParameteri_chk(unsigned int target, unsigned int pname, int param) {
+    static glTexParameteri_fn real_fn = NULL;
+    if (!real_fn) real_fn = (glTexParameteri_fn)hina_get_raw_gl_proc("glTexParameteri");
+    if (!real_fn) return;
+    bump_err_hook_hit();
+    int armed = diag_err_trap_pre("glTexParameteri", target, pname);
+    real_fn(target, pname, param);
+    diag_err_trap_post("glTexParameteri", target, pname, armed);
+}
+
+static void hina_glAlphaFunc_chk(unsigned int func, float ref) {
+    static glAlphaFunc_fn real_fn = NULL;
+    if (!real_fn) real_fn = (glAlphaFunc_fn)hina_get_raw_gl_proc("glAlphaFunc");
+    if (!real_fn) return;
+    bump_err_hook_hit();
+    int armed = diag_err_trap_pre("glAlphaFunc", func, 0u);
+    real_fn(func, ref);
+    diag_err_trap_post("glAlphaFunc", func, 0u, armed);
+}
+
+static void hina_glBlendFunc_chk(unsigned int sfactor, unsigned int dfactor) {
+    static glBlendFunc_fn real_fn = NULL;
+    if (!real_fn) real_fn = (glBlendFunc_fn)hina_get_raw_gl_proc("glBlendFunc");
+    if (!real_fn) return;
+    bump_err_hook_hit();
+    int armed = diag_err_trap_pre("glBlendFunc", sfactor, dfactor);
+    real_fn(sfactor, dfactor);
+    diag_err_trap_post("glBlendFunc", sfactor, dfactor, armed);
+}
+
+static void hina_glHint_chk(unsigned int target, unsigned int mode) {
+    static glHint_fn real_fn = NULL;
+    if (!real_fn) real_fn = (glHint_fn)hina_get_raw_gl_proc("glHint");
+    if (!real_fn) return;
+    bump_err_hook_hit();
+    int armed = diag_err_trap_pre("glHint", target, mode);
+    real_fn(target, mode);
+    diag_err_trap_post("glHint", target, mode, armed);
+}
+
+static void hina_glPixelStorei_chk(unsigned int pname, int param) {
+    static glPixelStorei_fn real_fn = NULL;
+    if (!real_fn) real_fn = (glPixelStorei_fn)hina_get_raw_gl_proc("glPixelStorei");
+    if (!real_fn) return;
+    bump_err_hook_hit();
+    int armed = diag_err_trap_pre("glPixelStorei", pname, (unsigned int)param);
+    real_fn(pname, param);
+    diag_err_trap_post("glPixelStorei", pname, (unsigned int)param, armed);
+}
+
 /* ===== Dong bo kich thuoc cua so vao CallbackBridge / GLFW ben trong JVM ===== */
 void hina_sync_glfw_window_size(JNIEnv *env) {
     if (!env || g_width <= 0 || g_height <= 0) return;
@@ -777,27 +927,48 @@ void hina_sync_glfw_window_size(JNIEnv *env) {
     int w = g_width;
     int h = g_height;
     int updated = 0;
+    int cb_ok = 0, glfw_ok = 0;
+    char cb_log[256];
+    char glfw_log[128];
+    size_t cb_pos = 0, glfw_pos = 0;
+    cb_log[0] = '\0';
+    glfw_log[0] = '\0';
 
     jclass cb = (*env)->FindClass(env, "org/lwjgl/glfw/CallbackBridge");
     if (cb) {
+        cb_ok = 1;
         const char *fnames[4] = { "windowWidth", "physicalWidth", "windowHeight", "physicalHeight" };
         int fvals[4] = { w, w, h, h };
         for (int i = 0; i < 4; i++) {
             jfieldID fid = (*env)->GetStaticFieldID(env, cb, fnames[i], "I");
             if (fid) {
                 (*env)->SetStaticIntField(env, cb, fid, (jint)fvals[i]);
+                jint rb = (*env)->GetStaticIntField(env, cb, fid);
                 updated++;
+                cb_pos += (size_t)snprintf(cb_log + cb_pos,
+                    cb_pos < sizeof(cb_log) ? sizeof(cb_log) - cb_pos : 0,
+                    "%s=OK(%d) ", fnames[i], (int)rb);
             } else {
                 (*env)->ExceptionClear(env);
+                cb_pos += (size_t)snprintf(cb_log + cb_pos,
+                    cb_pos < sizeof(cb_log) ? sizeof(cb_log) - cb_pos : 0,
+                    "%s=MISS ", fnames[i]);
             }
         }
         jmethodID updMid = (*env)->GetStaticMethodID(env, cb, "sendUpdateWindowSize", "(II)V");
         if (updMid) {
             (*env)->CallStaticVoidMethod(env, cb, updMid, (jint)w, (jint)h);
-            (*env)->ExceptionClear(env);
+            int threw = (*env)->ExceptionCheck(env) ? 1 : 0;
+            if (threw) (*env)->ExceptionClear(env);
             updated++;
+            snprintf(cb_log + cb_pos,
+                cb_pos < sizeof(cb_log) ? sizeof(cb_log) - cb_pos : 0,
+                "upd=%s", threw ? "ERR" : "OK");
         } else {
             (*env)->ExceptionClear(env);
+            snprintf(cb_log + cb_pos,
+                cb_pos < sizeof(cb_log) ? sizeof(cb_log) - cb_pos : 0,
+                "upd=MISS");
         }
         (*env)->DeleteLocalRef(env, cb);
     } else {
@@ -806,20 +977,36 @@ void hina_sync_glfw_window_size(JNIEnv *env) {
 
     jclass glfw = (*env)->FindClass(env, "org/lwjgl/glfw/GLFW");
     if (glfw) {
+        glfw_ok = 1;
         const char *gnames[2] = { "mGLFWWindowWidth", "mGLFWWindowHeight" };
         int gvals[2] = { w, h };
         for (int i = 0; i < 2; i++) {
             jfieldID fid = (*env)->GetStaticFieldID(env, glfw, gnames[i], "I");
             if (fid) {
                 (*env)->SetStaticIntField(env, glfw, fid, (jint)gvals[i]);
+                jint rb = (*env)->GetStaticIntField(env, glfw, fid);
                 updated++;
+                glfw_pos += (size_t)snprintf(glfw_log + glfw_pos,
+                    glfw_pos < sizeof(glfw_log) ? sizeof(glfw_log) - glfw_pos : 0,
+                    "%s=OK(%d) ", gnames[i], (int)rb);
             } else {
                 (*env)->ExceptionClear(env);
+                glfw_pos += (size_t)snprintf(glfw_log + glfw_pos,
+                    glfw_pos < sizeof(glfw_log) ? sizeof(glfw_log) - glfw_pos : 0,
+                    "%s=MISS ", gnames[i]);
             }
         }
         (*env)->DeleteLocalRef(env, glfw);
     } else {
         (*env)->ExceptionClear(env);
+    }
+
+    {
+        char detail[448];
+        snprintf(detail, sizeof(detail),
+            "[EGL-SYNC] req=%dx%d upd=%d cbCls=%d [%s] | glfwCls=%d [%s]",
+            w, h, updated, cb_ok, cb_log, glfw_ok, glfw_log);
+        hina_log_line(detail);
     }
 
     if (updated > 0) {
@@ -880,8 +1067,15 @@ uint64_t hina_get_timer_value(void) {
 }
 
 void hina_get_window_size(int *pw, int *ph) {
-    if (pw) *pw = g_width > 0 ? g_width : 1280;
-    if (ph) *ph = g_height > 0 ? g_height : 720;
+    int ow = g_width > 0 ? g_width : 1280;
+    int oh = g_height > 0 ? g_height : 720;
+    if (pw) *pw = ow;
+    if (ph) *ph = oh;
+    if (__sync_bool_compare_and_swap(&g_winsize_logged, 0, 1)) {
+        char msg[128];
+        snprintf(msg, sizeof(msg), "[WINSIZE] g=%dx%d -> out=%dx%d", g_width, g_height, ow, oh);
+        hina_log_line(msg);
+    }
 }
 
 void hina_get_content_scale(float *px, float *py) {
@@ -903,6 +1097,14 @@ void hina_get_monitor_workarea(int *px, int *py, int *pw, int *ph) {
 void *hina_get_vidmode(void) {
     g_vidmode[0] = g_width > 0 ? g_width : 1280;
     g_vidmode[1] = g_height > 0 ? g_height : 720;
+    if (__sync_bool_compare_and_swap(&g_vidmode_logged, 0, 1)) {
+        char msg[160];
+        snprintf(msg, sizeof(msg),
+            "[VIDMODE] ptr=%p g=%dx%d mode=%dx%d rgb=%d/%d/%d hz=%d",
+            (void *)g_vidmode, g_width, g_height,
+            g_vidmode[0], g_vidmode[1], g_vidmode[2], g_vidmode[3], g_vidmode[4], g_vidmode[5]);
+        hina_log_line(msg);
+    }
     return (void *)g_vidmode;
 }
 
@@ -956,6 +1158,42 @@ void *hina_get_proc_address(const char *name) {
         if (strcmp(name, "glTexImage2D") == 0) {
             void *raw = hina_get_raw_gl_proc(name);
             if (raw) { log_gpa(name, (void *)hina_glTexImage2D); return (void *)hina_glTexImage2D; }
+        }
+        if (strcmp(name, "glEnable") == 0) {
+            void *raw = hina_get_raw_gl_proc(name);
+            if (raw) { log_gpa(name, (void *)hina_glEnable_chk); return (void *)hina_glEnable_chk; }
+        }
+        if (strcmp(name, "glDisable") == 0) {
+            void *raw = hina_get_raw_gl_proc(name);
+            if (raw) { log_gpa(name, (void *)hina_glDisable_chk); return (void *)hina_glDisable_chk; }
+        }
+        if (strcmp(name, "glGetIntegerv") == 0) {
+            void *raw = hina_get_raw_gl_proc(name);
+            if (raw) { log_gpa(name, (void *)hina_glGetIntegerv_chk); return (void *)hina_glGetIntegerv_chk; }
+        }
+        if (strcmp(name, "glTexEnvi") == 0) {
+            void *raw = hina_get_raw_gl_proc(name);
+            if (raw) { log_gpa(name, (void *)hina_glTexEnvi_chk); return (void *)hina_glTexEnvi_chk; }
+        }
+        if (strcmp(name, "glTexParameteri") == 0) {
+            void *raw = hina_get_raw_gl_proc(name);
+            if (raw) { log_gpa(name, (void *)hina_glTexParameteri_chk); return (void *)hina_glTexParameteri_chk; }
+        }
+        if (strcmp(name, "glAlphaFunc") == 0) {
+            void *raw = hina_get_raw_gl_proc(name);
+            if (raw) { log_gpa(name, (void *)hina_glAlphaFunc_chk); return (void *)hina_glAlphaFunc_chk; }
+        }
+        if (strcmp(name, "glBlendFunc") == 0) {
+            void *raw = hina_get_raw_gl_proc(name);
+            if (raw) { log_gpa(name, (void *)hina_glBlendFunc_chk); return (void *)hina_glBlendFunc_chk; }
+        }
+        if (strcmp(name, "glHint") == 0) {
+            void *raw = hina_get_raw_gl_proc(name);
+            if (raw) { log_gpa(name, (void *)hina_glHint_chk); return (void *)hina_glHint_chk; }
+        }
+        if (strcmp(name, "glPixelStorei") == 0) {
+            void *raw = hina_get_raw_gl_proc(name);
+            if (raw) { log_gpa(name, (void *)hina_glPixelStorei_chk); return (void *)hina_glPixelStorei_chk; }
         }
         if (strcmp(name, "glGenFramebuffers") == 0) {
             void *raw = hina_get_raw_gl_proc(name);
@@ -1163,6 +1401,13 @@ JNIEXPORT void JNICALL Java_com_hinalauncher_GameBridge_nativeSendMouseButton(
     JNIEnv *env, jclass cls, jint button, jboolean down
 ) {
     (void)env; (void)cls;
+    if (down && hina_is_opsu_cwd() && !want_gles3()) {
+        int clk = __sync_add_and_fetch(&g_menu_click_count, 1);
+        if (clk <= 4) {
+            g_menu_probe_target_a = g_frame_count + 45;
+            g_menu_probe_target_b = g_frame_count + 120;
+        }
+    }
     HinaInputEvent ev = { EV_MOUSE_BTN, (int)button, down ? 1 : 0, 0, 0, 0.0, 0.0 };
     push_ev(&ev);
 }
@@ -1657,7 +1902,7 @@ static void probe_gl_state_on_frame(int frameNo) {
 
     void *glesDl = dlopen("libGLESv2.so", RTLD_LAZY);
     glGetError_fn fn_es_err = glesDl ? (glGetError_fn)dlsym(glesDl, "glGetError") : NULL;
-    unsigned int err_gl = fn_err ? fn_err() : 0u;
+    unsigned int err_pre = fn_err ? fn_err() : 0u;
     unsigned int err_es = fn_es_err ? fn_es_err() : 0u;
 
     int vp[4] = {0}, sc[4] = {0};
@@ -1671,22 +1916,35 @@ static void probe_gl_state_on_frame(int frameNo) {
     if (fn_gb) {
         fn_gb(0x0C23u, bmask);
     }
+    unsigned int err_vp_sc = fn_err ? fn_err() : 0u;
+
     fn_gi(0x80C9u, &b_sr);
     fn_gi(0x80C8u, &b_dr);
     fn_gi(0x80CBu, &b_sa);
     fn_gi(0x80CAu, &b_da);
     fn_gi(0x8009u, &b_er);
     fn_gi(0x883Du, &b_ea);
+    unsigned int err_bl = fn_err ? fn_err() : 0u;
+
     fn_gi(0x8CA6u, &fbo);
     fn_gi(0x8069u, &tex);
     fn_gi(0x8B8Du, &prog);
     fn_gi(0x84E0u, &atex);
+    unsigned int err_obj = fn_err ? fn_err() : 0u;
+
     fn_gi(0x0BC1u, &afunc);
     fn_gf(0x0BC2u, &aref);
+    unsigned int err_af = fn_err ? fn_err() : 0u;
+
     fn_gf(0x0C22u, cc);
     fn_gf(0x0B00u, curc);
     fn_gf(0x0BA7u, proj);
     fn_gf(0x0BA6u, mv);
+    unsigned int err_mat = fn_err ? fn_err() : 0u;
+
+    unsigned char en_bl = fn_en(0x0BE2u), en_af = fn_en(0x0BC0u), en_t2 = fn_en(0x0DE1u);
+    unsigned char en_sc = fn_en(0x0C11u), en_dp = fn_en(0x0B71u), en_cu = fn_en(0x0B44u);
+    unsigned int err_en = fn_err ? fn_err() : 0u;
 
     char msg[384];
     snprintf(msg, sizeof(msg),
@@ -1696,10 +1954,14 @@ static void probe_gl_state_on_frame(int frameNo) {
 
     snprintf(msg, sizeof(msg),
         "[GL-STATE f=%d] EN blend=%d alpha=%d tex2d=%d scis=%d depth=%d cull=%d mask=%d%d%d%d errGL=0x%x errES=0x%x",
-        frameNo,
-        fn_en(0x0BE2u), fn_en(0x0BC0u), fn_en(0x0DE1u), fn_en(0x0C11u), fn_en(0x0B71u), fn_en(0x0B44u),
+        frameNo, en_bl, en_af, en_t2, en_sc, en_dp, en_cu,
         (int)(bmask[0] != 0), (int)(bmask[1] != 0), (int)(bmask[2] != 0), (int)(bmask[3] != 0),
-        err_gl, err_es);
+        err_pre, err_es);
+    hina_log_line(msg);
+
+    snprintf(msg, sizeof(msg),
+        "[GL-ERR-CHK f=%d] pre=0x%x/0x%x vpSc=0x%x bl=0x%x obj=0x%x af=0x%x mat=0x%x en=0x%x errHooks=%d texHooks=%d",
+        frameNo, err_pre, err_es, err_vp_sc, err_bl, err_obj, err_af, err_mat, err_en, g_err_hook_hits, g_diag_tex_logs);
     hina_log_line(msg);
 
     snprintf(msg, sizeof(msg),
@@ -1955,6 +2217,165 @@ static void diag_frame_120(int frameNo) {
         fn_ps(0x0D05u, prev_pack);
     }
     if (fn_err) (void)fn_err();
+}
+
+static void diag_menu_probe(int frameNo) {
+    if (want_gles3() || !hina_is_opsu_cwd()) return;
+    int ta = g_menu_probe_target_a;
+    int tb = g_menu_probe_target_b;
+    int hit = 0;
+    if (ta > 0 && frameNo >= ta) {
+        g_menu_probe_target_a = 0;
+        hit = 1;
+    } else if (tb > 0 && frameNo >= tb) {
+        g_menu_probe_target_b = 0;
+        hit = 2;
+    }
+    if (!hit) return;
+    if (__sync_fetch_and_add(&g_menu_probes_emitted, 1) >= 6) return;
+
+    void *glDl = hina_get_gl_dl();
+    if (!glDl) return;
+
+    glIsEnabled_fn fn_en = (glIsEnabled_fn)dlsym(glDl, "glIsEnabled");
+    glGetIntegerv_fn fn_gi = (glGetIntegerv_fn)dlsym(glDl, "glGetIntegerv");
+    glGetBooleanv_fn fn_gb = (glGetBooleanv_fn)dlsym(glDl, "glGetBooleanv");
+    glGetFloatv_fn fn_gf = (glGetFloatv_fn)dlsym(glDl, "glGetFloatv");
+    glGetTexLevelParameteriv_fn fn_gtl = (glGetTexLevelParameteriv_fn)dlsym(glDl, "glGetTexLevelParameteriv");
+    glGetTexParameteriv_fn fn_gtp = (glGetTexParameteriv_fn)dlsym(glDl, "glGetTexParameteriv");
+    glGetTexEnviv_fn fn_gte = (glGetTexEnviv_fn)dlsym(glDl, "glGetTexEnviv");
+    glPixelStorei_fn fn_ps = (glPixelStorei_fn)dlsym(glDl, "glPixelStorei");
+    glReadPixels_fn fn_rp = (glReadPixels_fn)dlsym(glDl, "glReadPixels");
+    glIsTexture_fn fn_istex = (glIsTexture_fn)dlsym(glDl, "glIsTexture");
+    bind_tex_fn fn_bindtex = (bind_tex_fn)dlsym(glDl, "glBindTexture");
+    glGetError_fn fn_err = (glGetError_fn)dlsym(glDl, "glGetError");
+    if (!fn_en || !fn_gi) return;
+
+    void *glesDl = dlopen("libGLESv2.so", RTLD_LAZY);
+    glGetError_fn fn_es_err = glesDl ? (glGetError_fn)dlsym(glesDl, "glGetError") : NULL;
+    unsigned int err_pre = fn_err ? fn_err() : 0u;
+    unsigned int err_es = fn_es_err ? fn_es_err() : 0u;
+    if (fn_err) {
+        for (int k = 0; k < 4 && fn_err() != 0u; k++) {}
+    }
+
+    int prev_fbo = 0, prev_tex = 0, prog = 0, atex = 0, tex_env = 0, pack_buf = 0, prev_pack = 4;
+    int b_sr = 0, b_dr = 0, b_sa = 0, b_da = 0, b_er = 0, b_ea = 0, afunc = 0;
+    int vp[4] = {0}, sc[4] = {0};
+    unsigned char bmask[4] = {0};
+    float cc[4] = {0}, curc[4] = {0}, proj[16] = {0}, mv[16] = {0}, aref = 0.0f;
+
+    fn_gi(0x8CA6u, &prev_fbo);
+    fn_gi(0x8069u, &prev_tex);
+    fn_gi(0x8B8Du, &prog);
+    fn_gi(0x84E0u, &atex);
+    fn_gi(0x88EDu, &pack_buf);
+    fn_gi(0x0D05u, &prev_pack);
+    fn_gi(0x0BA2u, vp);
+    fn_gi(0x0C10u, sc);
+    fn_gi(0x80C9u, &b_sr);
+    fn_gi(0x80C8u, &b_dr);
+    fn_gi(0x80CBu, &b_sa);
+    fn_gi(0x80CAu, &b_da);
+    fn_gi(0x8009u, &b_er);
+    fn_gi(0x883Du, &b_ea);
+    fn_gi(0x0BC1u, &afunc);
+    if (fn_gb) fn_gb(0x0C23u, bmask);
+    if (fn_gte) fn_gte(0x2300u, 0x2200u, &tex_env);
+    if (fn_gf) {
+        fn_gf(0x0BC2u, &aref);
+        fn_gf(0x0C22u, cc);
+        fn_gf(0x0B00u, curc);
+        fn_gf(0x0BA7u, proj);
+        fn_gf(0x0BA6u, mv);
+    }
+    unsigned int err_after_q = fn_err ? fn_err() : 0u;
+
+    char msg[384];
+    snprintf(msg, sizeof(msg),
+        "[MENU-PROBE f=%d clk=%d tag=%d] surf=%dx%d vp=(%d,%d,%d,%d) sc=(%d,%d,%d,%d) fbo=%d tex=%d prog=%d atex=0x%x texEnv=0x%x",
+        frameNo, g_menu_click_count, hit, g_width, g_height,
+        vp[0], vp[1], vp[2], vp[3], sc[0], sc[1], sc[2], sc[3],
+        prev_fbo, prev_tex, prog, atex, tex_env);
+    hina_log_line(msg);
+
+    snprintf(msg, sizeof(msg),
+        "[MENU-PROBE f=%d] EN blend=%d alpha=%d tex2d=%d scis=%d depth=%d cull=%d mask=%d%d%d%d errPre=0x%x/0x%x errQ=0x%x errHooks=%d texHooks=%d",
+        frameNo,
+        fn_en(0x0BE2u), fn_en(0x0BC0u), fn_en(0x0DE1u), fn_en(0x0C11u), fn_en(0x0B71u), fn_en(0x0B44u),
+        (int)(bmask[0] != 0), (int)(bmask[1] != 0), (int)(bmask[2] != 0), (int)(bmask[3] != 0),
+        err_pre, err_es, err_after_q, g_err_hook_hits, g_diag_tex_logs);
+    hina_log_line(msg);
+
+    snprintf(msg, sizeof(msg),
+        "[MENU-PROBE f=%d] BLEND src=0x%x/0x%x a=0x%x/0x%x eq=0x%x/0x%x af=0x%x/%.2f proj=(%.5f,%.5f,%.2f,%.2f) mv=(%.2f,%.2f,%.2f,%.2f) col=(%.2f,%.2f,%.2f,%.2f)",
+        frameNo, b_sr, b_dr, b_sa, b_da, b_er, b_ea, afunc, aref,
+        proj[0], proj[5], proj[12], proj[13], mv[0], mv[5], mv[12], mv[13],
+        curc[0], curc[1], curc[2], curc[3]);
+    hina_log_line(msg);
+
+    if (fn_rp && fn_ps && pack_buf == 0 && g_width >= 8 && g_height >= 8) {
+        unsigned char c0[4] = {0}, c1[4] = {0}, c2[4] = {0}, c3[4] = {0}, c4[4] = {0};
+        fn_ps(0x0D05u, 1);
+        fn_rp(2, 2, 1, 1, 0x1908u, 0x1401u, c0);
+        fn_rp(g_width / 4, g_height / 4, 1, 1, 0x1908u, 0x1401u, c1);
+        fn_rp(g_width / 2, g_height / 2, 1, 1, 0x1908u, 0x1401u, c2);
+        fn_rp((g_width * 3) / 4, g_height / 4, 1, 1, 0x1908u, 0x1401u, c3);
+        fn_rp(g_width - 3, g_height - 3, 1, 1, 0x1908u, 0x1401u, c4);
+        unsigned int rp_err = fn_err ? fn_err() : 0u;
+        snprintf(msg, sizeof(msg),
+            "[MENU-PROBE-FB f=%d] fbo=%d (2,2)=(%u,%u,%u,%u) (w/4,h/4)=(%u,%u,%u,%u) (mid)=(%u,%u,%u,%u) (3w/4,h/4)=(%u,%u,%u,%u) (end)=(%u,%u,%u,%u) err=0x%x",
+            frameNo, prev_fbo,
+            c0[0], c0[1], c0[2], c0[3], c1[0], c1[1], c1[2], c1[3],
+            c2[0], c2[1], c2[2], c2[3], c3[0], c3[1], c3[2], c3[3],
+            c4[0], c4[1], c4[2], c4[3], rp_err);
+        hina_log_line(msg);
+    }
+
+    if (prev_tex > 0 && fn_gtl) {
+        int tw = 0, th = 0, ifmt = 0, min_f = 0, mag_f = 0, ws = 0, wt = 0;
+        fn_gtl(0x0DE1u, 0, 0x1000u, &tw);
+        fn_gtl(0x0DE1u, 0, 0x1001u, &th);
+        fn_gtl(0x0DE1u, 0, 0x1003u, &ifmt);
+        if (fn_gtp) {
+            fn_gtp(0x0DE1u, 0x2801u, &min_f);
+            fn_gtp(0x0DE1u, 0x2800u, &mag_f);
+            fn_gtp(0x0DE1u, 0x2802u, &ws);
+            fn_gtp(0x0DE1u, 0x2803u, &wt);
+        }
+        snprintf(msg, sizeof(msg),
+            "[MENU-TEX f=%d CUR] id=%d %dx%d ifmt=0x%x filt=(0x%x,0x%x) wrap=(0x%x,0x%x)",
+            frameNo, prev_tex, tw, th, ifmt, min_f, mag_f, ws, wt);
+        hina_log_line(msg);
+    }
+
+    if (hit == 2 && fn_bindtex && fn_istex && fn_gtl) {
+        int shown = 0;
+        for (unsigned int id = 76; id <= 256 && shown < 16; id++) {
+            if ((int)id == prev_tex) continue;
+            if (!fn_istex(id)) continue;
+            fn_bindtex(0x0DE1u, id);
+            int tw = 0, th = 0, ifmt = 0;
+            fn_gtl(0x0DE1u, 0, 0x1000u, &tw);
+            fn_gtl(0x0DE1u, 0, 0x1001u, &th);
+            fn_gtl(0x0DE1u, 0, 0x1003u, &ifmt);
+            if (tw > 0 && th > 0) {
+                snprintf(msg, sizeof(msg),
+                    "[MENU-TEX f=%d SCAN] id=%u %dx%d ifmt=0x%x",
+                    frameNo, id, tw, th, ifmt);
+                hina_log_line(msg);
+                shown++;
+            }
+        }
+        fn_bindtex(0x0DE1u, (unsigned int)prev_tex);
+    }
+
+    if (fn_ps && (prev_pack == 1 || prev_pack == 2 || prev_pack == 4 || prev_pack == 8)) {
+        fn_ps(0x0D05u, prev_pack);
+    }
+    if (fn_err) {
+        for (int k = 0; k < 4 && fn_err() != 0u; k++) {}
+    }
 }
 
 static void force_opaque_alpha_fbo0(int frameNo) {
@@ -2359,6 +2780,7 @@ __attribute__((visibility("default"))) void pojavSwapBuffers(void) {
         const int next_frame = g_frame_count + 1;
         probe_gl_state_on_frame(next_frame);
         diag_frame_120(next_frame);
+        diag_menu_probe(next_frame);
         sync_gl4es_blend_to_es(next_frame);
         diag_blend_selftest_f120(next_frame);
         force_opaque_alpha_fbo0(next_frame);
@@ -2406,6 +2828,14 @@ __attribute__((visibility("default"))) void pojavTerminate(void) {
     g_gl_probe_mask = 0;
     g_diag_tex_logs = 0;
     g_diag_f120_done = 0;
+    g_vidmode_logged = 0;
+    g_winsize_logged = 0;
+    g_err_hook_hits = 0;
+    g_err_trap_logs = 0;
+    g_menu_click_count = 0;
+    g_menu_probe_target_a = 0;
+    g_menu_probe_target_b = 0;
+    g_menu_probes_emitted = 0;
     g_logic_w = 0.0f;
     g_logic_h = 0.0f;
     pthread_mutex_unlock(&g_egl_lock);
