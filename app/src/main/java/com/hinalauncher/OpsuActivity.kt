@@ -33,7 +33,10 @@ import java.io.RandomAccessFile
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.jar.JarFile
+import java.util.zip.ZipEntry
+import java.util.zip.ZipFile
 import java.util.zip.ZipInputStream
+import java.util.zip.ZipOutputStream
 import kotlin.math.abs
 
 class OpsuActivity : AppCompatActivity(), SurfaceHolder.Callback {
@@ -569,6 +572,84 @@ class OpsuActivity : AppCompatActivity(), SurfaceHolder.Callback {
         }
     }
 
+    private fun prepareRuntimeJar(srcJar: File, nativeDir: File, openalSo: File?): File {
+        val lwjglSo = File(nativeDir, "liblwjgl.so").takeIf { it.exists() }
+        if (lwjglSo == null) {
+            appendLog("[JAR-PATCH] Không thấy liblwjgl.so trong nativeDir!")
+            return srcJar
+        }
+
+        val outJar = File(cacheDir, "opsu_runtime.jar")
+        val stampFile = File(cacheDir, "opsu_runtime.stamp")
+        val stamp = "${srcJar.length()}|${srcJar.lastModified()}|${nativeDir.absolutePath}|${lwjglSo.length()}|${openalSo?.length() ?: 0}"
+
+        if (outJar.exists() && stampFile.exists() && runCatching { stampFile.readText() }.getOrNull() == stamp) {
+            appendLog("[JAR-PATCH] Dùng cache opsu_runtime.jar (${outJar.length()} B)")
+            return outJar
+        }
+
+        val replacements = mutableMapOf(
+            "liblwjgl.so" to lwjglSo,
+            "liblwjgl64.so" to lwjglSo
+        )
+        if (openalSo != null && openalSo.exists()) {
+            replacements["libopenal.so"] = openalSo
+            replacements["libopenal64.so"] = openalSo
+        }
+
+        val tmpOut = File(cacheDir, "opsu_runtime.jar.tmp")
+        val replacedNames = mutableListOf<String>()
+        val seenEntries = HashSet<String>()
+        var skippedSigs = 0
+
+        ZipFile(srcJar).use { zf ->
+            ZipOutputStream(FileOutputStream(tmpOut).buffered(64 * 1024)).use { zos ->
+                val entries = zf.entries()
+                while (entries.hasMoreElements()) {
+                    val entry = entries.nextElement()
+                    if (!seenEntries.add(entry.name)) continue
+
+                    val upper = entry.name.uppercase(Locale.US)
+                    if (upper.startsWith("META-INF/") &&
+                        (upper.endsWith(".SF") || upper.endsWith(".RSA") || upper.endsWith(".DSA") || upper.endsWith(".EC"))
+                    ) {
+                        skippedSigs++
+                        continue
+                    }
+
+                    val baseName = entry.name.substringAfterLast('/').lowercase(Locale.US)
+                    val replacement = if (!entry.isDirectory) replacements[baseName] else null
+
+                    zos.putNextEntry(ZipEntry(entry.name))
+                    if (!entry.isDirectory) {
+                        if (replacement != null) {
+                            replacement.inputStream().use { inp -> inp.copyTo(zos) }
+                            replacedNames.add(entry.name)
+                        } else {
+                            zf.getInputStream(entry).use { inp -> inp.copyTo(zos) }
+                        }
+                    }
+                    zos.closeEntry()
+                }
+            }
+        }
+
+        if (replacedNames.isEmpty()) {
+            tmpOut.delete()
+            appendLog("[JAR-PATCH] Không thấy liblwjgl*.so/libopenal*.so bên trong opsu.jar")
+            return srcJar
+        }
+
+        if (outJar.exists()) outJar.delete()
+        if (!tmpOut.renameTo(outJar)) {
+            tmpOut.copyTo(outJar, overwrite = true)
+            tmpOut.delete()
+        }
+        stampFile.writeText(stamp)
+        appendLog("[JAR-PATCH] Đã thay ${replacedNames.size} file native (bỏ $skippedSigs sig): ${replacedNames.joinToString(", ")}")
+        return outJar
+    }
+
     private fun appendLog(line: String) {
         try {
             logFile.appendText("$line\n")
@@ -598,6 +679,8 @@ class OpsuActivity : AppCompatActivity(), SurfaceHolder.Callback {
 
         try {
             logFile.writeText("")
+            File(opsuDir, ".opsu.log").delete()
+            tmpDir.listFiles()?.forEach { it.deleteRecursively() }
         } catch (_: Exception) {
         }
 
@@ -636,15 +719,17 @@ class OpsuActivity : AppCompatActivity(), SurfaceHolder.Callback {
                 if (lwjglJars.isEmpty()) {
                     throw IllegalStateException("APK thiếu assets/lwjgl3/*.jar!")
                 }
-                val cp = (lwjglJars.map { it.absolutePath } + listOf(opsuJarFile.absolutePath))
-                    .distinct()
-                    .joinToString(File.pathSeparator)
 
                 val (mainClass, hasMain, jarReport) = inspectOpsuJar(opsuJarFile)
                 appendLog(jarReport)
                 if (!hasMain) {
                     throw IllegalStateException("opsu.jar không chứa $mainClass (xem [JAR-CHK] trong LOG)")
                 }
+
+                val runtimeJar = prepareRuntimeJar(opsuJarFile, nativeDir, openalSo)
+                val cp = (lwjglJars.map { it.absolutePath } + listOf(runtimeJar.absolutePath))
+                    .distinct()
+                    .joinToString(File.pathSeparator)
 
                 appendLog("[OPSU] APK native .so (${allSos.size}): ${allSos.joinToString { it.name }}")
                 appendLog("[OPSU] Renderer: ${chosenGl.name} | OpenAL: ${openalSo?.name ?: "NO"} | FT: ${freetypePropValue ?: "NO"} | SQLite: ${sqliteSo?.absolutePath ?: "NO"}")
