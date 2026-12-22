@@ -704,404 +704,8 @@ def get_required_core_jni_syms(jar_path):
     return syms
 
 
-def decode_aarch64_cap_offset(fn_bytes):
-    n = len(fn_bytes) // 4
-    if n < 4:
-        return None
-    words = struct.unpack(f"<{n}I", fn_bytes[:n * 4])
-    env_reg = None
-    cap_reg = None
-    loaded = {}
-    for w in words:
-        if (w & 0xffc00000) == 0xf9400000:
-            rt = w & 0x1f
-            rn = (w >> 5) & 0x1f
-            imm_bytes = ((w >> 10) & 0xfff) * 8
-            if rn == 0 and imm_bytes == 0 and env_reg is None:
-                env_reg = rt
-            elif env_reg is not None and rn == env_reg and imm_bytes == 0x18 and cap_reg is None:
-                cap_reg = rt
-            elif cap_reg is not None and rn == cap_reg and imm_bytes >= 0x20:
-                loaded[rt] = imm_bytes
-            else:
-                loaded.pop(rt, None)
-        if (w & 0xfffffc1f) == 0xd61f0000:
-            br_reg = (w >> 5) & 0x1f
-            if br_reg in loaded:
-                return loaded[br_reg]
-    return None
-
-
-def sym_to_glcap_field(sym_name, valid_fields):
-    prefix = "Java_org_lwjgl_opengl_"
-    if not sym_name.startswith(prefix):
-        return None
-    rest = sym_name[len(prefix):]
-    if "__" in rest:
-        rest = rest.split("__", 1)[0]
-    tmp = rest.replace("_1", "\x01")
-    if "_" not in tmp:
-        return None
-    _, meth_raw = tmp.rsplit("_", 1)
-    meth = meth_raw.replace("\x01", "_")
-    if meth in valid_fields:
-        return meth
-    if meth.startswith("ngl") and ("gl" + meth[3:]) in valid_fields:
-        return "gl" + meth[3:]
-    if meth.startswith("n") and meth[1:] in valid_fields:
-        return meth[1:]
-    return None
-
-
-def get_all_so_glcap_offsets(so_path):
-    sym_offsets = {}
-    max_off = 0
-    try:
-        sec_res = subprocess.run(["readelf", "-S", "--wide", so_path], capture_output=True, text=True)
-        sym_res = subprocess.run(["readelf", "-Ws", "--wide", so_path], capture_output=True, text=True)
-        if sec_res.returncode != 0 or sym_res.returncode != 0:
-            return sym_offsets, 0
-        sections = []
-        sec_pat = re.compile(r"^\s*\[\s*\d+\]\s+\S+\s+(\S+)\s+([0-9a-fA-F]+)\s+([0-9a-fA-F]+)\s+([0-9a-fA-F]+)")
-        for ln in sec_res.stdout.splitlines():
-            m = sec_pat.match(ln)
-            if m and m.group(1) == "PROGBITS":
-                va, off, sz = int(m.group(2), 16), int(m.group(3), 16), int(m.group(4), 16)
-                if sz > 0:
-                    sections.append((va, off, sz))
-        with open(so_path, "rb") as f:
-            elf_data = f.read()
-
-        def vaddr_to_foff(vaddr):
-            for va, off, sz in sections:
-                if va <= vaddr < va + sz:
-                    return off + (vaddr - va)
-            return None
-
-        for ln in sym_res.stdout.splitlines():
-            parts = ln.split()
-            if len(parts) >= 8 and parts[6] != "UND" and parts[7].startswith("Java_org_lwjgl_opengl_"):
-                sym_name = parts[7].split("@", 1)[0]
-                vaddr = int(parts[1], 16)
-                sym_sz = int(parts[2], 0) if parts[2].isdigit() or parts[2].startswith("0x") else 0
-                foff = vaddr_to_foff(vaddr)
-                if foff is None or foff + 16 > len(elf_data):
-                    continue
-                read_len = min(max(sym_sz, 24), 96)
-                cap_off = decode_aarch64_cap_offset(elf_data[foff:foff + read_len])
-                if cap_off is not None:
-                    sym_offsets[sym_name] = cap_off
-                    if cap_off > max_off:
-                        max_off = cap_off
-    except Exception:
-        pass
-    return sym_offsets, max_off
-
-
-def compare_glcap_tables(jar_offsets, total_fields, so_sym_offsets, max_so_off):
-    field_offsets = {}
-    anchor_offsets = {}
-    for sym_name, cap_off in so_sym_offsets.items():
-        fn = sym_to_glcap_field(sym_name, jar_offsets)
-        if fn and fn not in field_offsets:
-            field_offsets[fn] = cap_off
-        for sub_pats, field_name in GL_CAP_CHECKS:
-            if field_name not in anchor_offsets:
-                for sp in sub_pats:
-                    if sym_name.endswith(sp) or (f"_{sp}__" in sym_name):
-                        anchor_offsets[field_name] = cap_off
-                        break
-
-    anchor_match, anchor_mis = 0, 0
-    for _, field_name in GL_CAP_CHECKS:
-        if field_name in jar_offsets and field_name in anchor_offsets:
-            if jar_offsets[field_name] == anchor_offsets[field_name]:
-                anchor_match += 1
-            else:
-                anchor_mis += 1
-
-    matched = 0
-    mismatched = []
-    for fn, soff in field_offsets.items():
-        joff = jar_offsets.get(fn)
-        if joff is None:
-            continue
-        if joff == soff:
-            matched += 1
-        else:
-            mismatched.append((joff // 8, soff // 8, (soff - joff) // 8, fn))
-    mismatched.sort()
-    in_bounds = total_fields > 0 and (max_so_off // 8) < total_fields
-    return {
-        "matched": matched,
-        "mismatched": mismatched,
-        "anchor_match": anchor_match,
-        "anchor_mis": anchor_mis,
-        "anchor_offsets": anchor_offsets,
-        "max_so_slot": max_so_off // 8,
-        "total_fields": total_fields,
-        "in_bounds": in_bounds,
-    }
-
-
-def evaluate_lwjgl_pair(jar_offsets, total_fields, jar_sha1s, required_exported_syms, so_lwjgl_path, so_gl_path):
-    so_sym_offsets, max_so_off = get_all_so_glcap_offsets(so_gl_path)
-    cmp_res = compare_glcap_tables(jar_offsets, total_fields, so_sym_offsets, max_so_off)
-    actual_core_sha1 = file_sha1(so_lwjgl_path)
-    actual_gl_sha1 = file_sha1(so_gl_path)
-    sha1_core_ok = bool(jar_sha1s.get("liblwjgl.so")) and actual_core_sha1 == jar_sha1s["liblwjgl.so"]
-    sha1_gl_ok = bool(jar_sha1s.get("liblwjgl_opengl.so")) and actual_gl_sha1 == jar_sha1s["liblwjgl_opengl.so"]
-    so_syms = list_defined_jni_symbols(so_lwjgl_path)
-    missing_sys = sorted(s for s in required_exported_syms if s not in so_syms) if required_exported_syms else []
-    aligned = (
-        cmp_res["matched"] >= 500
-        and not cmp_res["mismatched"]
-        and cmp_res["anchor_match"] >= 6
-        and cmp_res["anchor_mis"] == 0
-        and cmp_res["in_bounds"]
-        and not missing_sys
-    )
-    cmp_res.update({
-        "aligned": aligned,
-        "sha1_exact": sha1_core_ok and sha1_gl_ok,
-        "missing_sys": missing_sys,
-        "actual_core_sha1": actual_core_sha1,
-        "actual_gl_sha1": actual_gl_sha1,
-    })
-    return cmp_res
-
-
-def parse_class_info(data):
-    if len(data) < 10 or data[:4] != b"\xca\xfe\xba\xbe":
-        return None
-    pos = 8
-    (cp_count,) = struct.unpack_from(">H", data, pos)
-    pos += 2
-    cp = [None] * cp_count
-    i = 1
-    while i < cp_count:
-        tag = data[pos]
-        pos += 1
-        if tag == 1:
-            (ln,) = struct.unpack_from(">H", data, pos)
-            pos += 2
-            cp[i] = ("utf8", data[pos:pos + ln].decode("utf-8", "replace"))
-            pos += ln
-        elif tag in (3, 4):
-            pos += 4
-        elif tag in (5, 6):
-            pos += 8
-            i += 1
-        elif tag == 7:
-            (ni,) = struct.unpack_from(">H", data, pos)
-            pos += 2
-            cp[i] = ("class", ni)
-        elif tag in (8, 16, 19, 20):
-            pos += 2
-        elif tag in (9, 10, 11, 12):
-            a, b = struct.unpack_from(">HH", data, pos)
-            pos += 4
-            kind = {9: "fieldref", 10: "methodref", 11: "imethodref", 12: "nat"}[tag]
-            cp[i] = (kind, a, b)
-        elif tag == 15:
-            pos += 3
-        elif tag in (17, 18):
-            pos += 4
-        else:
-            return None
-        i += 1
-
-    def utf8(idx):
-        it = cp[idx] if 0 < idx < cp_count else None
-        return it[1] if it and it[0] == "utf8" else ""
-
-    def cls_name(idx):
-        it = cp[idx] if 0 < idx < cp_count else None
-        return utf8(it[1]) if it and it[0] == "class" else ""
-
-    def skip_attrs(p):
-        (ac,) = struct.unpack_from(">H", data, p)
-        p += 2
-        for _ in range(ac):
-            _, alen = struct.unpack_from(">HI", data, p)
-            p += 6 + alen
-        return p
-
-    _, this_idx, super_idx, iface_cnt = struct.unpack_from(">HHHH", data, pos)
-    pos += 8
-    ifaces = []
-    for _ in range(iface_cnt):
-        (ii,) = struct.unpack_from(">H", data, pos)
-        pos += 2
-        cn = cls_name(ii)
-        if cn:
-            ifaces.append(cn)
-    this_cls = cls_name(this_idx)
-    super_cls = cls_name(super_idx)
-
-    (field_cnt,) = struct.unpack_from(">H", data, pos)
-    pos += 2
-    def_fields = set()
-    for _ in range(field_cnt):
-        _, ni, di = struct.unpack_from(">HHH", data, pos)
-        pos += 6
-        def_fields.add((utf8(ni), utf8(di)))
-        pos = skip_attrs(pos)
-
-    (method_cnt,) = struct.unpack_from(">H", data, pos)
-    pos += 2
-    def_methods = set()
-    for _ in range(method_cnt):
-        _, ni, di = struct.unpack_from(">HHH", data, pos)
-        pos += 6
-        def_methods.add((utf8(ni), utf8(di)))
-        pos = skip_attrs(pos)
-
-    ref_classes, ref_methods, ref_fields = set(), set(), set()
-    for it in cp:
-        if not it:
-            continue
-        if it[0] == "class":
-            cn = utf8(it[1])
-            if cn and not cn.startswith("["):
-                ref_classes.add(cn)
-        elif it[0] in ("methodref", "imethodref"):
-            cn = cls_name(it[1])
-            nat = cp[it[2]] if 0 < it[2] < cp_count else None
-            if cn and not cn.startswith("[") and nat and nat[0] == "nat":
-                ref_methods.add((cn, utf8(nat[1]), utf8(nat[2])))
-        elif it[0] == "fieldref":
-            cn = cls_name(it[1])
-            nat = cp[it[2]] if 0 < it[2] < cp_count else None
-            if cn and not cn.startswith("[") and nat and nat[0] == "nat":
-                ref_fields.add((cn, utf8(nat[1]), utf8(nat[2])))
-
-    return {
-        "this": this_cls,
-        "super": super_cls,
-        "ifaces": ifaces,
-        "methods": def_methods,
-        "fields": def_fields,
-        "ref_classes": ref_classes,
-        "ref_methods": ref_methods,
-        "ref_fields": ref_fields,
-    }
-
-
-def index_jar_classes(jar_path, prefix_filter=None):
-    idx = {}
-    with zipfile.ZipFile(jar_path) as zf:
-        for n in zf.namelist():
-            if not n.endswith(".class"):
-                continue
-            if prefix_filter and not n.startswith(prefix_filter):
-                continue
-            info = parse_class_info(zf.read(n))
-            if info and info["this"]:
-                idx[info["this"]] = info
-    return idx
-
-
-def member_exists_in_hierarchy(cls_idx, cls_name, kind, name, desc, seen=None):
-    if seen is None:
-        seen = set()
-    if not cls_name or cls_name in seen:
-        return False
-    seen.add(cls_name)
-    info = cls_idx.get(cls_name)
-    if not info:
-        return False
-    if (name, desc) in info[kind]:
-        return True
-    if info["super"] and member_exists_in_hierarchy(cls_idx, info["super"], kind, name, desc, seen):
-        return True
-    for iface in info["ifaces"]:
-        if member_exists_in_hierarchy(cls_idx, iface, kind, name, desc, seen):
-            return True
-    return False
-
-
-def verify_opengl_patch_links(base_jar, src_opengl_jar):
-    base_idx = index_jar_classes(base_jar, "org/lwjgl/")
-    new_gl_idx = index_jar_classes(src_opengl_jar, "org/lwjgl/opengl/")
-    if "org/lwjgl/opengl/GLCapabilities" not in new_gl_idx:
-        return ["missing org/lwjgl/opengl/GLCapabilities"]
-    missing = []
-    for info in new_gl_idx.values():
-        for rc in info["ref_classes"]:
-            if not rc.startswith("org/lwjgl/") or rc.startswith("org/lwjgl/opengl/"):
-                continue
-            if rc not in base_idx:
-                missing.append(f"CLS {rc}")
-        for rc, mn, md in info["ref_methods"]:
-            if not rc.startswith("org/lwjgl/") or rc.startswith("org/lwjgl/opengl/"):
-                continue
-            if rc not in base_idx or mn in OBJECT_METHODS:
-                continue
-            if not member_exists_in_hierarchy(base_idx, rc, "methods", mn, md):
-                missing.append(f"METH {rc}.{mn}{md}")
-        for rc, fn, fd in info["ref_fields"]:
-            if not rc.startswith("org/lwjgl/") or rc.startswith("org/lwjgl/opengl/"):
-                continue
-            if rc not in base_idx:
-                continue
-            if not member_exists_in_hierarchy(base_idx, rc, "fields", fn, fd):
-                missing.append(f"FLD {rc}.{fn}:{fd}")
-    for cn, info in base_idx.items():
-        if cn.startswith("org/lwjgl/opengl/"):
-            continue
-        for rc, mn, md in info["ref_methods"]:
-            if rc.startswith("org/lwjgl/opengl/") and rc in new_gl_idx and mn not in OBJECT_METHODS:
-                if not member_exists_in_hierarchy(new_gl_idx, rc, "methods", mn, md):
-                    missing.append(f"REV_METH {cn}->{rc}.{mn}{md}")
-        for rc, fn, fd in info["ref_fields"]:
-            if rc.startswith("org/lwjgl/opengl/") and rc in new_gl_idx:
-                if not member_exists_in_hierarchy(new_gl_idx, rc, "fields", fn, fd):
-                    missing.append(f"REV_FLD {cn}->{rc}.{fn}:{fd}")
-    return sorted(set(missing))
-
-
-def patch_jar_opengl_classes(target_jar, src_opengl_jar):
-    keep_gl_class = False
-    with zipfile.ZipFile(target_jar, "r") as zt:
-        if "org/lwjgl/opengl/GL.class" in zt.namelist():
-            gl_bytes = zt.read("org/lwjgl/opengl/GL.class").lower()
-            if any(tok in gl_bytes for tok in (b"pojav", b"gl4es", b"fcl", b"zalith", b"libgl4es")):
-                keep_gl_class = True
-    if keep_gl_class:
-        print("[INFO] Preserving launcher-patched org/lwjgl/opengl/GL*.class inside lwjgl-glfw-classes.jar")
-
-    tmp_jar = target_jar + ".patched.tmp"
-    replaced_cnt = 0
-    with zipfile.ZipFile(target_jar, "r") as zin, zipfile.ZipFile(src_opengl_jar, "r") as zsrc, zipfile.ZipFile(tmp_jar, "w", zipfile.ZIP_DEFLATED) as zout:
-        for item in zin.infolist():
-            n = item.filename
-            is_gl_cls = n.startswith("org/lwjgl/opengl/") and n.endswith(".class")
-            is_gl_root = n == "org/lwjgl/opengl/GL.class" or n.startswith("org/lwjgl/opengl/GL$")
-            if is_gl_cls and not (keep_gl_class and is_gl_root):
-                continue
-            zout.writestr(item, zin.read(n))
-        for item in zsrc.infolist():
-            n = item.filename
-            if not (n.startswith("org/lwjgl/opengl/") and n.endswith(".class")):
-                continue
-            is_gl_root = n == "org/lwjgl/opengl/GL.class" or n.startswith("org/lwjgl/opengl/GL$")
-            if keep_gl_class and is_gl_root:
-                continue
-            zout.writestr(n, zsrc.read(n))
-            replaced_cnt += 1
-    os.replace(tmp_jar, target_jar)
-    return replaced_cnt
-
-
 def fmt_off(val):
     return f"0x{val:x}" if val is not None else "?"
-
-
-def fmt_first_shifts(mismatched):
-    if not mismatched:
-        return "none"
-    return ", ".join(f"{fn}(jar={js}->so={ss},d{d:+d})" for js, ss, d, fn in mismatched[:5])
 
 
 def replace_jni_lwjgl_sos(so_dir_path):
@@ -1123,100 +727,382 @@ def replace_jni_lwjgl_sos(so_dir_path):
     return copied
 
 
-def collect_candidates_from_apk(apk_path, work_dir, tag, repo_label):
-    so_dirs = []
-    jar_files = []
-    inventory = []
-    seen_so_dirs = set()
+import tarfile
 
-    def register_tree(root_dir, src_prefix):
-        grouped = {}
-        for r, _, fs in os.walk(root_dir):
-            for fn in fs:
-                low = fn.lower()
-                fp = os.path.join(r, fn)
-                rel = os.path.relpath(fp, root_dir)
-                if low.endswith(".so") and low.startswith("liblwjgl") and not any(b in rel.lower() for b in ("x86", "armeabi", "arm32", "mips")):
-                    grouped.setdefault(os.path.dirname(rel), []).append(fp)
-                elif low.endswith(".jar") and "lwjgl" in rel.lower() and jar_has_entry(fp, "org/lwjgl/opengl/GLCapabilities.class"):
-                    jar_files.append((f"{src_prefix}:{rel}", fp))
-        for grp_rel, paths in sorted(grouped.items()):
-            bases = {os.path.basename(p).lower(): p for p in paths}
-            if "liblwjgl.so" not in bases or "liblwjgl_opengl.so" not in bases:
-                continue
-            d = os.path.dirname(bases["liblwjgl.so"])
-            if d in seen_so_dirs:
-                continue
-            if is_arm64_elf(bases["liblwjgl.so"]) and is_arm64_elf(bases["liblwjgl_opengl.so"]):
-                seen_so_dirs.add(d)
-                so_dirs.append((f"{src_prefix}:{grp_rel}", d, bases["liblwjgl.so"], bases["liblwjgl_opengl.so"]))
+MAVEN_OPENGL_33_VERS = ("3.3.3", "3.3.4", "3.3.2", "3.3.5", "3.3.6", "3.3.1", "3.3.0")
+MAVEN_OPENGL_AUDIT_ONLY = ("3.4.0", "3.4.1")
+OBJ_METHODS = {
+    ("<init>", "()V"), ("getClass", "()Ljava/lang/Class;"), ("hashCode", "()I"),
+    ("equals", "(Ljava/lang/Object;)Z"), ("toString", "()Ljava/lang/String;"),
+    ("notify", "()V"), ("notifyAll", "()V"), ("wait", "()V"),
+    ("wait", "(J)V"), ("wait", "(JI)V"),
+}
 
+
+def decode_aarch64_cap_offset(fn_bytes):
+    n = len(fn_bytes) // 4
+    if n < 3:
+        return None
+    words = struct.unpack(f"<{n}I", fn_bytes[:n * 4])
+    cap_reg = None
+    loaded = {}
+    for w in words:
+        if (w & 0xffc00000) == 0xf9400000:
+            rt, rn = w & 0x1f, (w >> 5) & 0x1f
+            imm_bytes = ((w >> 10) & 0xfff) * 8
+            if imm_bytes == 0x18 and cap_reg is None:
+                cap_reg = rt
+                loaded.pop(rt, None)
+            elif (cap_reg is None or rn == cap_reg) and imm_bytes >= 0x20:
+                loaded[rt] = imm_bytes
+            else:
+                loaded.pop(rt, None)
+        if (w & 0xfffffc1f) in (0xd61f0000, 0xd63f0000):
+            br_reg = (w >> 5) & 0x1f
+            if br_reg in loaded:
+                return loaded[br_reg]
+    return None
+
+
+def get_all_jar_glcap_offsets(jar_path):
+    offsets, max_slot = {}, -1
     try:
-        with zipfile.ZipFile(apk_path) as zf:
-            direct_so_groups = {}
-            nested_archives = []
-            for info in zf.infolist():
-                if info.is_dir():
-                    continue
-                n = info.filename
-                nl = n.lower()
-                base = os.path.basename(nl)
-                if any(k in nl for k in ("lwjgl", "graphics", "component")) and nl.endswith((".so", ".jar", ".zip", ".xz", ".gz")):
-                    if len(inventory) < 12:
-                        inventory.append(n)
-                if nl.endswith(".so") and base.startswith("liblwjgl") and not any(b in nl for b in ("x86", "armeabi", "arm32", "mips")):
-                    direct_so_groups.setdefault(os.path.dirname(n), []).append(n)
-                elif nl.endswith(".jar") and "lwjgl" in nl:
-                    out_j = os.path.join(work_dir, f"{tag}_jar_{len(jar_files)}.jar")
-                    with zf.open(n) as s, open(out_j, "wb") as d:
-                        shutil.copyfileobj(s, d)
-                    if jar_has_entry(out_j, "org/lwjgl/opengl/GLCapabilities.class"):
-                        jar_files.append((f"{repo_label}:{n}", out_j))
-                elif (
-                    nl.endswith((".zip", ".tar.xz", ".tar.gz", ".tgz"))
-                    and info.file_size < 100 * 1024 * 1024
-                    and any(k in nl for k in ("lwjgl", "runtime", "component", "native", "graphics"))
-                    and not any(b in nl for b in ("jre", "jdk", "17", "21", "25", "x86", "arm32", "armeabi"))
-                ):
-                    nested_archives.append(n)
+        res = subprocess.run(
+            ["javap", "-c", "-p", "-cp", jar_path, "org.lwjgl.opengl.GLCapabilities"],
+            capture_output=True, text=True,
+        )
+        if res.returncode != 0:
+            return offsets, max_slot
+        lines = res.stdout.splitlines()
+        idx_pat = re.compile(
+            r"\b(?:sipush|bipush)\s+(\d+)|\biconst_([0-5])\b|\bldc(?:_w)?\s+#\d+\s+//\s+int\s+(\d+)"
+        )
+        for i, ln in enumerate(lines):
+            pm = re.search(r"putfield\s+#\d+\s+//\s+Field\s+([A-Za-z0-9_$]+):J", ln)
+            if not pm:
+                continue
+            fname = pm.group(1)
+            for back in (1, 2):
+                if i - back >= 1 and "PointerBuffer.get:(I)J" in lines[i - back]:
+                    for pb in (1, 2):
+                        if i - back - pb >= 0:
+                            im = idx_pat.search(lines[i - back - pb])
+                            if im:
+                                slot = int(im.group(1) or im.group(2) or im.group(3))
+                                offsets[fname] = slot * 8
+                                if slot > max_slot:
+                                    max_slot = slot
+                                break
+                    break
+    except Exception:
+        pass
+    return offsets, max_slot
 
-            for gi, (grp_dir, members) in enumerate(sorted(direct_so_groups.items())):
-                bases = {os.path.basename(m).lower() for m in members}
-                if "liblwjgl.so" not in bases or "liblwjgl_opengl.so" not in bases:
-                    continue
-                out_d = os.path.join(work_dir, f"{tag}_so_{gi}")
-                os.makedirs(out_d, exist_ok=True)
-                for m in members:
-                    with zf.open(m) as s, open(os.path.join(out_d, os.path.basename(m)), "wb") as d:
-                        shutil.copyfileobj(s, d)
-                core_p = os.path.join(out_d, "liblwjgl.so")
-                gl_p = os.path.join(out_d, "liblwjgl_opengl.so")
-                if is_arm64_elf(core_p) and is_arm64_elf(gl_p):
-                    seen_so_dirs.add(out_d)
-                    so_dirs.append((f"{repo_label}:{grp_dir}", out_d, core_p, gl_p))
 
-            for ni, nm in enumerate(nested_archives[:5]):
-                n_out = os.path.join(work_dir, f"{tag}_nest_{ni}_{os.path.basename(nm)}")
-                ext_d = os.path.join(work_dir, f"{tag}_ext_{ni}")
-                os.makedirs(ext_d, exist_ok=True)
-                try:
-                    with zf.open(nm) as s, open(n_out, "wb") as d:
-                        shutil.copyfileobj(s, d)
-                    if nm.lower().endswith(".zip"):
-                        with zipfile.ZipFile(n_out) as nz:
-                            nz.extractall(ext_d)
-                    else:
-                        with tarfile.open(n_out, "r:*") as tf:
-                            tf.extractall(ext_d)
-                    register_tree(ext_d, f"{repo_label}/{nm}")
-                except Exception as e:
-                    print(f"[WARN] Nested archive {nm}: {e}")
-    except Exception as e:
-        print(f"[WARN] Could not inspect {repo_label}: {e}")
+def get_all_so_glcap_offsets(so_path):
+    fn_offsets, gl_syms = [], set()
+    try:
+        sec_res = subprocess.run(["readelf", "-S", "--wide", so_path], capture_output=True, text=True)
+        sym_res = subprocess.run(["readelf", "-Ws", "--wide", so_path], capture_output=True, text=True)
+        if sec_res.returncode != 0 or sym_res.returncode != 0:
+            return fn_offsets, gl_syms
+        sections = []
+        sec_pat = re.compile(r"^\s*\[\s*\d+\]\s+\S+\s+(\S+)\s+([0-9a-fA-F]+)\s+([0-9a-fA-F]+)\s+([0-9a-fA-F]+)")
+        for ln in sec_res.stdout.splitlines():
+            m = sec_pat.match(ln)
+            if m and m.group(1) == "PROGBITS":
+                va, off, sz = int(m.group(2), 16), int(m.group(3), 16), int(m.group(4), 16)
+                if sz > 0:
+                    sections.append((va, off, sz))
+        with open(so_path, "rb") as f:
+            elf_data = f.read()
 
-    if not so_dirs and inventory:
-        print(f"[INFO] Inventory hints in {repo_label}: {', '.join(inventory)}")
-    return so_dirs, jar_files
+        def vaddr_to_foff(va_q):
+            for va, off, sz in sections:
+                if va <= va_q < va + sz:
+                    return off + (va_q - va)
+            return None
+
+        for ln in sym_res.stdout.splitlines():
+            parts = ln.split()
+            if len(parts) < 8 or parts[6] == "UND" or not parts[7].startswith("Java_org_lwjgl_opengl_"):
+                continue
+            sym_name = parts[7].split("@", 1)[0]
+            gl_syms.add(sym_name)
+            base = sym_name.split("__", 1)[0]
+            method = base.rsplit("_", 1)[-1]
+            if not (method.startswith("gl") or method.startswith("ngl")):
+                continue
+            vaddr = int(parts[1], 16)
+            sym_sz = int(parts[2], 0) if parts[2].isdigit() or parts[2].startswith("0x") else 0
+            foff = vaddr_to_foff(vaddr)
+            if foff is not None and foff + 12 <= len(elf_data):
+                cap_off = decode_aarch64_cap_offset(elf_data[foff:foff + min(max(sym_sz, 24), 128)])
+                if cap_off is not None:
+                    fn_offsets.append((sym_name, method, cap_off))
+    except Exception:
+        pass
+    return fn_offsets, gl_syms
+
+
+def evaluate_glcap_full(jar_offsets, max_jar_slot, so_fn_offsets):
+    matched, mismatched, anchors = 0, [], {}
+    max_so_slot = -1
+    for sym_name, method, so_off in so_fn_offsets:
+        field = method if method in jar_offsets else (method[1:] if method.startswith("ngl") and method[1:] in jar_offsets else None)
+        if not field:
+            continue
+        jar_off = jar_offsets[field]
+        max_so_slot = max(max_so_slot, so_off // 8)
+        if field in ("glBindFramebuffer", "glBindFramebufferEXT", "glGenFramebuffersEXT"):
+            anchors[field] = (jar_off, so_off)
+        if jar_off == so_off:
+            matched += 1
+        else:
+            mismatched.append((field, jar_off, so_off))
+    anchor_ok = all(
+        k in anchors and anchors[k][0] == anchors[k][1]
+        for k in ("glBindFramebuffer", "glBindFramebufferEXT", "glGenFramebuffersEXT")
+    )
+    ok = matched >= 500 and not mismatched and anchor_ok and max_jar_slot >= max_so_slot
+    return {
+        "ok": ok, "matched": matched, "mismatched": mismatched,
+        "anchors": anchors, "max_jar_slot": max_jar_slot, "max_so_slot": max_so_slot,
+    }
+
+
+def fmt_full_summary(ev):
+    a = ev["anchors"]
+    first = ", ".join(f"{f}:{fmt_off(j)}/{fmt_off(s)}" for f, j, s in ev["mismatched"][:4])
+    extra = f" first_mis=[{first}]" if first else ""
+    def _p(k): return f"{fmt_off(a[k][0])}/{fmt_off(a[k][1])}" if k in a else "?"
+    return (
+        f"match={ev['matched']} mis={len(ev['mismatched'])} "
+        f"slots={ev['max_so_slot']}/{ev['max_jar_slot']} "
+        f"bind={_p('glBindFramebuffer')} bindEXT={_p('glBindFramebufferEXT')} "
+        f"genEXT={_p('glGenFramebuffersEXT')}{extra}"
+    )
+
+
+def parse_class_members(data):
+    try:
+        if len(data) < 10 or data[:4] != b"\xca\xfe\xba\xbe":
+            return None
+        major = struct.unpack_from(">H", data, 6)[0]
+        cp_count = struct.unpack_from(">H", data, 8)[0]
+        pos, i, cp = 10, 1, {}
+        while i < cp_count:
+            tag = data[pos]; pos += 1
+            if tag == 1:
+                ln = struct.unpack_from(">H", data, pos)[0]; pos += 2
+                cp[i] = ("u", data[pos:pos + ln].decode("utf-8", "replace")); pos += ln
+            elif tag in (3, 4):
+                pos += 4
+            elif tag in (5, 6):
+                pos += 8; i += 2; continue
+            elif tag in (7, 8, 16, 19, 20):
+                cp[i] = (tag, struct.unpack_from(">H", data, pos)[0]); pos += 2
+            elif tag in (9, 10, 11):
+                cp[i] = (tag, *struct.unpack_from(">HH", data, pos)); pos += 4
+            elif tag == 12:
+                cp[i] = (12, *struct.unpack_from(">HH", data, pos)); pos += 4
+            elif tag == 15:
+                pos += 3
+            elif tag in (17, 18):
+                pos += 4
+            else:
+                return None
+            i += 1
+        def u(idx): return cp[idx][1] if idx in cp and cp[idx][0] == "u" else ""
+        def cname(idx): return u(cp[idx][1]) if idx in cp and cp[idx][0] == 7 else ""
+        _, this_i, super_i = struct.unpack_from(">HHH", data, pos); pos += 6
+        if_cnt = struct.unpack_from(">H", data, pos)[0]; pos += 2
+        ifaces = [cname(struct.unpack_from(">H", data, pos + 2 * k)[0]) for k in range(if_cnt)]
+        pos += 2 * if_cnt
+        fields, methods, natives = set(), set(), set()
+        for is_m in (False, True):
+            cnt = struct.unpack_from(">H", data, pos)[0]; pos += 2
+            for _ in range(cnt):
+                af, ni, di, ac = struct.unpack_from(">HHHH", data, pos); pos += 8
+                item = (u(ni), u(di))
+                if is_m:
+                    methods.add(item)
+                    if af & 0x0100:
+                        natives.add(item)
+                else:
+                    fields.add(item)
+                for _ in range(ac):
+                    pos += 6 + struct.unpack_from(">I", data, pos + 2)[0]
+        cls_refs, mem_refs = set(), []
+        for entry in cp.values():
+            if entry[0] == 7:
+                cn = u(entry[1])
+                if cn and not cn.startswith("["):
+                    cls_refs.add(cn)
+            elif entry[0] in (9, 10, 11):
+                owner = cname(entry[1])
+                if owner and not owner.startswith("[") and entry[2] in cp:
+                    _, ni, di = cp[entry[2]]
+                    mem_refs.append((entry[0], owner, u(ni), u(di)))
+        return {
+            "major": major, "this": cname(this_i), "super": cname(super_i),
+            "ifaces": ifaces, "fields": fields, "methods": methods,
+            "natives": natives, "cls_refs": cls_refs, "mem_refs": mem_refs,
+        }
+    except Exception:
+        return None
+
+
+def verify_opengl_patch_links(jar_path, so_gl_syms):
+    parsed, bad_ver = {}, []
+    with zipfile.ZipFile(jar_path) as zf:
+        for n in zf.namelist():
+            if n.startswith("org/lwjgl/") and n.endswith(".class"):
+                info = parse_class_members(zf.read(n))
+                if info is None:
+                    return False, f"parse_fail={n}"
+                cls = n[:-6]
+                parsed[cls] = info
+                if cls.startswith("org/lwjgl/opengl/") and info["major"] > 52:
+                    bad_ver.append((cls, info["major"]))
+    if bad_ver:
+        return False, f"java_ver>{52}:{bad_ver[0]}"
+
+    def has_member(owner, tag, name, desc, seen=None):
+        if seen is None:
+            seen = set()
+        if owner in seen:
+            return False
+        seen.add(owner)
+        if not owner.startswith("org/lwjgl/"):
+            return (name, desc) in OBJ_METHODS if owner == "java/lang/Object" else True
+        info = parsed.get(owner)
+        if not info:
+            return False
+        if (name, desc) in (info["fields"] if tag == 9 else info["methods"]):
+            return True
+        if info["super"] and has_member(info["super"], tag, name, desc, seen):
+            return True
+        return any(has_member(ifc, tag, name, desc, seen) for ifc in info["ifaces"])
+
+    miss_links, miss_cls, miss_nat = [], [], []
+    for cls, info in parsed.items():
+        in_gl = cls.startswith("org/lwjgl/opengl/")
+        for cr in info["cls_refs"]:
+            if cr.startswith("org/lwjgl/") and (cr.startswith("org/lwjgl/opengl/") != in_gl) and cr not in parsed:
+                miss_cls.append(f"{cls}->{cr}")
+        for tag, owner, nm, desc in info["mem_refs"]:
+            if owner.startswith("org/lwjgl/") and (owner.startswith("org/lwjgl/opengl/") != in_gl):
+                if not has_member(owner, tag, nm, desc):
+                    miss_links.append(f"{owner}.{nm}{desc}")
+        if in_gl and info["natives"]:
+            counts = {}
+            for nm, _ in info["natives"]:
+                counts[nm] = counts.get(nm, 0) + 1
+            cls_jni = jni_escape(cls)
+            for nm, desc in info["natives"]:
+                arg_desc = desc[1:].split(")", 1)[0]
+                sym = f"Java_{cls_jni}_{jni_escape(nm)}" + (f"__{jni_escape(arg_desc)}" if counts[nm] > 1 else "")
+                if sym not in so_gl_syms:
+                    miss_nat.append(sym)
+    ok = not miss_cls and not miss_links and not miss_nat
+    if ok:
+        return True, "links_ok"
+    parts = []
+    if miss_cls:
+        parts.append(f"missCls={len(miss_cls)}({miss_cls[0]})")
+    if miss_links:
+        parts.append(f"missRef={len(miss_links)}({miss_links[0]})")
+    if miss_nat:
+        parts.append(f"missNat={len(miss_nat)}({miss_nat[0]})")
+    return False, " ".join(parts)
+
+
+def patch_jar_opengl_classes(src_jar, maven_jar, dst_jar):
+    written = set()
+    with zipfile.ZipFile(src_jar) as zs, zipfile.ZipFile(maven_jar) as zm, zipfile.ZipFile(dst_jar, "w", zipfile.ZIP_DEFLATED) as zd:
+        for info in zs.infolist():
+            n = info.filename
+            nl = n.lower()
+            if n.startswith("org/lwjgl/opengl/") and nl.endswith(".class"):
+                continue
+            if nl.startswith("meta-inf/") and nl.endswith((".sf", ".rsa", ".dsa")):
+                continue
+            if n not in written:
+                zd.writestr(info, zs.read(n))
+                written.add(n)
+        for info in zm.infolist():
+            n = info.filename
+            if n.startswith("org/lwjgl/opengl/") and n.endswith(".class") and n not in written:
+                zd.writestr(n, zm.read(n))
+                written.add(n)
+
+
+def collect_apk_lwjgl(apk_path, work_dir, tag):
+    so_dirs, jar_files, hints = {}, [], []
+    def add_so(dir_key, base, data):
+        out_dir = so_dirs.setdefault(dir_key, os.path.join(work_dir, f"{tag}_so_{len(so_dirs)}"))
+        os.makedirs(out_dir, exist_ok=True)
+        with open(os.path.join(out_dir, base), "wb") as f:
+            f.write(data)
+    def add_jar(name, data):
+        p = os.path.join(work_dir, f"{tag}_j_{len(jar_files)}_{os.path.basename(name)}")
+        with open(p, "wb") as f:
+            f.write(data)
+        jar_files.append((name, p))
+    def scan_zip_obj(zf, prefix, depth):
+        for info in zf.infolist():
+            if info.is_dir():
+                continue
+            n, nl = info.filename, info.filename.lower()
+            base = os.path.basename(n)
+            bl = base.lower()
+            if any(b in nl for b in ("x86", "armeabi", "arm32", "mips")):
+                continue
+            if any(k in nl for k in ("lwjgl", "runtime", "jre")) and len(hints) < 12:
+                hints.append(f"{prefix}{n}")
+            if bl.startswith("liblwjgl") and bl.endswith(".so"):
+                add_so(f"{prefix}{os.path.dirname(n)}", base, zf.read(n))
+            elif bl.endswith(".jar") and "lwjgl" in nl:
+                add_jar(f"{prefix}{n}", zf.read(n))
+            elif depth == 0 and nl.endswith((".zip", ".tar.xz", ".txz", ".tar.gz", ".tgz")):
+                nested = os.path.join(work_dir, f"{tag}_n_{len(hints)}_{base}")
+                with zf.open(info) as s, open(nested, "wb") as d:
+                    shutil.copyfileobj(s, d)
+                if nl.endswith(".zip"):
+                    try:
+                        with zipfile.ZipFile(nested) as nz:
+                            scan_zip_obj(nz, f"{prefix}{n}!/", 1)
+                    except Exception:
+                        pass
+                else:
+                    try:
+                        with tarfile.open(nested, "r:*") as tf:
+                            for m in tf.getmembers():
+                                if not m.isfile():
+                                    continue
+                                ml = m.name.lower()
+                                mb = os.path.basename(m.name)
+                                mbl = mb.lower()
+                                if any(b in ml for b in ("x86", "armeabi", "arm32", "mips")):
+                                    continue
+                                ef = tf.extractfile(m)
+                                if not ef:
+                                    continue
+                                if mbl.startswith("liblwjgl") and mbl.endswith(".so"):
+                                    add_so(f"{prefix}{n}!/{os.path.dirname(m.name)}", mb, ef.read())
+                                elif mbl.endswith(".jar") and "lwjgl" in ml:
+                                    add_jar(f"{prefix}{n}!/{m.name}", ef.read())
+                    except Exception:
+                        pass
+    with zipfile.ZipFile(apk_path) as zf:
+        scan_zip_obj(zf, "", 0)
+    valid_sos = []
+    for dk, dpath in sorted(so_dirs.items()):
+        cp, gp = os.path.join(dpath, "liblwjgl.so"), os.path.join(dpath, "liblwjgl_opengl.so")
+        if os.path.exists(cp) and os.path.exists(gp) and is_arm64_elf(cp) and is_arm64_elf(gp):
+            valid_sos.append((dk, dpath, cp, gp))
+    return valid_sos, jar_files, hints
 
 
 def ensure_aligned_lwjgl3():
@@ -1228,197 +1114,146 @@ def ensure_aligned_lwjgl3():
         sys.exit(1)
 
     cur_ver = get_jar_lwjgl_version(cur_jar)
-    cur_jar_offsets, cur_total_fields = get_all_jar_glcap_offsets(cur_jar)
-    cur_jar_sha1s = read_jar_arm64_sha1s(cur_jar)
-    cur_exported_sys = get_required_core_jni_syms(cur_jar) & list_defined_jni_symbols(cur_core)
-
-    cur_ev = evaluate_lwjgl_pair(cur_jar_offsets, cur_total_fields, cur_jar_sha1s, cur_exported_sys, cur_core, cur_gl)
-    print(
-        f"[CHECK] Current Pojav pair v{cur_ver}: fields={cur_total_fields} maxSoSlot={cur_ev['max_so_slot']} "
-        f"full={cur_ev['matched']}/{cur_ev['matched'] + len(cur_ev['mismatched'])} "
-        f"anchor={cur_ev['anchor_match']}/{len(GL_CAP_CHECKS)} sha1_exact={cur_ev['sha1_exact']} "
-        f"bind={fmt_off(cur_jar_offsets.get('glBindFramebuffer'))}/{fmt_off(cur_ev['anchor_offsets'].get('glBindFramebuffer'))} "
-        f"bindEXT={fmt_off(cur_jar_offsets.get('glBindFramebufferEXT'))}/{fmt_off(cur_ev['anchor_offsets'].get('glBindFramebufferEXT'))} "
-        f"genEXT={fmt_off(cur_jar_offsets.get('glGenFramebuffersEXT'))}/{fmt_off(cur_ev['anchor_offsets'].get('glGenFramebuffersEXT'))}"
-    )
-    if cur_ev["mismatched"]:
-        print(f"[CHECK] First Pojav shift boundaries: {fmt_first_shifts(cur_ev['mismatched'])}")
-    if cur_ev["aligned"]:
-        print("[OK] Bundled LWJGL3 jar and native .so GLCapabilities offsets match 100%.")
+    cur_jar_all, cur_max_slot = get_all_jar_glcap_offsets(cur_jar)
+    cur_so_fn, cur_gl_syms = get_all_so_glcap_offsets(cur_gl)
+    cur_ev = evaluate_glcap_full(cur_jar_all, cur_max_slot, cur_so_fn)
+    cur_core_syms = list_defined_jni_symbols(cur_core)
+    cur_exported_sys = get_required_core_jni_syms(cur_jar) & cur_core_syms
+    print(f"[CHECK] Current Pojav pair v{cur_ver}: {fmt_full_summary(cur_ev)}")
+    if cur_ev["ok"]:
+        print("[OK] Bundled LWJGL3 jar and native .so GLCapabilities offsets match (full table).")
         return
 
-    print("[WARN] Bundled PojavLauncher LWJGL3 pair is misaligned! Running full alignment recovery...")
-    best_so_only = None
-    best_full_pair = None
-    best_split_pair = None
+    print("[WARN] Pojav LWJGL3 pair misaligned! Running PASS1/PASS2 (Android APKs) and PASS3 (Maven pure-Java opengl patch)...")
+    so_cands = []
+    seen_so_sha = {(file_sha1(cur_core), file_sha1(cur_gl))}
     audit_rows = []
-    maven_so_targets = [("PojavLauncher:jniLibs", None, cur_core, cur_gl)]
-    seen_so_shas = {(cur_ev["actual_core_sha1"], cur_ev["actual_gl_sha1"])}
 
     with tempfile.TemporaryDirectory() as work:
         cand_idx = 0
         for repo in LWJGL_ALIGN_REPOS:
-            print(f"[INFO] Scanning {repo} for aligned LWJGL3...")
+            print(f"[INFO] Scanning {repo}...")
             try:
-                rels = api_json(f"https://api.github.com/repos/{repo}/releases?per_page=4")
+                rels = api_json(f"https://api.github.com/repos/{repo}/releases?per_page=5")
             except Exception as e:
                 print(f"[WARN] {repo}: {e}")
                 continue
-            for rel in rels[:2]:
+            if not rels:
+                print(f"[INFO] {repo}: 0 releases returned")
+            for rel in rels[:3]:
                 apks = []
                 for a in rel.get("assets", []):
                     name = a["name"].lower()
                     if any(b in name for b in ("x86", "armeabi", "arm32", "debug", "ios")):
                         continue
                     if name.endswith(".apk"):
-                        prio = 0 if ("arm64" in name or "aarch64" in name) else 1
-                        apks.append((prio, a["name"], a["browser_download_url"]))
+                        apks.append((0 if ("arm64" in name or "aarch64" in name) else 1, a["name"], a["browser_download_url"]))
                 apks.sort()
-                for _, aname, url in apks[:1]:
-                    cand_idx += 1
+                if not apks:
+                    print(f"[INFO] {repo}/{rel.get('tag_name', '?')}: 0 matching ARM64/universal .apk assets")
+                for _, aname, url in apks[:2]:
                     apk_path = os.path.join(work, f"dl_{cand_idx}.apk")
-                    repo_label = f"{repo}/{aname}"
+                    cand_idx += 1
                     try:
                         print(f"[INFO] Downloading {aname} from {repo}...")
                         download(url, apk_path)
+                        valid_sos, jar_files, hints = collect_apk_lwjgl(apk_path, work, f"c{cand_idx}")
                     except Exception as e:
                         print(f"[WARN] Failed {aname}: {e}")
                         continue
-
-                    so_dirs, jar_files = collect_candidates_from_apk(apk_path, work, f"c{cand_idx}", repo_label)
-                    print(f"[INFO] {repo_label}: {len(so_dirs)} ARM64 liblwjgl dir(s), {len(jar_files)} GLCapabilities jar(s)")
-
-                    for label, out_dir, core_p, gl_p in so_dirs:
-                        ev = evaluate_lwjgl_pair(cur_jar_offsets, cur_total_fields, cur_jar_sha1s, cur_exported_sys, core_p, gl_p)
-                        audit_rows.append(
-                            f"  PASS1 {label} | core={os.path.getsize(core_p)}B gl={os.path.getsize(gl_p)}B | "
-                            f"full={ev['matched']}/{ev['matched'] + len(ev['mismatched'])} "
-                            f"anchor={ev['anchor_match']}/{len(GL_CAP_CHECKS)} sha1={ev['sha1_exact']} "
-                            f"sysMiss={len(ev['missing_sys'])} | bindEXT={fmt_off(ev['anchor_offsets'].get('glBindFramebufferEXT'))}"
-                        )
-                        if ev["aligned"]:
-                            score = (1 if ev["sha1_exact"] else 0, ev["matched"])
-                            if best_so_only is None or score > best_so_only[0]:
-                                best_so_only = (score, label, out_dir, ev)
-                            if ev["sha1_exact"]:
-                                copied = replace_jni_lwjgl_sos(out_dir)
-                                print(f"[OK] PASS1 EXACT SHA1 MATCH from {label}! Replaced: {', '.join(copied)}")
+                    if not valid_sos:
+                        print(f"[INFO]   {aname}: 0 liblwjgl*.so groups, {len(jar_files)} lwjgl jars, hints={hints[:6]}")
+                        continue
+                    for dk, dpath, cp, gp in valid_sos:
+                        label = f"{repo}/{aname}:{dk}"
+                        so_fn, gl_syms = get_all_so_glcap_offsets(gp)
+                        ev = evaluate_glcap_full(cur_jar_all, cur_max_slot, so_fn)
+                        sys_miss = sorted(s for s in cur_exported_sys if s not in list_defined_jni_symbols(cp))
+                        audit_rows.append(f"  PASS1 {label} | sysMiss={len(sys_miss)} | {fmt_full_summary(ev)}")
+                        if ev["ok"] and not sys_miss:
+                            copied = replace_jni_lwjgl_sos(dpath)
+                            print(f"[OK] PASS1 FULL-TABLE ALIGNED from {label}! Replaced: {', '.join(copied)}")
+                            return
+                        sha_pair = (file_sha1(cp), file_sha1(gp))
+                        if sha_pair not in seen_so_sha:
+                            seen_so_sha.add(sha_pair)
+                            so_cands.append((label, dpath, cp, gp, len(sys_miss), so_fn, gl_syms))
+                    for jm, jp in jar_files:
+                        jv = get_jar_lwjgl_version(jp)
+                        if not jv or jv[:2] != (3, 3) or not jar_has_pojav_glfw(jp):
+                            continue
+                        j_off, j_max = get_all_jar_glcap_offsets(jp)
+                        j_sys = get_required_core_jni_syms(jp) & cur_core_syms
+                        for dk, dpath, cp, gp in valid_sos:
+                            so_fn, _ = get_all_so_glcap_offsets(gp)
+                            ev = evaluate_glcap_full(j_off, j_max, so_fn)
+                            sys_miss = len([s for s in j_sys if s not in list_defined_jni_symbols(cp)])
+                            audit_rows.append(f"  PASS2 {repo}/{aname}:{dk} + {jm} (v{jv}) | sysMiss={sys_miss} | {fmt_full_summary(ev)}")
+                            if ev["ok"] and sys_miss == 0:
+                                for fn in os.listdir(LWJGL_DIR):
+                                    if fn.lower().endswith(".jar"):
+                                        os.remove(os.path.join(LWJGL_DIR, fn))
+                                shutil.copyfile(jp, cur_jar)
+                                copied = replace_jni_lwjgl_sos(dpath)
+                                generate_bridge_c([cur_jar])
+                                print(f"[OK] PASS2 ALIGNED 3.3.x PAIR v{jv} from {repo}/{aname}:{dk} + {jm}! Replaced jar +: {', '.join(copied)}")
                                 return
-                        sha_pair = (ev["actual_core_sha1"], ev["actual_gl_sha1"])
-                        if not ev["missing_sys"] and sha_pair not in seen_so_shas and len(maven_so_targets) < 4:
-                            seen_so_shas.add(sha_pair)
-                            maven_so_targets.append((label, out_dir, core_p, gl_p))
+                    if jar_files:
+                        audit_rows.append(f"  INFO  {aname} lwjgl jars: {', '.join(n for n, _ in jar_files[:6])}")
 
-                    for j_label, j_out in jar_files:
-                        j_off, j_total = get_all_jar_glcap_offsets(j_out)
-                        j_sha = read_jar_arm64_sha1s(j_out)
-                        j_ver = get_jar_lwjgl_version(j_out)
-                        is_full = jar_has_pojav_glfw(j_out)
-                        j_sys = get_required_core_jni_syms(j_out) & list_defined_jni_symbols(cur_core) if is_full else cur_exported_sys
-                        for s_label, out_dir, core_p, gl_p in so_dirs:
-                            ev = evaluate_lwjgl_pair(j_off, j_total, j_sha, j_sys, core_p, gl_p)
-                            audit_rows.append(
-                                f"  PASS2 {s_label} + {j_label} (v{j_ver}, fullJar={is_full}) | "
-                                f"full={ev['matched']}/{ev['matched'] + len(ev['mismatched'])} "
-                                f"mis={len(ev['mismatched'])} sysMiss={len(ev['missing_sys'])} "
-                                f"inBounds={ev['in_bounds']} | shifts={fmt_first_shifts(ev['mismatched'])}"
-                            )
-                            if not ev["aligned"]:
-                                continue
-                            if is_full and (not j_ver or j_ver[:2] == (3, 3)):
-                                score = (1 if ev["sha1_exact"] else 0, ev["matched"])
-                                if best_full_pair is None or score > best_full_pair[0]:
-                                    best_full_pair = (score, f"{s_label} + {j_label}", j_out, out_dir, j_ver, ev)
-                            elif not is_full:
-                                link_miss = verify_opengl_patch_links(cur_jar, j_out)
-                                if not link_miss:
-                                    score = (1 if ev["sha1_exact"] else 0, ev["matched"])
-                                    if best_split_pair is None or score > best_split_pair[0]:
-                                        best_split_pair = (score, f"{s_label} + {j_label}", j_out, out_dir, j_ver, ev)
-                                else:
-                                    audit_rows.append(f"    -> LINK_MISS ({len(link_miss)}): {', '.join(link_miss[:6])}")
+        # PASS3: Pure-Java org.lwjgl:lwjgl-opengl from Maven Central vs Android ARM64 .so (NEVER copy Maven .so!)
+        targets = [("Pojav-current", None, cur_core, cur_gl, 0, cur_so_fn, cur_gl_syms)] + [c for c in so_cands if c[4] == 0]
+        maven_jars = {}
+        for ver in MAVEN_OPENGL_33_VERS + MAVEN_OPENGL_AUDIT_ONLY:
+            mj = os.path.join(work, f"lwjgl-opengl-{ver}.jar")
+            url = f"https://repo1.maven.org/maven2/org/lwjgl/lwjgl-opengl/{ver}/lwjgl-opengl-{ver}.jar"
+            try:
+                download(url, mj)
+                moff, mmax = get_all_jar_glcap_offsets(mj)
+                maven_jars[ver] = (mj, moff, mmax)
+            except Exception as e:
+                audit_rows.append(f"  PASS3 maven {ver} download_fail={e}")
+
+        for ver in MAVEN_OPENGL_33_VERS:
+            if ver not in maven_jars:
+                continue
+            mj, moff, mmax = maven_jars[ver]
+            for label, dpath, cp, gp, _, so_fn, gl_syms in targets:
+                ev = evaluate_glcap_full(moff, mmax, so_fn)
+                status = ""
+                if ev["ok"]:
+                    patched_tmp = os.path.join(work, f"patched_{ver}.jar")
+                    patch_jar_opengl_classes(cur_jar, mj, patched_tmp)
+                    link_ok, link_msg = verify_opengl_patch_links(patched_tmp, gl_syms)
+                    status = f" | {link_msg}"
+                    audit_rows.append(f"  PASS3 maven={ver} vs {label} | {fmt_full_summary(ev)}{status}")
+                    if link_ok:
+                        if dpath is not None:
+                            replace_jni_lwjgl_sos(dpath)
+                        shutil.copyfile(patched_tmp, cur_jar)
+                        v_off, v_max = get_all_jar_glcap_offsets(cur_jar)
+                        v_so, v_syms = get_all_so_glcap_offsets(cur_gl)
+                        v_ev = evaluate_glcap_full(v_off, v_max, v_so)
+                        v_ok, v_msg = verify_opengl_patch_links(cur_jar, v_syms)
+                        print(f"[OK] PASS3 PATCHED org/lwjgl/opengl/*.class from Maven {ver} for {label}! Verify: {fmt_full_summary(v_ev)} | {v_msg}")
+                        if not (v_ev["ok"] and v_ok):
+                            sys.exit(1)
+                        return
+                else:
+                    audit_rows.append(f"  PASS3 maven={ver} vs {label} | {fmt_full_summary(ev)}")
+
+        for ver in MAVEN_OPENGL_AUDIT_ONLY:
+            if ver in maven_jars:
+                _, moff, mmax = maven_jars[ver]
+                for label, _, _, _, _, so_fn, _ in so_cands[:2]:
+                    ev = evaluate_glcap_full(moff, mmax, so_fn)
+                    audit_rows.append(f"  AUDIT-ONLY maven={ver} vs {label} | {fmt_full_summary(ev)}")
 
         print("[INFO] LWJGL3 alignment audit:")
         for row in audit_rows:
             print(row)
 
-        if best_so_only is not None:
-            _, label, out_dir, ev = best_so_only
-            copied = replace_jni_lwjgl_sos(out_dir)
-            print(f"[OK] PASS1 FULL-TABLE ALIGNED ({ev['matched']} matched, 0 mis) from {label}! Replaced: {', '.join(copied)}")
-            return
-
-        if best_full_pair is not None:
-            _, label, j_out, out_dir, ver, ev = best_full_pair
-            for fn in os.listdir(LWJGL_DIR):
-                if fn.lower().endswith(".jar"):
-                    os.remove(os.path.join(LWJGL_DIR, fn))
-            dst_jar = os.path.join(LWJGL_DIR, "lwjgl-glfw-classes.jar")
-            shutil.copyfile(j_out, dst_jar)
-            copied = replace_jni_lwjgl_sos(out_dir)
-            generate_bridge_c([dst_jar])
-            print(f"[OK] PASS2 FULL-PAIR MATCH v{ver} ({ev['matched']} matched, 0 mis) from {label}! Replaced jar +: {', '.join(copied)}")
-            return
-
-        if best_split_pair is not None:
-            _, label, j_out, out_dir, ver, ev = best_split_pair
-            replaced = patch_jar_opengl_classes(cur_jar, j_out)
-            copied = replace_jni_lwjgl_sos(out_dir)
-            print(f"[OK] PASS2 SPLIT-JAR MATCH v{ver} ({ev['matched']} matched, 0 mis) from {label}! Patched {replaced} opengl classes +: {', '.join(copied)}")
-            return
-
-        print("[INFO] PASS3: Checking pure-Java org.lwjgl:lwjgl-opengl classes from Maven Central against Android ARM64 liblwjgl_opengl.so...")
-        cached_so_maps = []
-        for s_label, out_dir, core_p, gl_p in maven_so_targets:
-            so_map, max_off = get_all_so_glcap_offsets(gl_p)
-            cached_so_maps.append((s_label, out_dir, core_p, gl_p, so_map, max_off))
-
-        for ver in MAVEN_OPENGL_CANDIDATES + MAVEN_OPENGL_AUDIT_ONLY:
-            audit_only = ver in MAVEN_OPENGL_AUDIT_ONLY
-            m_jar = os.path.join(work, f"lwjgl-opengl-{ver}.jar")
-            url = MAVEN_LWJGL_OPENGL_URL.format(ver=ver)
-            try:
-                download(url, m_jar)
-            except Exception as e:
-                print(f"  PASS3 maven:{ver} download failed: {e}")
-                continue
-            j_off, j_total = get_all_jar_glcap_offsets(m_jar)
-            for s_label, out_dir, core_p, gl_p, so_map, max_off in cached_so_maps:
-                cmp_res = compare_glcap_tables(j_off, j_total, so_map, max_off)
-                print(
-                    f"  PASS3 maven:{ver} vs {s_label} | fields={j_total} maxSoSlot={cmp_res['max_so_slot']} "
-                    f"full={cmp_res['matched']}/{cmp_res['matched'] + len(cmp_res['mismatched'])} "
-                    f"anchor={cmp_res['anchor_match']}/{len(GL_CAP_CHECKS)} inBounds={cmp_res['in_bounds']} "
-                    f"bindEXT={fmt_off(j_off.get('glBindFramebufferEXT'))}/{fmt_off(cmp_res['anchor_offsets'].get('glBindFramebufferEXT'))} | "
-                    f"shifts={fmt_first_shifts(cmp_res['mismatched'])}"
-                )
-                if (
-                    not audit_only
-                    and cmp_res["matched"] >= 500
-                    and not cmp_res["mismatched"]
-                    and cmp_res["anchor_match"] >= 6
-                    and cmp_res["anchor_mis"] == 0
-                    and cmp_res["in_bounds"]
-                ):
-                    link_miss = verify_opengl_patch_links(cur_jar, m_jar)
-                    if link_miss:
-                        print(f"    -> PASS3 LINK_MISS ({len(link_miss)}): {', '.join(link_miss[:8])}")
-                        continue
-                    replaced = patch_jar_opengl_classes(cur_jar, m_jar)
-                    if out_dir is not None:
-                        copied = replace_jni_lwjgl_sos(out_dir)
-                        print(f"[OK] PASS3 MAVEN-JAVA MATCH {ver} vs {s_label} ({cmp_res['matched']} matched, 0 mis)! Patched {replaced} classes +: {', '.join(copied)}")
-                    else:
-                        print(f"[OK] PASS3 MAVEN-JAVA MATCH {ver} vs {s_label} ({cmp_res['matched']} matched, 0 mis)! Patched {replaced} pure-Java opengl classes (kept Pojav Android .so)")
-                    post_off, post_tot = get_all_jar_glcap_offsets(cur_jar)
-                    post_cmp = compare_glcap_tables(post_off, post_tot, so_map, max_off)
-                    if post_cmp["mismatched"] or post_cmp["anchor_mis"] or not post_cmp["in_bounds"]:
-                        print(f"[ERROR] Post-patch verification failed! shifts={fmt_first_shifts(post_cmp['mismatched'])}")
-                        sys.exit(1)
-                    print(f"[OK] Post-patch verification passed: {post_cmp['matched']}/{post_cmp['matched']} slots match 100%.")
-                    return
-
-    print("[ERROR] No aligned LWJGL3 jar + liblwjgl*.so pair found across Android launcher APKs or Maven Central pure-Java classes!")
+    print("[ERROR] No fully aligned LWJGL3 pair or safe pure-Java opengl patch found!")
     sys.exit(1)
 
 
