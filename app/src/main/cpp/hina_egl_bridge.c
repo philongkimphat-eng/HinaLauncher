@@ -70,6 +70,8 @@ static int g_cur_send_logs = 0;
 static int g_cur_pump_logs = 0;
 static int g_win_attr_logs = 0;
 static int g_gl_probe_mask = 0;
+static int g_diag_tex_logs = 0;
+static int g_diag_f120_done = 0;
 
 static volatile float g_logic_w = 0.0f;
 static volatile float g_logic_h = 0.0f;
@@ -650,6 +652,116 @@ static void hina_glCompileShader(unsigned int shader) {
     }
 }
 
+
+/* ===== Diagnostic hooks: [DIAG-TEX] & [DIAG-F120] cho opsu! (GL4ES) ===== */
+typedef void (*glGetIntegerv_fn)(unsigned int pname, int *params);
+typedef void (*glGetBooleanv_fn)(unsigned int pname, unsigned char *params);
+typedef void (*glGetFloatv_fn)(unsigned int pname, float *params);
+typedef unsigned char (*glIsEnabled_fn)(unsigned int cap);
+typedef unsigned char (*glIsTexture_fn)(unsigned int texture);
+typedef void (*glGetTexLevelParameteriv_fn)(unsigned int target, int level, unsigned int pname, int *params);
+typedef void (*glGetTexParameteriv_fn)(unsigned int target, unsigned int pname, int *params);
+typedef void (*glGetTexEnviv_fn)(unsigned int target, unsigned int pname, int *params);
+typedef void (*glGetTexImage_fn)(unsigned int target, int level, unsigned int format, unsigned int type, void *pixels);
+typedef void (*glPixelStorei_fn)(unsigned int pname, int param);
+typedef void (*glReadPixels_fn)(int x, int y, int width, int height, unsigned int format, unsigned int type, void *pixels);
+
+static int diag_tex_format_info(unsigned int fmt, int *bpp, int *r_off, int *g_off, int *b_off, int *a_off) {
+    switch (fmt) {
+        case 0x1908u: /* GL_RGBA */
+            *bpp = 4; *r_off = 0; *g_off = 1; *b_off = 2; *a_off = 3; return 1;
+        case 0x80E1u: /* GL_BGRA */
+            *bpp = 4; *r_off = 2; *g_off = 1; *b_off = 0; *a_off = 3; return 1;
+        case 0x190Au: /* GL_LUMINANCE_ALPHA */
+            *bpp = 2; *r_off = 0; *g_off = 0; *b_off = 0; *a_off = 1; return 1;
+        case 0x1906u: /* GL_ALPHA */
+            *bpp = 1; *r_off = -1; *g_off = -1; *b_off = -1; *a_off = 0; return 1;
+        case 0x1907u: /* GL_RGB */
+            *bpp = 3; *r_off = 0; *g_off = 1; *b_off = 2; *a_off = -1; return 1;
+        case 0x1909u: /* GL_LUMINANCE */
+            *bpp = 1; *r_off = 0; *g_off = 0; *b_off = 0; *a_off = -1; return 1;
+        default:
+            return 0;
+    }
+}
+
+static void hina_glTexImage2D(
+    unsigned int target, int level, int internalformat,
+    int width, int height, int border,
+    unsigned int format, unsigned int type, const void *pixels
+) {
+    static tex_img2d_fn real_fn = NULL;
+    if (!real_fn) real_fn = (tex_img2d_fn)hina_get_raw_gl_proc("glTexImage2D");
+    if (!real_fn) return;
+
+    int should_log = 0;
+    int hit_idx = 0;
+    if (!want_gles3() && target == 0x0DE1u /* GL_TEXTURE_2D */ && level == 0 && hina_is_opsu_cwd()) {
+        int cur = __sync_fetch_and_add(&g_diag_tex_logs, 1);
+        if (cur < 40) {
+            should_log = 1;
+            hit_idx = cur + 1;
+        }
+    }
+
+    int tex_id = -1, unpack_buf = 0, align = 4, row_len = 0, skip_rows = 0, skip_pix = 0;
+    int r0 = -1, g0 = -1, b0 = -1, a0 = -1, a_mid = -1;
+    int peek_ok = 0;
+    glGetError_fn fn_err = NULL;
+
+    if (should_log) {
+        void *glDl = hina_get_gl_dl();
+        glGetIntegerv_fn fn_gi = glDl ? (glGetIntegerv_fn)dlsym(glDl, "glGetIntegerv") : NULL;
+        fn_err = glDl ? (glGetError_fn)dlsym(glDl, "glGetError") : NULL;
+        if (fn_gi) {
+            fn_gi(0x8069u /* GL_TEXTURE_BINDING_2D */, &tex_id);
+            fn_gi(0x88EFu /* GL_PIXEL_UNPACK_BUFFER_BINDING */, &unpack_buf);
+            fn_gi(0x0CF5u /* GL_UNPACK_ALIGNMENT */, &align);
+            fn_gi(0x0CF2u /* GL_UNPACK_ROW_LENGTH */, &row_len);
+            fn_gi(0x0CF3u /* GL_UNPACK_SKIP_ROWS */, &skip_rows);
+            fn_gi(0x0CF4u /* GL_UNPACK_SKIP_PIXELS */, &skip_pix);
+        }
+        if (align != 1 && align != 2 && align != 4 && align != 8) align = 4;
+
+        int bpp = 0, ro = -1, go = -1, bo = -1, ao = -1;
+        if (pixels != NULL && unpack_buf == 0 && skip_rows == 0 && skip_pix == 0 &&
+            width > 0 && height > 0 && type == 0x1401u /* GL_UNSIGNED_BYTE */ &&
+            diag_tex_format_info(format, &bpp, &ro, &go, &bo, &ao)) {
+            const unsigned char *p = (const unsigned char *)pixels;
+            r0 = (ro >= 0) ? (int)p[ro] : -1;
+            g0 = (go >= 0) ? (int)p[go] : -1;
+            b0 = (bo >= 0) ? (int)p[bo] : -1;
+            a0 = (ao >= 0) ? (int)p[ao] : -1;
+
+            size_t rw = (row_len > 0) ? (size_t)row_len : (size_t)width;
+            size_t row_bytes = rw * (size_t)bpp;
+            if (align > 1) {
+                size_t am = (size_t)(align - 1);
+                row_bytes = (row_bytes + am) & ~am;
+            }
+            if (ao >= 0 && row_bytes > 0) {
+                size_t mx = (size_t)(width / 2);
+                size_t my = (size_t)(height / 2);
+                size_t off = my * row_bytes + mx * (size_t)bpp + (size_t)ao;
+                a_mid = (int)p[off];
+            }
+            peek_ok = 1;
+        }
+    }
+
+    real_fn(target, level, internalformat, width, height, border, format, type, pixels);
+
+    if (should_log) {
+        unsigned int err = fn_err ? fn_err() : 0u;
+        char msg[320];
+        snprintf(msg, sizeof(msg),
+            "[DIAG-TEX #%d] tex=%d lvl=%d ifmt=0x%x %dx%d fmt=0x%x type=0x%x ptr=%p pbo=%d peek=%d rgba0=(%d,%d,%d,%d) aMid=%d err=0x%x",
+            hit_idx, tex_id, level, internalformat, width, height, format, type,
+            pixels, unpack_buf, peek_ok, r0, g0, b0, a0, a_mid, err);
+        hina_log_line(msg);
+    }
+}
+
 static void hina_glDeleteShader(unsigned int shader) {
     static glDeleteShader_fn real_del = NULL;
     if (!real_del) real_del = (glDeleteShader_fn)hina_get_raw_gl_proc("glDeleteShader");
@@ -841,6 +953,10 @@ void *hina_get_proc_address(const char *name) {
         if (strcmp(name, "glCompileShader") == 0) { log_gpa(name, (void *)hina_glCompileShader); return (void *)hina_glCompileShader; }
         if (strcmp(name, "glDeleteShader") == 0) { log_gpa(name, (void *)hina_glDeleteShader); return (void *)hina_glDeleteShader; }
     } else {
+        if (strcmp(name, "glTexImage2D") == 0) {
+            void *raw = hina_get_raw_gl_proc(name);
+            if (raw) { log_gpa(name, (void *)hina_glTexImage2D); return (void *)hina_glTexImage2D; }
+        }
         if (strcmp(name, "glGenFramebuffers") == 0) {
             void *raw = hina_get_raw_gl_proc(name);
             log_fbo_resolve(name, raw);
@@ -1291,22 +1407,29 @@ static void probe_gl_state_on_frame(int frameNo) {
 
     void *glDl = hina_get_gl_dl();
     if (!glDl) return;
-    typedef unsigned char (*glIsEnabled_fn)(unsigned int);
-    typedef void (*glGetIntegerv_fn)(unsigned int, int *);
-    typedef void (*glGetFloatv_fn)(unsigned int, float *);
     glIsEnabled_fn fn_en = (glIsEnabled_fn)dlsym(glDl, "glIsEnabled");
     glGetIntegerv_fn fn_gi = (glGetIntegerv_fn)dlsym(glDl, "glGetIntegerv");
+    glGetBooleanv_fn fn_gb = (glGetBooleanv_fn)dlsym(glDl, "glGetBooleanv");
     glGetFloatv_fn fn_gf = (glGetFloatv_fn)dlsym(glDl, "glGetFloatv");
+    glGetError_fn fn_err = (glGetError_fn)dlsym(glDl, "glGetError");
     if (!fn_en || !fn_gi || !fn_gf) return;
 
-    int vp[4] = {0}, sc[4] = {0}, mask[4] = {0};
+    void *glesDl = dlopen("libGLESv2.so", RTLD_LAZY);
+    glGetError_fn fn_es_err = glesDl ? (glGetError_fn)dlsym(glesDl, "glGetError") : NULL;
+    unsigned int err_gl = fn_err ? fn_err() : 0u;
+    unsigned int err_es = fn_es_err ? fn_es_err() : 0u;
+
+    int vp[4] = {0}, sc[4] = {0};
+    unsigned char bmask[4] = {0};
     int b_sr = 0, b_dr = 0, b_sa = 0, b_da = 0, b_er = 0, b_ea = 0;
     int fbo = 0, tex = 0, prog = 0, atex = 0, afunc = 0;
     float cc[4] = {0}, curc[4] = {0}, proj[16] = {0}, mv[16] = {0}, aref = 0.0f;
 
     fn_gi(0x0BA2u, vp);
     fn_gi(0x0C10u, sc);
-    fn_gi(0x0C23u, mask);
+    if (fn_gb) {
+        fn_gb(0x0C23u, bmask);
+    }
     fn_gi(0x80C9u, &b_sr);
     fn_gi(0x80C8u, &b_dr);
     fn_gi(0x80CBu, &b_sa);
@@ -1331,10 +1454,11 @@ static void probe_gl_state_on_frame(int frameNo) {
     hina_log_line(msg);
 
     snprintf(msg, sizeof(msg),
-        "[GL-STATE f=%d] EN blend=%d alpha=%d tex2d=%d scis=%d depth=%d cull=%d mask=%d%d%d%d",
+        "[GL-STATE f=%d] EN blend=%d alpha=%d tex2d=%d scis=%d depth=%d cull=%d mask=%d%d%d%d errGL=0x%x errES=0x%x",
         frameNo,
         fn_en(0x0BE2u), fn_en(0x0BC0u), fn_en(0x0DE1u), fn_en(0x0C11u), fn_en(0x0B71u), fn_en(0x0B44u),
-        mask[0], mask[1], mask[2], mask[3]);
+        (int)(bmask[0] != 0), (int)(bmask[1] != 0), (int)(bmask[2] != 0), (int)(bmask[3] != 0),
+        err_gl, err_es);
     hina_log_line(msg);
 
     snprintf(msg, sizeof(msg),
@@ -1362,6 +1486,236 @@ static void probe_gl_state_on_frame(int frameNo) {
     }
 }
 
+
+static void diag_inspect_bound_tex(
+    void *glDl, int tex_id, const char *tag, int prev_fbo, int pack_buf,
+    glGetTexLevelParameteriv_fn fn_gtl, glGetTexParameteriv_fn fn_gtp,
+    glGetTexImage_fn fn_gti, glPixelStorei_fn fn_ps,
+    glReadPixels_fn fn_rp, glGetError_fn fn_err
+) {
+    int tw = 0, th = 0, ifmt = 0;
+    int min_f = 0, mag_f = 0, wrap_s = 0, wrap_t = 0;
+    if (fn_gtp) {
+        fn_gtp(0x0DE1u, 0x2801u /* GL_TEXTURE_MIN_FILTER */, &min_f);
+        fn_gtp(0x0DE1u, 0x2800u /* GL_TEXTURE_MAG_FILTER */, &mag_f);
+        fn_gtp(0x0DE1u, 0x2802u /* GL_TEXTURE_WRAP_S */, &wrap_s);
+        fn_gtp(0x0DE1u, 0x2803u /* GL_TEXTURE_WRAP_T */, &wrap_t);
+    }
+    if (fn_gtl) {
+        fn_gtl(0x0DE1u, 0, 0x1000u /* GL_TEXTURE_WIDTH */, &tw);
+        fn_gtl(0x0DE1u, 0, 0x1001u /* GL_TEXTURE_HEIGHT */, &th);
+        fn_gtl(0x0DE1u, 0, 0x1003u /* GL_TEXTURE_INTERNAL_FORMAT */, &ifmt);
+    }
+
+    char msg[384];
+    snprintf(msg, sizeof(msg),
+        "[DIAG-F120-%s] texId=%d %dx%d ifmt=0x%x minF=0x%x magF=0x%x wrap=(0x%x,0x%x)",
+        tag, tex_id, tw, th, ifmt, min_f, mag_f, wrap_s, wrap_t);
+    hina_log_line(msg);
+
+    if (tw <= 0 || th <= 0) return;
+
+    int gti_ok = 0;
+    int gti_all_zero = 1;
+    if (fn_gti && fn_ps && pack_buf == 0 && tw <= 1024 && th <= 1024) {
+        size_t total_px = (size_t)tw * (size_t)th;
+        size_t bytes = total_px * 4u;
+        unsigned char *buf = (unsigned char *)calloc(1, bytes);
+        if (buf) {
+            if (fn_err) (void)fn_err();
+            fn_ps(0x0D05u /* GL_PACK_ALIGNMENT */, 1);
+            fn_gti(0x0DE1u, 0, 0x1908u /* GL_RGBA */, 0x1401u /* GL_UNSIGNED_BYTE */, buf);
+            unsigned int err = fn_err ? fn_err() : 0u;
+            if (err == 0u) {
+                int a_min = 255, a_max = 0;
+                size_t zero_a = 0, nonzero_rgb = 0;
+                for (size_t i = 0; i < total_px; i++) {
+                    unsigned char r = buf[i * 4 + 0];
+                    unsigned char g = buf[i * 4 + 1];
+                    unsigned char b = buf[i * 4 + 2];
+                    unsigned char a = buf[i * 4 + 3];
+                    if (r || g || b || a) gti_all_zero = 0;
+                    if (r || g || b) nonzero_rgb++;
+                    if (a == 0) zero_a++;
+                    if ((int)a < a_min) a_min = (int)a;
+                    if ((int)a > a_max) a_max = (int)a;
+                }
+                size_t mid_i = ((size_t)(th / 2) * (size_t)tw + (size_t)(tw / 2)) * 4u;
+                snprintf(msg, sizeof(msg),
+                    "[DIAG-F120-%s-GTI] texId=%d rgba0=(%u,%u,%u,%u) rgbaMid=(%u,%u,%u,%u) aMin=%d aMax=%d zeroA=%zu/%zu nzRGB=%zu",
+                    tag, tex_id,
+                    buf[0], buf[1], buf[2], buf[3],
+                    buf[mid_i + 0], buf[mid_i + 1], buf[mid_i + 2], buf[mid_i + 3],
+                    a_min, a_max, zero_a, total_px, nonzero_rgb);
+                hina_log_line(msg);
+                gti_ok = 1;
+            } else {
+                snprintf(msg, sizeof(msg),
+                    "[DIAG-F120-%s-GTI] texId=%d glGetTexImage err=0x%x",
+                    tag, tex_id, err);
+                hina_log_line(msg);
+            }
+            free(buf);
+        }
+    }
+
+    if ((!gti_ok || gti_all_zero) && fn_rp && fn_ps && pack_buf == 0) {
+        gen_fb_fn fn_genfb = (gen_fb_fn)dlsym(glDl, "glGenFramebuffers");
+        bind_fb_fn fn_bindfb = (bind_fb_fn)dlsym(glDl, "glBindFramebuffer");
+        fb_tex2d_fn fn_fbtex = (fb_tex2d_fn)dlsym(glDl, "glFramebufferTexture2D");
+        check_fb_fn fn_chkfb = (check_fb_fn)dlsym(glDl, "glCheckFramebufferStatus");
+        del_fb_fn fn_delfb = (del_fb_fn)dlsym(glDl, "glDeleteFramebuffers");
+        if (fn_genfb && fn_bindfb && fn_fbtex && fn_chkfb && fn_delfb) {
+            unsigned int tmp_fbo = 0;
+            fn_genfb(1, &tmp_fbo);
+            if (tmp_fbo != 0) {
+                fn_bindfb(0x8D40u /* GL_FRAMEBUFFER */, tmp_fbo);
+                fn_fbtex(0x8D40u, 0x8CE0u /* GL_COLOR_ATTACHMENT0 */, 0x0DE1u, (unsigned int)tex_id, 0);
+                unsigned int st = fn_chkfb(0x8D40u);
+                if (st == 0x8CD5u /* GL_FRAMEBUFFER_COMPLETE */) {
+                    unsigned char p0[4] = {0}, pm[4] = {0}, pe[4] = {0};
+                    fn_ps(0x0D05u, 1);
+                    fn_rp(0, 0, 1, 1, 0x1908u, 0x1401u, p0);
+                    fn_rp(tw / 2, th / 2, 1, 1, 0x1908u, 0x1401u, pm);
+                    fn_rp(tw - 1, th - 1, 1, 1, 0x1908u, 0x1401u, pe);
+                    unsigned int err = fn_err ? fn_err() : 0u;
+                    snprintf(msg, sizeof(msg),
+                        "[DIAG-F120-%s-FBO] texId=%d rgba0=(%u,%u,%u,%u) rgbaMid=(%u,%u,%u,%u) rgbaEnd=(%u,%u,%u,%u) err=0x%x",
+                        tag, tex_id,
+                        p0[0], p0[1], p0[2], p0[3],
+                        pm[0], pm[1], pm[2], pm[3],
+                        pe[0], pe[1], pe[2], pe[3], err);
+                    hina_log_line(msg);
+                } else {
+                    snprintf(msg, sizeof(msg),
+                        "[DIAG-F120-%s-FBO] texId=%d incomplete status=0x%x",
+                        tag, tex_id, st);
+                    hina_log_line(msg);
+                }
+                fn_bindfb(0x8D40u, (unsigned int)prev_fbo);
+                fn_delfb(1, &tmp_fbo);
+            }
+        }
+    }
+}
+
+static void diag_frame_120(int frameNo) {
+    if (frameNo != 120) return;
+    if (want_gles3() || !hina_is_opsu_cwd()) return;
+    if (!__sync_bool_compare_and_swap(&g_diag_f120_done, 0, 1)) return;
+
+    void *glDl = hina_get_gl_dl();
+    if (!glDl) return;
+
+    glIsEnabled_fn fn_en = (glIsEnabled_fn)dlsym(glDl, "glIsEnabled");
+    glGetIntegerv_fn fn_gi = (glGetIntegerv_fn)dlsym(glDl, "glGetIntegerv");
+    glGetBooleanv_fn fn_gb = (glGetBooleanv_fn)dlsym(glDl, "glGetBooleanv");
+    glGetFloatv_fn fn_gf = (glGetFloatv_fn)dlsym(glDl, "glGetFloatv");
+    glGetTexLevelParameteriv_fn fn_gtl = (glGetTexLevelParameteriv_fn)dlsym(glDl, "glGetTexLevelParameteriv");
+    glGetTexParameteriv_fn fn_gtp = (glGetTexParameteriv_fn)dlsym(glDl, "glGetTexParameteriv");
+    glGetTexEnviv_fn fn_gte = (glGetTexEnviv_fn)dlsym(glDl, "glGetTexEnviv");
+    glGetTexImage_fn fn_gti = (glGetTexImage_fn)dlsym(glDl, "glGetTexImage");
+    glPixelStorei_fn fn_ps = (glPixelStorei_fn)dlsym(glDl, "glPixelStorei");
+    glReadPixels_fn fn_rp = (glReadPixels_fn)dlsym(glDl, "glReadPixels");
+    glIsTexture_fn fn_istex = (glIsTexture_fn)dlsym(glDl, "glIsTexture");
+    bind_tex_fn fn_bindtex = (bind_tex_fn)dlsym(glDl, "glBindTexture");
+    glGetError_fn fn_err = (glGetError_fn)dlsym(glDl, "glGetError");
+    if (!fn_en || !fn_gi) return;
+
+    void *glesDl = dlopen("libGLESv2.so", RTLD_LAZY);
+    glGetError_fn fn_es_err = glesDl ? (glGetError_fn)dlsym(glesDl, "glGetError") : NULL;
+    unsigned int err_gl = fn_err ? fn_err() : 0u;
+    unsigned int err_es = fn_es_err ? fn_es_err() : 0u;
+
+    int prev_fbo = 0, prev_tex = 0, prog = 0, atex = 0, tex_env = 0, pack_buf = 0, prev_pack = 4;
+    int b_sr = 0, b_dr = 0, b_sa = 0, b_da = 0, b_er = 0, b_ea = 0, afunc = 0;
+    int vp[4] = {0}, sc[4] = {0};
+    unsigned char bmask[4] = {0};
+    float cc[4] = {0}, curc[4] = {0}, aref = 0.0f;
+
+    fn_gi(0x8CA6u /* GL_FRAMEBUFFER_BINDING */, &prev_fbo);
+    fn_gi(0x8069u /* GL_TEXTURE_BINDING_2D */, &prev_tex);
+    fn_gi(0x8B8Du /* GL_CURRENT_PROGRAM */, &prog);
+    fn_gi(0x84E0u /* GL_ACTIVE_TEXTURE */, &atex);
+    fn_gi(0x88EDu /* GL_PIXEL_PACK_BUFFER_BINDING */, &pack_buf);
+    fn_gi(0x0D05u /* GL_PACK_ALIGNMENT */, &prev_pack);
+    fn_gi(0x0BA2u /* GL_VIEWPORT */, vp);
+    fn_gi(0x0C10u /* GL_SCISSOR_BOX */, sc);
+    fn_gi(0x80C9u, &b_sr);
+    fn_gi(0x80C8u, &b_dr);
+    fn_gi(0x80CBu, &b_sa);
+    fn_gi(0x80CAu, &b_da);
+    fn_gi(0x8009u, &b_er);
+    fn_gi(0x883Du, &b_ea);
+    fn_gi(0x0BC1u, &afunc);
+    if (fn_gb) fn_gb(0x0C23u /* GL_COLOR_WRITEMASK */, bmask);
+    if (fn_gte) fn_gte(0x2300u /* GL_TEXTURE_ENV */, 0x2200u /* GL_TEXTURE_ENV_MODE */, &tex_env);
+    if (fn_gf) {
+        fn_gf(0x0BC2u, &aref);
+        fn_gf(0x0C22u, cc);
+        fn_gf(0x0B00u, curc);
+    }
+
+    char msg[384];
+    snprintf(msg, sizeof(msg),
+        "[DIAG-F120] blend=%d alpha=%d tex2d=%d scis=%d depth=%d cull=%d texId=%d fbo=%d prog=%d atex=0x%x texEnv=0x%x mask=%d%d%d%d errGL=0x%x errES=0x%x texHookHits=%d",
+        fn_en(0x0BE2u), fn_en(0x0BC0u), fn_en(0x0DE1u), fn_en(0x0C11u), fn_en(0x0B71u), fn_en(0x0B44u),
+        prev_tex, prev_fbo, prog, atex, tex_env,
+        (int)(bmask[0] != 0), (int)(bmask[1] != 0), (int)(bmask[2] != 0), (int)(bmask[3] != 0),
+        err_gl, err_es, g_diag_tex_logs);
+    hina_log_line(msg);
+
+    snprintf(msg, sizeof(msg),
+        "[DIAG-F120] vp=(%d,%d,%d,%d) sc=(%d,%d,%d,%d) srcRGB=0x%x dstRGB=0x%x srcA=0x%x dstA=0x%x eqRGB=0x%x eqA=0x%x afunc=0x%x aref=%.2f cc=(%.2f,%.2f,%.2f,%.2f) col=(%.2f,%.2f,%.2f,%.2f)",
+        vp[0], vp[1], vp[2], vp[3], sc[0], sc[1], sc[2], sc[3],
+        b_sr, b_dr, b_sa, b_da, b_er, b_ea, afunc, aref,
+        cc[0], cc[1], cc[2], cc[3], curc[0], curc[1], curc[2], curc[3]);
+    hina_log_line(msg);
+
+    if (fn_rp && fn_ps && pack_buf == 0 && g_width >= 8 && g_height >= 8) {
+        unsigned char c0[4] = {0}, c1[4] = {0}, c2[4] = {0}, c3[4] = {0}, c4[4] = {0};
+        fn_ps(0x0D05u, 1);
+        fn_rp(2, 2, 1, 1, 0x1908u, 0x1401u, c0);
+        fn_rp(g_width / 4, g_height / 4, 1, 1, 0x1908u, 0x1401u, c1);
+        fn_rp(g_width / 2, g_height / 2, 1, 1, 0x1908u, 0x1401u, c2);
+        fn_rp((g_width * 3) / 4, g_height / 4, 1, 1, 0x1908u, 0x1401u, c3);
+        fn_rp(g_width - 3, g_height - 3, 1, 1, 0x1908u, 0x1401u, c4);
+        unsigned int rp_err = fn_err ? fn_err() : 0u;
+        snprintf(msg, sizeof(msg),
+            "[DIAG-F120-FB] fbo=%d (2,2)=(%u,%u,%u,%u) (w/4,h/4)=(%u,%u,%u,%u) (mid)=(%u,%u,%u,%u) (3w/4,h/4)=(%u,%u,%u,%u) (end)=(%u,%u,%u,%u) err=0x%x",
+            prev_fbo,
+            c0[0], c0[1], c0[2], c0[3],
+            c1[0], c1[1], c1[2], c1[3],
+            c2[0], c2[1], c2[2], c2[3],
+            c3[0], c3[1], c3[2], c3[3],
+            c4[0], c4[1], c4[2], c4[3], rp_err);
+        hina_log_line(msg);
+    }
+
+    if (prev_tex > 0) {
+        diag_inspect_bound_tex(glDl, prev_tex, "CUR", prev_fbo, pack_buf, fn_gtl, fn_gtp, fn_gti, fn_ps, fn_rp, fn_err);
+    }
+
+    /* Fallback: neu glTexImage2D hook khong duoc goi qua glXGetProcAddress (LWJGL3 goi dlsym truc tiep),
+       quet toi da 16 texture hop le dau tien trong [1..128] de van co du lieu alpha(0,0). */
+    if (g_diag_tex_logs == 0 && fn_bindtex && fn_istex) {
+        int sampled = 0;
+        for (unsigned int id = 1; id <= 128 && sampled < 16; id++) {
+            if ((int)id == prev_tex) continue;
+            if (!fn_istex(id)) continue;
+            fn_bindtex(0x0DE1u, id);
+            diag_inspect_bound_tex(glDl, (int)id, "SCAN", prev_fbo, pack_buf, fn_gtl, fn_gtp, fn_gti, fn_ps, fn_rp, fn_err);
+            sampled++;
+        }
+        fn_bindtex(0x0DE1u, (unsigned int)prev_tex);
+    }
+
+    if (fn_ps && (prev_pack == 1 || prev_pack == 2 || prev_pack == 4 || prev_pack == 8)) {
+        fn_ps(0x0D05u, prev_pack);
+    }
+    if (fn_err) (void)fn_err();
+}
+
 __attribute__((visibility("default"))) void pojavSwapBuffers(void) {
     if (g_display != EGL_NO_DISPLAY && g_surface != EGL_NO_SURFACE) {
         if (__sync_bool_compare_and_swap(&g_swap_started, 0, 1)) {
@@ -1370,6 +1724,7 @@ __attribute__((visibility("default"))) void pojavSwapBuffers(void) {
             hina_log_line(msg);
         }
         probe_gl_state_on_frame(g_frame_count + 1);
+        diag_frame_120(g_frame_count + 1);
         if (eglSwapBuffers(g_display, g_surface)) {
             g_frame_count++;
             if (g_frame_count == 1) {
@@ -1412,6 +1767,8 @@ __attribute__((visibility("default"))) void pojavTerminate(void) {
     g_cur_pump_logs = 0;
     g_win_attr_logs = 0;
     g_gl_probe_mask = 0;
+    g_diag_tex_logs = 0;
+    g_diag_f120_done = 0;
     g_logic_w = 0.0f;
     g_logic_h = 0.0f;
     pthread_mutex_unlock(&g_egl_lock);
