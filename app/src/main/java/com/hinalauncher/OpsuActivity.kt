@@ -606,6 +606,19 @@ class OpsuActivity : AppCompatActivity(), SurfaceHolder.Callback {
         return out.sortedBy { if (it.name == "lwjgl-glfw-classes.jar") 0 else 1 }
     }
 
+    private fun ensureBootstrapJar(): File? {
+        return try {
+            val dir = File(filesDir, "runtimes").apply { mkdirs() }
+            val out = File(dir, "hina_bootstrap.jar")
+            assets.open("hina_bootstrap.jar").use { inp ->
+                FileOutputStream(out).use { fos -> inp.copyTo(fos) }
+            }
+            out
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     private fun inspectOpsuJar(jar: File): Triple<String, Boolean, String> {
         if (!jar.exists() || !jar.canRead()) {
             throw IllegalStateException("Không đọc được opsu.jar (exists=${jar.exists()}, canRead=${jar.canRead()})")
@@ -749,6 +762,7 @@ class OpsuActivity : AppCompatActivity(), SurfaceHolder.Callback {
         try {
             logFile.writeText("")
             File(opsuDir, ".opsu.log").delete()
+            File(opsuDir, "hina_trap.log").delete()
             tmpDir.listFiles()?.forEach { it.deleteRecursively() }
             File(opsuDir, "Natives").listFiles()
                 ?.filter { it.isFile && it.name.endsWith(".so", ignoreCase = true) }
@@ -799,7 +813,11 @@ class OpsuActivity : AppCompatActivity(), SurfaceHolder.Callback {
                 }
 
                 val runtimeJar = prepareRuntimeJar(opsuJarFile, nativeDir, openalSo)
-                val cp = (lwjglJars.map { it.absolutePath } + listOf(runtimeJar.absolutePath))
+                val bootstrapJar = ensureBootstrapJar()
+                val trapLogFile = File(opsuDir, "hina_trap.log")
+                val cp = (listOfNotNull(bootstrapJar?.absolutePath) +
+                    lwjglJars.map { it.absolutePath } +
+                    listOf(runtimeJar.absolutePath))
                     .distinct()
                     .joinToString(File.pathSeparator)
 
@@ -852,8 +870,12 @@ class OpsuActivity : AppCompatActivity(), SurfaceHolder.Callback {
                     argsList.add("-Dorg.sqlite.lib.name=${sqliteSo.name}")
                 }
                 argsList.add("-Dorg.sqlite.tmpdir=${tmpDir.absolutePath}")
+                argsList.add("-Dhina.trap.log=${trapLogFile.absolutePath}")
                 argsList.add("-cp")
                 argsList.add(cp)
+                if (bootstrapJar != null) {
+                    argsList.add("com.hinalauncher.HinaOpsuTrap")
+                }
                 argsList.add(mainClass)
 
                 appendLog("[OPSU] JVM args:\n${argsList.joinToString("\n")}")
