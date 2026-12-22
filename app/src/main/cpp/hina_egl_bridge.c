@@ -1,3 +1,4 @@
+#define _GNU_SOURCE
 #include <jni.h>
 #include <dlfcn.h>
 #include <EGL/egl.h>
@@ -11,6 +12,7 @@
 #include <string.h>
 #include <time.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 
 #ifndef EGL_OPENGL_ES3_BIT
 #define EGL_OPENGL_ES3_BIT 0x00000040
@@ -45,10 +47,39 @@ static EGLConfig g_config = NULL;
 static EGLSurface g_surface = EGL_NO_SURFACE;
 static int g_first_make_current = 0;
 static int g_frame_count = 0;
+static int g_cfg_logged = 0;
+static long g_ctx_tid = 0;
+static int g_swap_started = 0;
+static int g_gl_fb_logs = 0;
+
+static long hina_tid(void) {
+    return (long)syscall(SYS_gettid);
+}
 
 static int want_gles3(void) {
     const char *esEnv = getenv("LIBGL_ES");
     return (esEnv && esEnv[0] >= '3') ? 1 : 0;
+}
+
+static int is_raw_gl_func_name(const char *name) {
+    return (name && strncmp(name, "gl", 2) == 0 && strncmp(name, "glX", 3) != 0);
+}
+
+static void log_gl_fallback(const char *name, const char *how, void *addr) {
+    if (__sync_fetch_and_add(&g_gl_fb_logs, 1) >= 60) return;
+    Dl_info di;
+    memset(&di, 0, sizeof(di));
+    const char *fname = "";
+    if (addr && dladdr(addr, &di) && di.dli_fname) {
+        fname = di.dli_fname;
+    }
+    char msg[320];
+    if (fname[0]) {
+        snprintf(msg, sizeof(msg), "[GL-FALLBACK] %s -> %s (%s)", name, how, fname);
+    } else {
+        snprintf(msg, sizeof(msg), "[GL-FALLBACK] %s -> %s", name, how);
+    }
+    hina_log_line(msg);
 }
 
 /* ===== Shader interceptor cho MobileGlues / Minecraft 26.3 ===== */
@@ -95,12 +126,35 @@ static void *hina_get_raw_gl_proc(const char *name) {
         }
         if (s_mg_egl) {
             sym = s_mg_egl(name);
-            if (sym) return sym;
+            if (sym) {
+                log_gl_fallback(name, "glDl-eglGetProcAddress", sym);
+                return sym;
+            }
         }
     }
     void *sym = dlsym(RTLD_DEFAULT, name);
-    if (sym) return sym;
-    return (void *)eglGetProcAddress(name);
+    if (sym) {
+        if (!want_gles3() && is_raw_gl_func_name(name)) {
+            Dl_info di;
+            memset(&di, 0, sizeof(di));
+            if (dladdr(sym, &di) && di.dli_fname && strstr(di.dli_fname, "libGLES") != NULL) {
+                log_gl_fallback(name, "BLOCKED-RTLD_DEFAULT-GLES", sym);
+                return NULL;
+            }
+            log_gl_fallback(name, "RTLD_DEFAULT", sym);
+        }
+        return sym;
+    }
+    sym = (void *)eglGetProcAddress(name);
+    if (sym) {
+        if (!want_gles3() && is_raw_gl_func_name(name)) {
+            log_gl_fallback(name, "BLOCKED-eglGetProcAddress", sym);
+            return NULL;
+        }
+        log_gl_fallback(name, "eglGetProcAddress", sym);
+        return sym;
+    }
+    return NULL;
 }
 
 static void track_shader_source(unsigned int shader, const char *src) {
@@ -741,6 +795,20 @@ static int ensure_egl_surface_locked(void) {
             }
         }
         if (num == 0 || !g_config) return 0;
+
+        if (!g_cfg_logged) {
+            g_cfg_logged = 1;
+            EGLint r = 0, g = 0, b = 0, a = 0, dp = 0, st = 0;
+            eglGetConfigAttrib(g_display, g_config, EGL_RED_SIZE, &r);
+            eglGetConfigAttrib(g_display, g_config, EGL_GREEN_SIZE, &g);
+            eglGetConfigAttrib(g_display, g_config, EGL_BLUE_SIZE, &b);
+            eglGetConfigAttrib(g_display, g_config, EGL_ALPHA_SIZE, &a);
+            eglGetConfigAttrib(g_display, g_config, EGL_DEPTH_SIZE, &dp);
+            eglGetConfigAttrib(g_display, g_config, EGL_STENCIL_SIZE, &st);
+            char msg[160];
+            snprintf(msg, sizeof(msg), "[EGL] Config: R=%d G=%d B=%d A=%d D=%d S=%d (EGL %d.%d)", r, g, b, a, dp, st, maj, min);
+            hina_log_line(msg);
+        }
     }
     if (g_surface == EGL_NO_SURFACE && g_window) {
         EGLint fmt = 0;
@@ -775,6 +843,7 @@ __attribute__((visibility("default"))) void *pojavCreateContext(void *contextSrc
     pthread_mutex_lock(&g_egl_lock);
     EGLContext share = contextSrc ? (EGLContext)contextSrc : EGL_NO_CONTEXT;
     EGLContext ctx = EGL_NO_CONTEXT;
+    long tid = hina_tid();
 
     if (want_gles3()) {
         const EGLint a32[] = { EGL_CONTEXT_MAJOR_VERSION, 3, EGL_CONTEXT_MINOR_VERSION, 2, EGL_NONE };
@@ -800,7 +869,9 @@ __attribute__((visibility("default"))) void *pojavCreateContext(void *contextSrc
         const EGLint ctxAttribs2[] = { EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE };
         ctx = eglCreateContext(g_display, g_config, share, ctxAttribs2);
         if (ctx != EGL_NO_CONTEXT) {
-            hina_log_line("[EGL] Da tao ngu canh OpenGL ES 2.0");
+            char msg[128];
+            snprintf(msg, sizeof(msg), "[EGL] Da tao ngu canh OpenGL ES 2.0 (tid=%ld ctx=%p)", tid, (void *)ctx);
+            hina_log_line(msg);
         }
     }
     pthread_mutex_unlock(&g_egl_lock);
@@ -813,14 +884,31 @@ __attribute__((visibility("default"))) void *pojavCreateContextV2(void *contextS
 
 __attribute__((visibility("default"))) void pojavMakeCurrent(void *window) {
     hina_sync_glfw_from_c();
+    long tid = hina_tid();
     pthread_mutex_lock(&g_egl_lock);
     if (g_display == EGL_NO_DISPLAY) { pthread_mutex_unlock(&g_egl_lock); return; }
     if (!window) {
+        char msg[96];
+        snprintf(msg, sizeof(msg), "[EGL] pojavMakeCurrent(NULL) tid=%ld", tid);
+        hina_log_line(msg);
         eglMakeCurrent(g_display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
     } else if (ensure_egl_surface_locked()) {
-        if (eglMakeCurrent(g_display, g_surface, g_surface, (EGLContext)window) && !g_first_make_current) {
+        EGLBoolean ok = eglMakeCurrent(g_display, g_surface, g_surface, (EGLContext)window);
+        if (ok && !g_first_make_current) {
             g_first_make_current = 1;
-            hina_log_line("[EGL] Da kich hoat ngu canh ve len man hinh!");
+            g_ctx_tid = tid;
+            char msg[128];
+            snprintf(msg, sizeof(msg), "[EGL] Da kich hoat ngu canh ve len man hinh! tid=%ld ctx=%p", tid, window);
+            hina_log_line(msg);
+        } else if (!ok) {
+            char msg[128];
+            snprintf(msg, sizeof(msg), "[EGL-ERR] eglMakeCurrent that bai! err=0x%x tid=%ld", (unsigned)eglGetError(), tid);
+            hina_log_line(msg);
+        } else if (g_ctx_tid != tid) {
+            char msg[128];
+            snprintf(msg, sizeof(msg), "[EGL] Chuyen MakeCurrent sang tid=%ld (cu=%ld)", tid, g_ctx_tid);
+            hina_log_line(msg);
+            g_ctx_tid = tid;
         }
     }
     pthread_mutex_unlock(&g_egl_lock);
@@ -828,6 +916,11 @@ __attribute__((visibility("default"))) void pojavMakeCurrent(void *window) {
 
 __attribute__((visibility("default"))) void pojavSwapBuffers(void) {
     if (g_display != EGL_NO_DISPLAY && g_surface != EGL_NO_SURFACE) {
+        if (__sync_bool_compare_and_swap(&g_swap_started, 0, 1)) {
+            char msg[96];
+            snprintf(msg, sizeof(msg), "[EGL] Bat dau eglSwapBuffers lan dau (tid=%ld)", hina_tid());
+            hina_log_line(msg);
+        }
         if (eglSwapBuffers(g_display, g_surface)) {
             g_frame_count++;
             if (g_frame_count == 1) {
@@ -859,6 +952,10 @@ __attribute__((visibility("default"))) void pojavTerminate(void) {
     g_frame_count = 0;
     g_synced_w = 0;
     g_synced_h = 0;
+    g_cfg_logged = 0;
+    g_ctx_tid = 0;
+    g_swap_started = 0;
+    g_gl_fb_logs = 0;
     pthread_mutex_unlock(&g_egl_lock);
 }
 
