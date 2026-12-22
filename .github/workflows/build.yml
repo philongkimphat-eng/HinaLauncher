@@ -50,6 +50,12 @@ jobs:
           path: retro_cores_cache
           key: hina-pcsx-rearmed-arm64-v1
 
+      - name: Cache SQLite JDBC Native Lib (ARM64)
+        uses: actions/cache@v4
+        with:
+          path: sqlite_jdbc_cache
+          key: hina-sqlite-jdbc-3.15.1-arm64-v1
+
       - name: Fetch Android ARM64 OpenJDK 8
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -60,6 +66,9 @@ jobs:
 
       - name: Fetch PCSX-ReARMed Libretro Core (ARM64)
         run: python3 .github/scripts/fetch_pcsx_core.py
+
+      - name: Build or Restore SQLite JDBC 3.15.1 (ARM64)
+        run: python3 .github/scripts/build_sqlite_jdbc.py
 
       - uses: gradle/actions/setup-gradle@v4
         with:
