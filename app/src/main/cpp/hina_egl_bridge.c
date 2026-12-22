@@ -1237,7 +1237,8 @@ static int ensure_egl_surface_locked(void) {
         if (!eglInitialize(g_display, &maj, &min)) return 0;
 
         EGLint num = 0;
-        if (want_gles3()) {
+        const int gles3 = want_gles3();
+        if (gles3) {
             const EGLint cfg3_ds[] = {
                 EGL_SURFACE_TYPE, EGL_WINDOW_BIT,
                 EGL_RENDERABLE_TYPE, EGL_OPENGL_ES3_BIT,
@@ -1255,34 +1256,65 @@ static int ensure_egl_surface_locked(void) {
         }
 
         if (num == 0) {
+            /* Nhanh !want_gles3(): yeu cau EGL_ALPHA_SIZE=0 va cham diem de uu tien
+               config opaque (A=0) neu van giu duoc R8G8B8, D>=24, S>=8 va khong bi SLOW_CONFIG. */
+            const int req_alpha = gles3 ? 8 : 0;
             const EGLint cfg24[] = {
                 EGL_SURFACE_TYPE, EGL_WINDOW_BIT, EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT,
-                EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8, EGL_ALPHA_SIZE, 8,
+                EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8, EGL_ALPHA_SIZE, req_alpha,
                 EGL_DEPTH_SIZE, 24, EGL_NONE
             };
             const EGLint cfg16[] = {
                 EGL_SURFACE_TYPE, EGL_WINDOW_BIT, EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT,
-                EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8, EGL_ALPHA_SIZE, 8,
+                EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8, EGL_ALPHA_SIZE, req_alpha,
                 EGL_DEPTH_SIZE, 16, EGL_NONE
             };
-            eglChooseConfig(g_display, cfg24, &g_config, 1, &num);
+            EGLConfig cfgs[32];
+            eglChooseConfig(g_display, cfg24, cfgs, 32, &num);
             if (num == 0) {
-                eglChooseConfig(g_display, cfg16, &g_config, 1, &num);
+                eglChooseConfig(g_display, cfg16, cfgs, 32, &num);
+            }
+            if (num > 0) {
+                int best_idx = 0;
+                int best_score = -1;
+                for (EGLint i = 0; i < num; i++) {
+                    EGLint r = 0, g = 0, b = 0, a = 0, dp = 0, st = 0, cav = 0;
+                    eglGetConfigAttrib(g_display, cfgs[i], EGL_RED_SIZE, &r);
+                    eglGetConfigAttrib(g_display, cfgs[i], EGL_GREEN_SIZE, &g);
+                    eglGetConfigAttrib(g_display, cfgs[i], EGL_BLUE_SIZE, &b);
+                    eglGetConfigAttrib(g_display, cfgs[i], EGL_ALPHA_SIZE, &a);
+                    eglGetConfigAttrib(g_display, cfgs[i], EGL_DEPTH_SIZE, &dp);
+                    eglGetConfigAttrib(g_display, cfgs[i], EGL_STENCIL_SIZE, &st);
+                    eglGetConfigAttrib(g_display, cfgs[i], EGL_CONFIG_CAVEAT, &cav);
+                    int score = 0;
+                    if (cav == EGL_NONE) score += 2000;
+                    if (r == 8 && g == 8 && b == 8) score += 1000;
+                    if (dp >= 24) score += 400;
+                    if (st >= 8) score += 200;
+                    if (!gles3 && a == 0) score += 100;
+                    if (gles3 && a == 8) score += 100;
+                    if (score > best_score) {
+                        best_score = score;
+                        best_idx = i;
+                    }
+                }
+                g_config = cfgs[best_idx];
             }
         }
         if (num == 0 || !g_config) return 0;
 
         if (!g_cfg_logged) {
             g_cfg_logged = 1;
-            EGLint r = 0, g = 0, b = 0, a = 0, dp = 0, st = 0;
+            EGLint r = 0, g = 0, b = 0, a = 0, dp = 0, st = 0, fmt = 0;
             eglGetConfigAttrib(g_display, g_config, EGL_RED_SIZE, &r);
             eglGetConfigAttrib(g_display, g_config, EGL_GREEN_SIZE, &g);
             eglGetConfigAttrib(g_display, g_config, EGL_BLUE_SIZE, &b);
             eglGetConfigAttrib(g_display, g_config, EGL_ALPHA_SIZE, &a);
             eglGetConfigAttrib(g_display, g_config, EGL_DEPTH_SIZE, &dp);
             eglGetConfigAttrib(g_display, g_config, EGL_STENCIL_SIZE, &st);
-            char msg[160];
-            snprintf(msg, sizeof(msg), "[EGL] Config: R=%d G=%d B=%d A=%d D=%d S=%d (EGL %d.%d)", r, g, b, a, dp, st, maj, min);
+            eglGetConfigAttrib(g_display, g_config, EGL_NATIVE_VISUAL_ID, &fmt);
+            char msg[192];
+            snprintf(msg, sizeof(msg), "[EGL] Config: R=%d G=%d B=%d A=%d D=%d S=%d fmt=%d n=%d (EGL %d.%d)", r, g, b, a, dp, st, fmt, num, maj, min);
             hina_log_line(msg);
         }
     }
@@ -1716,6 +1748,84 @@ static void diag_frame_120(int frameNo) {
     if (fn_err) (void)fn_err();
 }
 
+static void force_opaque_alpha_fbo0(int frameNo) {
+    if (want_gles3() || !hina_is_opsu_cwd()) return;
+    void *glDl = hina_get_gl_dl();
+    if (!glDl) return;
+
+    typedef void (*glColorMask_fn)(unsigned char, unsigned char, unsigned char, unsigned char);
+    typedef void (*glClearColor_fn)(float, float, float, float);
+    typedef void (*glCap_fn)(unsigned int);
+
+    static void *s_cached_dl = NULL;
+    static glGetIntegerv_fn fn_gi = NULL;
+    static glGetBooleanv_fn fn_gb = NULL;
+    static glGetFloatv_fn fn_gf = NULL;
+    static glIsEnabled_fn fn_en = NULL;
+    static glColorMask_fn fn_cm = NULL;
+    static glClearColor_fn fn_cc = NULL;
+    static clear_fn fn_clr = NULL;
+    static glCap_fn fn_dis = NULL;
+    static glCap_fn fn_ena = NULL;
+    static glReadPixels_fn fn_rp = NULL;
+    static glGetError_fn fn_err = NULL;
+
+    if (s_cached_dl != glDl) {
+        s_cached_dl = glDl;
+        fn_gi  = (glGetIntegerv_fn)dlsym(glDl, "glGetIntegerv");
+        fn_gb  = (glGetBooleanv_fn)dlsym(glDl, "glGetBooleanv");
+        fn_gf  = (glGetFloatv_fn)dlsym(glDl, "glGetFloatv");
+        fn_en  = (glIsEnabled_fn)dlsym(glDl, "glIsEnabled");
+        fn_cm  = (glColorMask_fn)dlsym(glDl, "glColorMask");
+        fn_cc  = (glClearColor_fn)dlsym(glDl, "glClearColor");
+        fn_clr = (clear_fn)dlsym(glDl, "glClear");
+        fn_dis = (glCap_fn)dlsym(glDl, "glDisable");
+        fn_ena = (glCap_fn)dlsym(glDl, "glEnable");
+        fn_rp  = (glReadPixels_fn)dlsym(glDl, "glReadPixels");
+        fn_err = (glGetError_fn)dlsym(glDl, "glGetError");
+    }
+    if (!fn_gi || !fn_gb || !fn_gf || !fn_en || !fn_cm || !fn_cc || !fn_clr) return;
+
+    int prev_fbo = 0;
+    fn_gi(0x8CA6u /* GL_FRAMEBUFFER_BINDING */, &prev_fbo);
+    if (prev_fbo != 0) return;
+
+    unsigned char prev_mask[4] = {1, 1, 1, 1};
+    float prev_cc[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+    unsigned char scis_was_on = fn_en(0x0C11u /* GL_SCISSOR_TEST */);
+    fn_gb(0x0C23u /* GL_COLOR_WRITEMASK */, prev_mask);
+    fn_gf(0x0C22u /* GL_COLOR_CLEAR_VALUE */, prev_cc);
+
+    if (scis_was_on && fn_dis) fn_dis(0x0C11u);
+    fn_cm(0, 0, 0, 1);
+    fn_cc(prev_cc[0], prev_cc[1], prev_cc[2], 1.0f);
+    fn_clr(0x00004000u /* GL_COLOR_BUFFER_BIT */);
+
+    /* Khoi phuc trang thai */
+    fn_cm(prev_mask[0], prev_mask[1], prev_mask[2], prev_mask[3]);
+    fn_cc(prev_cc[0], prev_cc[1], prev_cc[2], prev_cc[3]);
+    if (scis_was_on && fn_ena) fn_ena(0x0C11u);
+
+    if (frameNo == 120 && fn_rp) {
+        int pack_buf = 0;
+        fn_gi(0x88EDu /* GL_PIXEL_PACK_BUFFER_BINDING */, &pack_buf);
+        if (pack_buf == 0) {
+            unsigned char p_q[4] = {0, 0, 0, 0}, p_m[4] = {0, 0, 0, 0};
+            int sw = g_width > 0 ? g_width : 1;
+            int sh = g_height > 0 ? g_height : 1;
+            fn_rp(sw / 4, sh / 4, 1, 1, 0x1908u /* GL_RGBA */, 0x1401u /* GL_UNSIGNED_BYTE */, p_q);
+            fn_rp(sw / 2, sh / 2, 1, 1, 0x1908u /* GL_RGBA */, 0x1401u /* GL_UNSIGNED_BYTE */, p_m);
+            unsigned int err = fn_err ? fn_err() : 0;
+            char msg[192];
+            snprintf(msg, sizeof(msg),
+                "[ALPHA-FIX f=120] (w/4,h/4)=(%u,%u,%u,%u) (mid)=(%u,%u,%u,%u) prevMask=%d%d%d%d err=0x%x",
+                p_q[0], p_q[1], p_q[2], p_q[3], p_m[0], p_m[1], p_m[2], p_m[3],
+                prev_mask[0] ? 1 : 0, prev_mask[1] ? 1 : 0, prev_mask[2] ? 1 : 0, prev_mask[3] ? 1 : 0, err);
+            hina_log_line(msg);
+        }
+    }
+}
+
 __attribute__((visibility("default"))) void pojavSwapBuffers(void) {
     if (g_display != EGL_NO_DISPLAY && g_surface != EGL_NO_SURFACE) {
         if (__sync_bool_compare_and_swap(&g_swap_started, 0, 1)) {
@@ -1723,8 +1833,10 @@ __attribute__((visibility("default"))) void pojavSwapBuffers(void) {
             snprintf(msg, sizeof(msg), "[EGL] Bat dau eglSwapBuffers lan dau (tid=%ld)", hina_tid());
             hina_log_line(msg);
         }
-        probe_gl_state_on_frame(g_frame_count + 1);
-        diag_frame_120(g_frame_count + 1);
+        const int next_frame = g_frame_count + 1;
+        probe_gl_state_on_frame(next_frame);
+        diag_frame_120(next_frame);
+        force_opaque_alpha_fbo0(next_frame);
         if (eglSwapBuffers(g_display, g_surface)) {
             g_frame_count++;
             if (g_frame_count == 1) {
