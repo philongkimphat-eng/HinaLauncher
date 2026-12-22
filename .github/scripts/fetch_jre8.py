@@ -1716,19 +1716,114 @@ public final class HinaBootstrap {
     }
 }
 """
+    trap_src = r"""package com.hinalauncher;
+
+import java.io.FileOutputStream;
+import java.io.PrintWriter;
+import java.io.StringWriter;
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Method;
+import java.nio.charset.StandardCharsets;
+import java.security.Permission;
+import java.util.Arrays;
+
+public final class HinaOpsuTrap {
+    private static volatile String sTrapLogPath = "";
+
+    private static synchronized void trapLog(String text) {
+        System.err.println(text);
+        System.err.flush();
+        String path = sTrapLogPath;
+        if (path != null && !path.isEmpty()) {
+            try (FileOutputStream fos = new FileOutputStream(path, true)) {
+                fos.write((text + "\n").getBytes(StandardCharsets.UTF_8));
+                fos.flush();
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    private static String stackOf(Throwable t) {
+        StringWriter sw = new StringWriter();
+        t.printStackTrace(new PrintWriter(sw));
+        return sw.toString();
+    }
+
+    public static void main(String[] args) throws Throwable {
+        if (args == null || args.length == 0) {
+            throw new IllegalArgumentException("HinaOpsuTrap: missing mainClass");
+        }
+        sTrapLogPath = System.getProperty("hina.trap.log", "");
+        trapLog("[OPSU-TRAP] Starting wrapper for " + args[0]);
+
+        Thread.setDefaultUncaughtExceptionHandler(new Thread.UncaughtExceptionHandler() {
+            @Override
+            public void uncaughtException(Thread t, Throwable e) {
+                trapLog("[OPSU-TRAP] Uncaught on thread '" + t.getName() + "':\n" + stackOf(e));
+            }
+        });
+
+        Runtime.getRuntime().addShutdownHook(new Thread(new Runnable() {
+            @Override
+            public void run() {
+                trapLog("[OPSU-TRAP] ShutdownHook fired (JVM exiting)");
+            }
+        }, "HinaTrapShutdown"));
+
+        try {
+            System.setSecurityManager(new SecurityManager() {
+                @Override
+                public void checkPermission(Permission perm) {}
+
+                @Override
+                public void checkPermission(Permission perm, Object context) {}
+
+                @Override
+                public void checkExit(int status) {
+                    Throwable trace = new Throwable("System.exit(" + status + ") intercepted");
+                    trapLog("[OPSU-TRAP] EXIT_CODE=" + status
+                        + " thread='" + Thread.currentThread().getName() + "'\n"
+                        + stackOf(trace));
+                }
+            });
+            trapLog("[OPSU-TRAP] SecurityManager checkExit installed OK");
+        } catch (Throwable t) {
+            trapLog("[OPSU-TRAP] Failed to install SecurityManager: " + stackOf(t));
+        }
+
+        String realMain = args[0];
+        String[] realArgs = Arrays.copyOfRange(args, 1, args.length);
+        try {
+            Class<?> cls = Class.forName(realMain);
+            Method m = cls.getMethod("main", String[].class);
+            m.invoke(null, (Object) realArgs);
+            trapLog("[OPSU-TRAP] " + realMain + ".main() returned normally");
+        } catch (InvocationTargetException ite) {
+            Throwable cause = ite.getTargetException() != null ? ite.getTargetException() : ite;
+            trapLog("[OPSU-TRAP] Exception in " + realMain + ".main():\n" + stackOf(cause));
+            throw cause;
+        } catch (Throwable t) {
+            trapLog("[OPSU-TRAP] Wrapper error:\n" + stackOf(t));
+            throw t;
+        }
+    }
+}
+"""
     with tempfile.TemporaryDirectory() as td:
         src_dir = os.path.join(td, "src", "com", "hinalauncher")
         out_dir = os.path.join(td, "classes")
         os.makedirs(src_dir, exist_ok=True)
         os.makedirs(out_dir, exist_ok=True)
         src_file = os.path.join(src_dir, "HinaBootstrap.java")
+        trap_file = os.path.join(src_dir, "HinaOpsuTrap.java")
         with open(src_file, "w", encoding="utf-8") as f:
             f.write(java_src)
-        subprocess.run(["javac", "--release", "8", "-d", out_dir, src_file], check=True)
+        with open(trap_file, "w", encoding="utf-8") as f:
+            f.write(trap_src)
+        subprocess.run(["javac", "--release", "8", "-d", out_dir, src_file, trap_file], check=True)
         os.makedirs(os.path.dirname(BOOTSTRAP_JAR), exist_ok=True)
         subprocess.run(["jar", "cf", os.path.abspath(BOOTSTRAP_JAR), "-C", out_dir, "."], check=True)
         print(f"[OK] Built {BOOTSTRAP_JAR} ({os.path.getsize(BOOTSTRAP_JAR)} bytes)")
-
 
 def fetch_jna_android():
     dst = os.path.join(JNI_DIR, "libjnidispatch.so")
