@@ -34,6 +34,13 @@ typedef unsigned int (*glGetError_fn)(void);
 typedef void (*gen_fb_fn)(int n, unsigned int *ids);
 typedef void (*bind_fb_fn)(unsigned int target, unsigned int fb);
 typedef void (*del_fb_fn)(int n, const unsigned int *ids);
+typedef void (*gen_tex_fn)(int n, unsigned int *textures);
+typedef void (*bind_tex_fn)(unsigned int target, unsigned int texture);
+typedef void (*del_tex_fn)(int n, const unsigned int *textures);
+typedef void (*tex_img2d_fn)(unsigned int target, int level, int internalformat, int width, int height, int border, unsigned int format, unsigned int type, const void *pixels);
+typedef void (*fb_tex2d_fn)(unsigned int target, unsigned int attachment, unsigned int textarget, unsigned int texture, int level);
+typedef unsigned int (*check_fb_fn)(unsigned int target);
+typedef void (*clear_fn)(unsigned int mask);
 
 static pthread_mutex_t g_egl_lock = PTHREAD_MUTEX_INITIALIZER;
 static ANativeWindow *g_window = NULL;
@@ -58,6 +65,7 @@ static int g_swap_started = 0;
 static int g_gl_fb_logs = 0;
 static int g_fbo_logs = 0;
 static int g_fbo_res_logs = 0;
+static int g_gpa_logs = 0;
 
 static long hina_tid(void) {
     return (long)syscall(SYS_gettid);
@@ -70,6 +78,13 @@ static int want_gles3(void) {
 
 static int is_raw_gl_func_name(const char *name) {
     return (name && strncmp(name, "gl", 2) == 0 && strncmp(name, "glX", 3) != 0);
+}
+
+static void log_gpa(const char *name, void *addr) {
+    if (__sync_fetch_and_add(&g_gpa_logs, 1) >= 25) return;
+    char msg[224];
+    snprintf(msg, sizeof(msg), "[GPA] %s -> %p", name, addr);
+    hina_log_line(msg);
 }
 
 static void log_gl_fallback(const char *name, const char *how, void *addr) {
@@ -169,6 +184,20 @@ static void log_fbo_resolve(const char *name, void *raw_addr) {
     if (__sync_fetch_and_add(&g_fbo_res_logs, 1) >= 24) return;
     char msg[192];
     snprintf(msg, sizeof(msg), "[FBO-RES] %s -> raw=%p", name, raw_addr);
+    hina_log_line(msg);
+}
+
+static void log_gl4es_sym_offset(void *glDl, uintptr_t fbase, const char *name) {
+    if (!glDl || !name) return;
+    void *sym = dlsym(glDl, name);
+    char msg[192];
+    if (!sym) {
+        snprintf(msg, sizeof(msg), "[GL4ES-SYM] %s = NULL", name);
+    } else if (fbase && (uintptr_t)sym >= fbase) {
+        snprintf(msg, sizeof(msg), "[GL4ES-SYM] %s = %p (+0x%lx)", name, sym, (unsigned long)((uintptr_t)sym - fbase));
+    } else {
+        snprintf(msg, sizeof(msg), "[GL4ES-SYM] %s = %p", name, sym);
+    }
     hina_log_line(msg);
 }
 
@@ -310,11 +339,44 @@ static void probe_fbo_after_make_current(void) {
 
     gen_fb_fn gl4es_gen = glDl ? (gen_fb_fn)dlsym(glDl, "glGenFramebuffers") : NULL;
     del_fb_fn gl4es_del = glDl ? (del_fb_fn)dlsym(glDl, "glDeleteFramebuffers") : NULL;
+    bind_fb_fn gl4es_bind = glDl ? (bind_fb_fn)dlsym(glDl, "glBindFramebuffer") : NULL;
+    gen_tex_fn gl4es_gentex = glDl ? (gen_tex_fn)dlsym(glDl, "glGenTextures") : NULL;
+    bind_tex_fn gl4es_bindtex = glDl ? (bind_tex_fn)dlsym(glDl, "glBindTexture") : NULL;
+    del_tex_fn gl4es_deltex = glDl ? (del_tex_fn)dlsym(glDl, "glDeleteTextures") : NULL;
+    tex_img2d_fn gl4es_teximg2d = glDl ? (tex_img2d_fn)dlsym(glDl, "glTexImage2D") : NULL;
+    fb_tex2d_fn gl4es_fbtex2d = glDl ? (fb_tex2d_fn)dlsym(glDl, "glFramebufferTexture2D") : NULL;
+    check_fb_fn gl4es_checkfb = glDl ? (check_fb_fn)dlsym(glDl, "glCheckFramebufferStatus") : NULL;
+    clear_fn gl4es_clear = glDl ? (clear_fn)dlsym(glDl, "glClear") : NULL;
     glGetString_fn gl4es_str = glDl ? (glGetString_fn)dlsym(glDl, "glGetString") : NULL;
 
-    snprintf(msg, sizeof(msg), "[EGL-PROBE] gles_gen=%p | gl4es_gen=%p",
-        (void *)gles_gen, (void *)gl4es_gen);
+    uintptr_t gl4es_base = 0;
+    if (gl4es_gen) {
+        Dl_info di;
+        memset(&di, 0, sizeof(di));
+        if (dladdr((void *)gl4es_gen, &di) && di.dli_fbase) {
+            gl4es_base = (uintptr_t)di.dli_fbase;
+        }
+    }
+    snprintf(msg, sizeof(msg), "[EGL-PROBE] gles_gen=%p | gl4es_gen=%p | gl4es_base=%p",
+        (void *)gles_gen, (void *)gl4es_gen, (void *)gl4es_base);
     hina_log_line(msg);
+
+    if (glDl) {
+        static const char *const kSyms[] = {
+            "glGenFramebuffers", "glGenFramebuffersEXT", "glGenFramebuffersARB", "glGenFramebuffersOES",
+            "glBindFramebuffer", "glBindFramebufferEXT", "glBindFramebufferARB", "glBindFramebufferOES",
+            "glDeleteFramebuffers", "glDeleteFramebuffersEXT",
+            "glFramebufferTexture2D", "glFramebufferTexture2DEXT",
+            "glFramebufferRenderbuffer", "glFramebufferRenderbufferEXT",
+            "glCheckFramebufferStatus", "glCheckFramebufferStatusEXT",
+            "glGenRenderbuffers", "glGenRenderbuffersEXT",
+            "glBindRenderbuffer", "glRenderbufferStorage", "glBlitFramebuffer",
+            "glClear", "glDrawArrays", "glDrawElements", "glTexImage2D", "glFlush", "glFinish"
+        };
+        for (size_t i = 0; i < sizeof(kSyms) / sizeof(kSyms[0]); i++) {
+            log_gl4es_sym_offset(glDl, gl4es_base, kSyms[i]);
+        }
+    }
 
     if (gles_gen) {
         unsigned int gles_fbo = 0;
@@ -330,19 +392,48 @@ static void probe_fbo_after_make_current(void) {
 
     if (gl4es_str) {
         const char *ver = (const char *)gl4es_str(0x1F02u /* GL_VERSION */);
-        snprintf(msg, sizeof(msg), "[EGL-PROBE] GL4ES_VER=%s", ver ? ver : "NULL");
+        const char *exts = (const char *)gl4es_str(0x1F03u /* GL_EXTENSIONS */);
+        int has_ext_fbo = (exts && strstr(exts, "GL_EXT_framebuffer_object") != NULL) ? 1 : 0;
+        int has_arb_fbo = (exts && strstr(exts, "GL_ARB_framebuffer_object") != NULL) ? 1 : 0;
+        snprintf(msg, sizeof(msg), "[EGL-PROBE] GL4ES_VER=%s | EXT_FBO=%d | ARB_FBO=%d",
+            ver ? ver : "NULL", has_ext_fbo, has_arb_fbo);
         hina_log_line(msg);
     }
 
     if (gl4es_gen) {
         unsigned int gl4es_fbo = 0;
+        unsigned int gl4es_tex = 0;
         hina_log_line("[EGL-PROBE] Calling libgl4es glGenFramebuffers(1, &gl4es_fbo)...");
         gl4es_gen(1, &gl4es_fbo);
         snprintf(msg, sizeof(msg), "[EGL-PROBE] libgl4es glGenFramebuffers OK -> id=%u", gl4es_fbo);
         hina_log_line(msg);
-        if (gl4es_fbo && gl4es_del) {
-            gl4es_del(1, &gl4es_fbo);
+
+        if (gl4es_fbo && gl4es_bind && gl4es_gentex && gl4es_bindtex && gl4es_teximg2d && gl4es_fbtex2d && gl4es_checkfb) {
+            hina_log_line("[EGL-PROBE] Calling libgl4es glBindFramebuffer(FBO)...");
+            gl4es_bind(0x8D40u /* GL_FRAMEBUFFER */, gl4es_fbo);
+
+            hina_log_line("[EGL-PROBE] Calling libgl4es tex64 + glFramebufferTexture2D...");
+            gl4es_gentex(1, &gl4es_tex);
+            gl4es_bindtex(0x0DE1u /* GL_TEXTURE_2D */, gl4es_tex);
+            gl4es_teximg2d(0x0DE1u, 0, 0x1908 /* GL_RGBA */, 64, 64, 0, 0x1908, 0x1401 /* GL_UNSIGNED_BYTE */, NULL);
+            gl4es_fbtex2d(0x8D40u, 0x8CE0u /* GL_COLOR_ATTACHMENT0 */, 0x0DE1u, gl4es_tex, 0);
+
+            unsigned int st = gl4es_checkfb(0x8D40u);
+            snprintf(msg, sizeof(msg), "[EGL-PROBE] libgl4es glCheckFramebufferStatus -> 0x%x", st);
+            hina_log_line(msg);
+
+            if (gl4es_clear) {
+                hina_log_line("[EGL-PROBE] Calling libgl4es glClear(COLOR) on FBO...");
+                gl4es_clear(0x00004000u /* GL_COLOR_BUFFER_BIT */);
+                hina_log_line("[EGL-PROBE] libgl4es glClear(COLOR) OK");
+            }
+
+            gl4es_bind(0x8D40u, 0);
+            gl4es_bindtex(0x0DE1u, 0);
         }
+
+        if (gl4es_tex && gl4es_deltex) gl4es_deltex(1, &gl4es_tex);
+        if (gl4es_fbo && gl4es_del) gl4es_del(1, &gl4es_fbo);
     }
 
     hina_log_line("[EGL-PROBE] Done!");
@@ -733,52 +824,54 @@ int hina_get_window_attrib(int attrib) {
 void *hina_get_proc_address(const char *name) {
     if (!name || name[0] == '\0') return NULL;
     if (want_gles3()) {
-        if (strcmp(name, "glShaderSource") == 0) return (void *)hina_glShaderSource;
-        if (strcmp(name, "glCompileShader") == 0) return (void *)hina_glCompileShader;
-        if (strcmp(name, "glDeleteShader") == 0) return (void *)hina_glDeleteShader;
+        if (strcmp(name, "glShaderSource") == 0) { log_gpa(name, (void *)hina_glShaderSource); return (void *)hina_glShaderSource; }
+        if (strcmp(name, "glCompileShader") == 0) { log_gpa(name, (void *)hina_glCompileShader); return (void *)hina_glCompileShader; }
+        if (strcmp(name, "glDeleteShader") == 0) { log_gpa(name, (void *)hina_glDeleteShader); return (void *)hina_glDeleteShader; }
     } else {
         if (strcmp(name, "glGenFramebuffers") == 0) {
             void *raw = hina_get_raw_gl_proc(name);
             log_fbo_resolve(name, raw);
-            if (raw) return (void *)hina_glGenFramebuffers;
+            if (raw) { log_gpa(name, (void *)hina_glGenFramebuffers); return (void *)hina_glGenFramebuffers; }
         }
         if (strcmp(name, "glGenFramebuffersEXT") == 0) {
             void *raw = hina_get_raw_gl_proc(name);
             log_fbo_resolve(name, raw);
-            if (raw) return (void *)hina_glGenFramebuffersEXT;
+            if (raw) { log_gpa(name, (void *)hina_glGenFramebuffersEXT); return (void *)hina_glGenFramebuffersEXT; }
         }
         if (strcmp(name, "glGenFramebuffersARB") == 0) {
             void *raw = hina_get_raw_gl_proc(name);
             log_fbo_resolve(name, raw);
-            if (raw) return (void *)hina_glGenFramebuffersARB;
+            if (raw) { log_gpa(name, (void *)hina_glGenFramebuffersARB); return (void *)hina_glGenFramebuffersARB; }
         }
         if (strcmp(name, "glBindFramebuffer") == 0) {
             void *raw = hina_get_raw_gl_proc(name);
             log_fbo_resolve(name, raw);
-            if (raw) return (void *)hina_glBindFramebuffer;
+            if (raw) { log_gpa(name, (void *)hina_glBindFramebuffer); return (void *)hina_glBindFramebuffer; }
         }
         if (strcmp(name, "glBindFramebufferEXT") == 0) {
             void *raw = hina_get_raw_gl_proc(name);
             log_fbo_resolve(name, raw);
-            if (raw) return (void *)hina_glBindFramebufferEXT;
+            if (raw) { log_gpa(name, (void *)hina_glBindFramebufferEXT); return (void *)hina_glBindFramebufferEXT; }
         }
         if (strcmp(name, "glBindFramebufferARB") == 0) {
             void *raw = hina_get_raw_gl_proc(name);
             log_fbo_resolve(name, raw);
-            if (raw) return (void *)hina_glBindFramebufferARB;
+            if (raw) { log_gpa(name, (void *)hina_glBindFramebufferARB); return (void *)hina_glBindFramebufferARB; }
         }
         if (strcmp(name, "glDeleteFramebuffers") == 0) {
             void *raw = hina_get_raw_gl_proc(name);
             log_fbo_resolve(name, raw);
-            if (raw) return (void *)hina_glDeleteFramebuffers;
+            if (raw) { log_gpa(name, (void *)hina_glDeleteFramebuffers); return (void *)hina_glDeleteFramebuffers; }
         }
         if (strcmp(name, "glDeleteFramebuffersEXT") == 0) {
             void *raw = hina_get_raw_gl_proc(name);
             log_fbo_resolve(name, raw);
-            if (raw) return (void *)hina_glDeleteFramebuffersEXT;
+            if (raw) { log_gpa(name, (void *)hina_glDeleteFramebuffersEXT); return (void *)hina_glDeleteFramebuffersEXT; }
         }
     }
-    return hina_get_raw_gl_proc(name);
+    void *res = hina_get_raw_gl_proc(name);
+    log_gpa(name, res);
+    return res;
 }
 
 __attribute__((visibility("default"))) void *glXGetProcAddress(const unsigned char *name) {
@@ -1196,6 +1289,7 @@ __attribute__((visibility("default"))) void pojavTerminate(void) {
     g_gl_fb_logs = 0;
     g_fbo_logs = 0;
     g_fbo_res_logs = 0;
+    g_gpa_logs = 0;
     pthread_mutex_unlock(&g_egl_lock);
 }
 
