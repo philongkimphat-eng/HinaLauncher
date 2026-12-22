@@ -71,6 +71,15 @@ static int g_cur_pump_logs = 0;
 static int g_win_attr_logs = 0;
 static int g_gl_probe_mask = 0;
 
+static volatile float g_logic_w = 0.0f;
+static volatile float g_logic_h = 0.0f;
+
+static int hina_is_opsu_cwd(void) {
+    char cwd[256];
+    if (getcwd(cwd, sizeof(cwd)) != NULL && strstr(cwd, "/opsu") != NULL) return 1;
+    return 0;
+}
+
 static long hina_tid(void) {
     return (long)syscall(SYS_gettid);
 }
@@ -981,6 +990,9 @@ void *hina_set_key_cb(void *cb) {
 }
 
 void hina_set_grabbing(int grabbing) {
+    if (hina_is_opsu_cwd()) {
+        grabbing = 0;
+    }
     int v = grabbing ? 1 : 0;
     if (g_is_grabbing != v) {
         g_is_grabbing = v;
@@ -998,6 +1010,7 @@ void hina_set_window_attrib(int attrib, int value) {
         snprintf(msg, sizeof(msg), "[WIN-ATTR] attrib=0x%x value=0x%x (prev_grab=%d)", attrib, value, g_is_grabbing);
         hina_log_line(msg);
     }
+    if (hina_is_opsu_cwd()) { hina_set_grabbing(0); return; }
     if (attrib == 0x00033001) {
         hina_set_grabbing(value == 0x00034003);
     } else if (value == 0x00034003) {
@@ -1011,14 +1024,22 @@ JNIEXPORT void JNICALL Java_com_hinalauncher_GameBridge_nativeSendCursorPos(
     JNIEnv *env, jclass cls, jdouble x, jdouble y
 ) {
     (void)env; (void)cls;
-    g_cursor_x = (double)x;
-    g_cursor_y = (double)y;
+    double sx = (double)x;
+    double sy = (double)y;
+    if (hina_is_opsu_cwd() && g_width > 0 && g_height > 0 && g_logic_w > 1.0f && g_logic_h > 1.0f) {
+        sx = sx * ((double)g_logic_w / (double)g_width);
+        sy = sy * ((double)g_logic_h / (double)g_height);
+    }
+    g_cursor_x = sx;
+    g_cursor_y = sy;
     if (__sync_fetch_and_add(&g_cur_send_logs, 1) < 15) {
-        char msg[160];
-        snprintf(msg, sizeof(msg), "[CUR-SEND] (%.1f, %.1f) surf=%dx%d grab=%d", (double)x, (double)y, g_width, g_height, g_is_grabbing);
+        char msg[192];
+        snprintf(msg, sizeof(msg),
+            "[CUR-SEND] raw=(%.1f,%.1f) map=(%.1f,%.1f) logic=%.0fx%.0f surf=%dx%d grab=%d",
+            (double)x, (double)y, sx, sy, g_logic_w, g_logic_h, g_width, g_height, g_is_grabbing);
         hina_log_line(msg);
     }
-    HinaInputEvent ev = { EV_CURSOR_POS, 0, 0, 0, 0, (double)x, (double)y };
+    HinaInputEvent ev = { EV_CURSOR_POS, 0, 0, 0, 0, sx, sy };
     push_ev(&ev);
 }
 
@@ -1326,6 +1347,19 @@ static void probe_gl_state_on_frame(int frameNo) {
         frameNo, cc[0], cc[1], cc[2], cc[3], curc[0], curc[1], curc[2], curc[3],
         proj[0], proj[5], proj[12], proj[13], mv[0], mv[5], mv[12], mv[13]);
     hina_log_line(msg);
+
+    float px_abs = proj[0] < 0.0f ? -proj[0] : proj[0];
+    float py_abs = proj[5] < 0.0f ? -proj[5] : proj[5];
+    if (px_abs > 0.0001f && py_abs > 0.0001f) {
+        float lw = 2.0f / px_abs;
+        float lh = 2.0f / py_abs;
+        if (lw >= 320.0f && lw <= 4096.0f && lh >= 240.0f && lh <= 4096.0f) {
+            g_logic_w = lw;
+            g_logic_h = lh;
+            snprintf(msg, sizeof(msg), "[PROJ-MAP] logical=%.1fx%.1f surf=%dx%d", lw, lh, g_width, g_height);
+            hina_log_line(msg);
+        }
+    }
 }
 
 __attribute__((visibility("default"))) void pojavSwapBuffers(void) {
@@ -1378,6 +1412,8 @@ __attribute__((visibility("default"))) void pojavTerminate(void) {
     g_cur_pump_logs = 0;
     g_win_attr_logs = 0;
     g_gl_probe_mask = 0;
+    g_logic_w = 0.0f;
+    g_logic_h = 0.0f;
     pthread_mutex_unlock(&g_egl_lock);
 }
 
