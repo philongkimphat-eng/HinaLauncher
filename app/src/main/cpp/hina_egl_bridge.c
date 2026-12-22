@@ -1390,6 +1390,214 @@ __attribute__((visibility("default"))) void *pojavCreateContextV2(void *contextS
     return pojavCreateContext(contextSrc);
 }
 
+static int g_blend_sync_force_es = 0;
+
+static void sync_gl4es_blend_to_es(int frameNo) {
+    if (want_gles3() || !hina_is_opsu_cwd()) return;
+
+    const int is_log_frame = (
+        frameNo == 0 || frameNo == 1 || frameNo == 2 ||
+        frameNo == 10 || frameNo == 60 || frameNo == 120 || frameNo == 180
+    );
+    if (!is_log_frame && !g_blend_sync_force_es) return;
+
+    void *glDl = hina_get_gl_dl();
+    if (!glDl) return;
+
+    typedef void (*glCap_fn)(unsigned int);
+    typedef void (*glBlendFunc_fn)(unsigned int, unsigned int);
+    typedef void (*glBlendFuncSep_fn)(unsigned int, unsigned int, unsigned int, unsigned int);
+    typedef void (*glBlendEq_fn)(unsigned int);
+    typedef void (*glBlendEqSep_fn)(unsigned int, unsigned int);
+
+    static void *s_gl_dl = NULL;
+    static glIsEnabled_fn    fn_en   = NULL;
+    static glGetIntegerv_fn  fn_gi   = NULL;
+    static glGetBooleanv_fn  fn_gb   = NULL;
+    static glCap_fn          fn_ena  = NULL;
+    static glCap_fn          fn_dis  = NULL;
+    static glBlendFunc_fn    fn_bf   = NULL;
+    static glBlendFuncSep_fn fn_bfs  = NULL;
+    static glBlendEq_fn      fn_beq  = NULL;
+    static glBlendEqSep_fn   fn_beqs = NULL;
+
+    static void *s_es_dl = NULL;
+    static glIsEnabled_fn    es_en   = NULL;
+    static glGetIntegerv_fn  es_gi   = NULL;
+    static glGetBooleanv_fn  es_gb   = NULL;
+    static glCap_fn          es_ena  = NULL;
+    static glCap_fn          es_dis  = NULL;
+    static glBlendFunc_fn    es_bf   = NULL;
+    static glBlendFuncSep_fn es_bfs  = NULL;
+    static glBlendEq_fn      es_beq  = NULL;
+    static glBlendEqSep_fn   es_beqs = NULL;
+
+    if (s_gl_dl != glDl) {
+        s_gl_dl = glDl;
+        fn_en   = (glIsEnabled_fn)dlsym(glDl, "glIsEnabled");
+        fn_gi   = (glGetIntegerv_fn)dlsym(glDl, "glGetIntegerv");
+        fn_gb   = (glGetBooleanv_fn)dlsym(glDl, "glGetBooleanv");
+        fn_ena  = (glCap_fn)dlsym(glDl, "glEnable");
+        fn_dis  = (glCap_fn)dlsym(glDl, "glDisable");
+        fn_bf   = (glBlendFunc_fn)dlsym(glDl, "glBlendFunc");
+        fn_bfs  = (glBlendFuncSep_fn)dlsym(glDl, "glBlendFuncSeparate");
+        fn_beq  = (glBlendEq_fn)dlsym(glDl, "glBlendEquation");
+        fn_beqs = (glBlendEqSep_fn)dlsym(glDl, "glBlendEquationSeparate");
+    }
+    if (!s_es_dl) {
+        s_es_dl = dlopen("libGLESv2.so", RTLD_LAZY);
+        if (s_es_dl) {
+            es_en   = (glIsEnabled_fn)dlsym(s_es_dl, "glIsEnabled");
+            es_gi   = (glGetIntegerv_fn)dlsym(s_es_dl, "glGetIntegerv");
+            es_gb   = (glGetBooleanv_fn)dlsym(s_es_dl, "glGetBooleanv");
+            es_ena  = (glCap_fn)dlsym(s_es_dl, "glEnable");
+            es_dis  = (glCap_fn)dlsym(s_es_dl, "glDisable");
+            es_bf   = (glBlendFunc_fn)dlsym(s_es_dl, "glBlendFunc");
+            es_bfs  = (glBlendFuncSep_fn)dlsym(s_es_dl, "glBlendFuncSeparate");
+            es_beq  = (glBlendEq_fn)dlsym(s_es_dl, "glBlendEquation");
+            es_beqs = (glBlendEqSep_fn)dlsym(s_es_dl, "glBlendEquationSeparate");
+        }
+    }
+    if (!fn_en || !fn_gi || !es_en || !es_gi) return;
+
+    int gl_b = fn_en(0x0BE2u) ? 1 : 0;
+    int gl_sr = -1, gl_dr = -1, gl_sa = -1, gl_da = -1, gl_er = -1, gl_ea = -1;
+    fn_gi(0x80C9u, &gl_sr);
+    fn_gi(0x80C8u, &gl_dr);
+    fn_gi(0x80CBu, &gl_sa);
+    fn_gi(0x80CAu, &gl_da);
+    fn_gi(0x8009u, &gl_er);
+    fn_gi(0x883Du, &gl_ea);
+
+    int es_b = es_en(0x0BE2u) ? 1 : 0;
+    int es_sr = -1, es_dr = -1, es_sa = -1, es_da = -1, es_er = -1, es_ea = -1;
+    es_gi(0x80C9u, &es_sr);
+    es_gi(0x80C8u, &es_dr);
+    es_gi(0x80CBu, &es_sa);
+    es_gi(0x80CAu, &es_da);
+    es_gi(0x8009u, &es_er);
+    es_gi(0x883Du, &es_ea);
+
+    int mismatch = (es_b != gl_b) ||
+                   (gl_sr >= 0 && es_sr != gl_sr) ||
+                   (gl_dr >= 0 && es_dr != gl_dr) ||
+                   (gl_sa >= 0 && es_sa != gl_sa) ||
+                   (gl_da >= 0 && es_da != gl_da) ||
+                   (gl_er >= 0 && es_er != gl_er) ||
+                   (gl_ea >= 0 && es_ea != gl_ea);
+
+    if (is_log_frame && (frameNo == 0 || frameNo == 1 || frameNo == 120 || mismatch)) {
+        int gl_vp[4] = {0}, es_vp[4] = {0}, gl_sc[4] = {0}, es_sc[4] = {0};
+        unsigned char gl_m[4] = {0}, es_m[4] = {0};
+        fn_gi(0x0BA2u, gl_vp); es_gi(0x0BA2u, es_vp);
+        fn_gi(0x0C10u, gl_sc); es_gi(0x0C10u, es_sc);
+        if (fn_gb) fn_gb(0x0C23u, gl_m);
+        if (es_gb) es_gb(0x0C23u, es_m);
+        char sbuf[384];
+        snprintf(sbuf, sizeof(sbuf),
+            "[STATE-CHK f=%d] match=%d glVP=(%d,%d,%d,%d) esVP=(%d,%d,%d,%d) esEn(sc,dp,cu)=(%d,%d,%d) glEn=(%d,%d,%d) esMask=%d%d%d%d glMask=%d%d%d%d",
+            frameNo, mismatch ? 0 : 1,
+            gl_vp[0], gl_vp[1], gl_vp[2], gl_vp[3],
+            es_vp[0], es_vp[1], es_vp[2], es_vp[3],
+            es_en(0x0C11u) ? 1 : 0, es_en(0x0B71u) ? 1 : 0, es_en(0x0B44u) ? 1 : 0,
+            fn_en(0x0C11u) ? 1 : 0, fn_en(0x0B71u) ? 1 : 0, fn_en(0x0B44u) ? 1 : 0,
+            es_m[0]?1:0, es_m[1]?1:0, es_m[2]?1:0, es_m[3]?1:0,
+            gl_m[0]?1:0, gl_m[1]?1:0, gl_m[2]?1:0, gl_m[3]?1:0);
+        hina_log_line(sbuf);
+    }
+
+    if (!mismatch) {
+        if (is_log_frame) {
+            char msg[256];
+            snprintf(msg, sizeof(msg),
+                "[BLEND-SYNC f=%d] MATCH b=%d rgb=(0x%x,0x%x) a=(0x%x,0x%x) eq=(0x%x,0x%x)",
+                frameNo, gl_b, gl_sr, gl_dr, gl_sa, gl_da, gl_er, gl_ea);
+            hina_log_line(msg);
+        }
+        return;
+    }
+
+    int bef_b = es_b, bef_sr = es_sr, bef_dr = es_dr, bef_sa = es_sa, bef_da = es_da;
+
+    /* Buoc 1: pha cache GL4ES bang cach doi sang gia tri khac roi dat lai dung trang thai GL4ES */
+    if (!g_blend_sync_force_es && fn_ena && fn_dis) {
+        if (gl_b) { fn_dis(0x0BE2u); fn_ena(0x0BE2u); }
+        else      { fn_ena(0x0BE2u); fn_dis(0x0BE2u); }
+
+        if (gl_sr >= 0 && gl_dr >= 0 && gl_sa >= 0 && gl_da >= 0) {
+            unsigned int alt_sr = (gl_sr == 0x0001) ? 0x0302u : 0x0001u;
+            unsigned int alt_dr = (gl_dr == 0x0000) ? 0x0303u : 0x0000u;
+            unsigned int alt_sa = (gl_sa == 0x0001) ? 0x0302u : 0x0001u;
+            unsigned int alt_da = (gl_da == 0x0000) ? 0x0303u : 0x0000u;
+            if (fn_bfs) {
+                fn_bfs(alt_sr, alt_dr, alt_sa, alt_da);
+                fn_bfs((unsigned int)gl_sr, (unsigned int)gl_dr, (unsigned int)gl_sa, (unsigned int)gl_da);
+            } else if (fn_bf) {
+                fn_bf(alt_sr, alt_dr);
+                fn_bf((unsigned int)gl_sr, (unsigned int)gl_dr);
+            }
+        }
+        if (gl_er >= 0 && gl_ea >= 0) {
+            unsigned int alt_er = (gl_er == 0x8006) ? 0x800Au : 0x8006u;
+            unsigned int alt_ea = (gl_ea == 0x8006) ? 0x800Au : 0x8006u;
+            if (fn_beqs) {
+                fn_beqs(alt_er, alt_ea);
+                fn_beqs((unsigned int)gl_er, (unsigned int)gl_ea);
+            } else if (fn_beq) {
+                fn_beq(alt_er);
+                fn_beq((unsigned int)gl_er);
+            }
+        }
+    }
+
+    es_b = es_en(0x0BE2u) ? 1 : 0;
+    es_gi(0x80C9u, &es_sr);
+    es_gi(0x80C8u, &es_dr);
+    es_gi(0x80CBu, &es_sa);
+    es_gi(0x80CAu, &es_da);
+    es_gi(0x8009u, &es_er);
+    es_gi(0x883Du, &es_ea);
+
+    int after1_b = es_b, after1_sr = es_sr, after1_dr = es_dr;
+    int still_bad = (es_b != gl_b) ||
+                    (gl_sr >= 0 && es_sr != gl_sr) ||
+                    (gl_dr >= 0 && es_dr != gl_dr) ||
+                    (gl_sa >= 0 && es_sa != gl_sa) ||
+                    (gl_da >= 0 && es_da != gl_da) ||
+                    (gl_er >= 0 && es_er != gl_er) ||
+                    (gl_ea >= 0 && es_ea != gl_ea);
+
+    /* Buoc 2 (du phong): neu GL4ES van khong day xuong libGLESv2, ep truc tiep vao libGLESv2 */
+    int used_es_direct = 0;
+    if (still_bad && es_ena && es_dis) {
+        used_es_direct = 1;
+        g_blend_sync_force_es = 1;
+        if (gl_b) es_ena(0x0BE2u); else es_dis(0x0BE2u);
+        if (gl_sr >= 0 && gl_dr >= 0 && gl_sa >= 0 && gl_da >= 0) {
+            if (es_bfs) es_bfs((unsigned int)gl_sr, (unsigned int)gl_dr, (unsigned int)gl_sa, (unsigned int)gl_da);
+            else if (es_bf) es_bf((unsigned int)gl_sr, (unsigned int)gl_dr);
+        }
+        if (gl_er >= 0 && gl_ea >= 0) {
+            if (es_beqs) es_beqs((unsigned int)gl_er, (unsigned int)gl_ea);
+            else if (es_beq) es_beq((unsigned int)gl_er);
+        }
+        es_b = es_en(0x0BE2u) ? 1 : 0;
+        es_gi(0x80C9u, &es_sr);
+        es_gi(0x80C8u, &es_dr);
+    }
+
+    if (is_log_frame || used_es_direct == 0) {
+        char msg[384];
+        snprintf(msg, sizeof(msg),
+            "[BLEND-SYNC f=%d] DESYNC gl=(b=%d 0x%x/0x%x 0x%x/0x%x eq=0x%x/0x%x) befES=(b=%d 0x%x/0x%x 0x%x/0x%x) aftGL4ES=(b=%d 0x%x/0x%x) forceES=%d finES=(b=%d 0x%x/0x%x)",
+            frameNo, gl_b, gl_sr, gl_dr, gl_sa, gl_da, gl_er, gl_ea,
+            bef_b, bef_sr, bef_dr, bef_sa, bef_da,
+            after1_b, after1_sr, after1_dr,
+            used_es_direct, es_b, es_sr, es_dr);
+        hina_log_line(msg);
+    }
+}
+
 __attribute__((visibility("default"))) void pojavMakeCurrent(void *window) {
     hina_sync_glfw_from_c();
     long tid = hina_tid();
@@ -1425,6 +1633,7 @@ __attribute__((visibility("default"))) void pojavMakeCurrent(void *window) {
 
     if (do_probe && !want_gles3()) {
         probe_fbo_after_make_current();
+        sync_gl4es_blend_to_es(0);
     }
 }
 
@@ -2150,6 +2359,7 @@ __attribute__((visibility("default"))) void pojavSwapBuffers(void) {
         const int next_frame = g_frame_count + 1;
         probe_gl_state_on_frame(next_frame);
         diag_frame_120(next_frame);
+        sync_gl4es_blend_to_es(next_frame);
         diag_blend_selftest_f120(next_frame);
         force_opaque_alpha_fbo0(next_frame);
         if (eglSwapBuffers(g_display, g_surface)) {
