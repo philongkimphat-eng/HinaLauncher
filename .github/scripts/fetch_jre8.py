@@ -1718,14 +1718,30 @@ public final class HinaBootstrap {
 """
     trap_src = r"""package com.hinalauncher;
 
+import java.io.ByteArrayOutputStream;
+import java.io.File;
 import java.io.FileOutputStream;
+import java.io.InputStream;
 import java.io.PrintWriter;
 import java.io.StringWriter;
+import java.lang.reflect.Constructor;
+import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
+import java.security.CodeSource;
 import java.security.Permission;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Enumeration;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.TreeMap;
+import java.util.TreeSet;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipFile;
 
 public final class HinaOpsuTrap {
     private static volatile String sTrapLogPath = "";
@@ -1747,6 +1763,291 @@ public final class HinaOpsuTrap {
         StringWriter sw = new StringWriter();
         t.printStackTrace(new PrintWriter(sw));
         return sw.toString();
+    }
+
+    private static int readU2(byte[] b, int off) {
+        return ((b[off] & 0xFF) << 8) | (b[off + 1] & 0xFF);
+    }
+
+    private static byte[] readEntryBytes(ZipFile zf, ZipEntry e) throws Exception {
+        ByteArrayOutputStream baos = new ByteArrayOutputStream();
+        byte[] buf = new byte[16384];
+        try (InputStream is = zf.getInputStream(e)) {
+            int r;
+            while ((r = is.read(buf)) > 0) {
+                baos.write(buf, 0, r);
+            }
+        }
+        return baos.toByteArray();
+    }
+
+    private static String typeDesc(Class<?> c) {
+        if (c == void.class) return "V";
+        if (c == boolean.class) return "Z";
+        if (c == byte.class) return "B";
+        if (c == char.class) return "C";
+        if (c == short.class) return "S";
+        if (c == int.class) return "I";
+        if (c == long.class) return "J";
+        if (c == float.class) return "F";
+        if (c == double.class) return "D";
+        if (c.isArray()) return c.getName().replace('.', '/');
+        return "L" + c.getName().replace('.', '/') + ";";
+    }
+
+    private static String methodDesc(Class<?>[] params, Class<?> ret) {
+        StringBuilder sb = new StringBuilder("(");
+        for (int i = 0; i < params.length; i++) {
+            sb.append(typeDesc(params[i]));
+        }
+        sb.append(')').append(typeDesc(ret));
+        return sb.toString();
+    }
+
+    private static void collectHierarchyMembers(Class<?> cls, Set<String> methodSigs, Set<String> fieldSigs, Set<Class<?>> visited) {
+        if (cls == null || !visited.add(cls)) return;
+        try {
+            Method[] ms = cls.getDeclaredMethods();
+            for (int i = 0; i < ms.length; i++) {
+                try {
+                    methodSigs.add(ms[i].getName() + methodDesc(ms[i].getParameterTypes(), ms[i].getReturnType()));
+                } catch (Throwable ignored) {
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        try {
+            Field[] fs = cls.getDeclaredFields();
+            for (int i = 0; i < fs.length; i++) {
+                try {
+                    fieldSigs.add(fs[i].getName() + ":" + typeDesc(fs[i].getType()));
+                } catch (Throwable ignored) {
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        collectHierarchyMembers(cls.getSuperclass(), methodSigs, fieldSigs, visited);
+        Class<?>[] ifaces = cls.getInterfaces();
+        for (int i = 0; i < ifaces.length; i++) {
+            collectHierarchyMembers(ifaces[i], methodSigs, fieldSigs, visited);
+        }
+    }
+
+    private static String findCandidates(String mName, Set<String> methodSigs) {
+        List<String> hits = new ArrayList<String>();
+        for (String sig : methodSigs) {
+            if (sig.startsWith(mName + "(") || sig.startsWith(mName + "v(")
+                || sig.startsWith(mName + "i(") || sig.startsWith(mName + "f(")
+                || sig.startsWith(mName + "d(") || sig.startsWith(mName + "iv(")
+                || sig.startsWith(mName + "fv(") || sig.startsWith(mName + "dv(")) {
+                hits.add(sig);
+                if (hits.size() >= 4) break;
+            }
+        }
+        return hits.isEmpty() ? "none" : hits.toString();
+    }
+
+    private static void scanClassCp(byte[] b, String caller,
+                                    Map<String, String> classRefs,
+                                    Map<String, String> methodRefs,
+                                    Map<String, String> fieldRefs) {
+        if (b.length < 10) return;
+        if ((b[0] & 0xFF) != 0xCA || (b[1] & 0xFF) != 0xFE || (b[2] & 0xFF) != 0xBA || (b[3] & 0xFF) != 0xBE) return;
+        int cpCount = readU2(b, 8);
+        if (cpCount <= 1) return;
+
+        int[] tags = new int[cpCount];
+        String[] utf8 = new String[cpCount];
+        int[] clsNameIdx = new int[cpCount];
+        int[] refClsIdx = new int[cpCount];
+        int[] refNatIdx = new int[cpCount];
+        int[] natNameIdx = new int[cpCount];
+        int[] natDescIdx = new int[cpCount];
+
+        int pos = 10;
+        for (int i = 1; i < cpCount; i++) {
+            if (pos >= b.length) return;
+            int tag = b[pos] & 0xFF;
+            tags[i] = tag;
+            switch (tag) {
+                case 1: {
+                    if (pos + 3 > b.length) return;
+                    int len = readU2(b, pos + 1);
+                    if (pos + 3 + len > b.length) return;
+                    utf8[i] = new String(b, pos + 3, len, StandardCharsets.ISO_8859_1);
+                    pos += 3 + len;
+                    break;
+                }
+                case 3: case 4: case 17: case 18: pos += 5; break;
+                case 5: case 6: pos += 9; i++; break;
+                case 7:
+                    if (pos + 3 > b.length) return;
+                    clsNameIdx[i] = readU2(b, pos + 1);
+                    pos += 3;
+                    break;
+                case 8: case 16: case 19: case 20: pos += 3; break;
+                case 9: case 10: case 11:
+                    if (pos + 5 > b.length) return;
+                    refClsIdx[i] = readU2(b, pos + 1);
+                    refNatIdx[i] = readU2(b, pos + 3);
+                    pos += 5;
+                    break;
+                case 12:
+                    if (pos + 5 > b.length) return;
+                    natNameIdx[i] = readU2(b, pos + 1);
+                    natDescIdx[i] = readU2(b, pos + 3);
+                    pos += 5;
+                    break;
+                case 15: pos += 4; break;
+                default: return;
+            }
+        }
+
+        for (int i = 1; i < cpCount; i++) {
+            int t = tags[i];
+            if (t == 7) {
+                int ni = clsNameIdx[i];
+                if (ni > 0 && ni < cpCount && utf8[ni] != null) {
+                    String cname = utf8[ni];
+                    if (cname.startsWith("org/lwjgl/") && !classRefs.containsKey(cname)) {
+                        classRefs.put(cname, caller);
+                    }
+                }
+            } else if (t == 9 || t == 10 || t == 11) {
+                int ci = refClsIdx[i];
+                int nat = refNatIdx[i];
+                if (ci <= 0 || ci >= cpCount || nat <= 0 || nat >= cpCount) continue;
+                if (tags[ci] != 7 || tags[nat] != 12) continue;
+                String owner = utf8[clsNameIdx[ci]];
+                String mname = utf8[natNameIdx[nat]];
+                String mdesc = utf8[natDescIdx[nat]];
+                if (owner == null || mname == null || mdesc == null) continue;
+                if (!owner.startsWith("org/lwjgl/")) continue;
+                String key = owner + "|" + mname + "|" + mdesc;
+                if (t == 9) {
+                    if (!fieldRefs.containsKey(key)) fieldRefs.put(key, caller);
+                } else {
+                    if (!methodRefs.containsKey(key)) methodRefs.put(key, caller);
+                }
+            }
+        }
+    }
+
+    private static void auditLwjglRefs(String jarPath) {
+        if (jarPath == null || jarPath.isEmpty()) return;
+        File jarFile = new File(jarPath);
+        if (!jarFile.exists()) return;
+
+        Map<String, String> classRefs = new TreeMap<String, String>();
+        Map<String, String> methodRefs = new TreeMap<String, String>();
+        Map<String, String> fieldRefs = new TreeMap<String, String>();
+        int scanned = 0;
+
+        try (ZipFile zf = new ZipFile(jarFile)) {
+            Enumeration<? extends ZipEntry> en = zf.entries();
+            while (en.hasMoreElements()) {
+                ZipEntry e = en.nextElement();
+                String name = e.getName();
+                if (e.isDirectory() || !name.endsWith(".class") || name.startsWith("org/lwjgl/")) continue;
+                scanClassCp(readEntryBytes(zf, e), name.substring(0, name.length() - 6), classRefs, methodRefs, fieldRefs);
+                scanned++;
+            }
+        } catch (Throwable t) {
+            trapLog("[OPSU-AUDIT] Failed reading jar: " + t);
+            return;
+        }
+
+        ClassLoader cl = HinaOpsuTrap.class.getClassLoader();
+        Set<String> shadowClasses = new TreeSet<String>();
+        Set<String> missingClasses = new TreeSet<String>();
+        Map<String, Set<String>> methodCache = new TreeMap<String, Set<String>>();
+        Map<String, Set<String>> fieldCache = new TreeMap<String, Set<String>>();
+
+        for (Map.Entry<String, String> entry : classRefs.entrySet()) {
+            String owner = entry.getKey();
+            try {
+                Class<?> cls = Class.forName(owner.replace('/', '.'), false, cl);
+                String src = "";
+                try {
+                    CodeSource cs = cls.getProtectionDomain().getCodeSource();
+                    if (cs != null && cs.getLocation() != null) src = cs.getLocation().toString();
+                } catch (Throwable ignored) {
+                }
+                if (src.contains("opsu_runtime.jar")) {
+                    shadowClasses.add(owner + " (caller: " + entry.getValue() + ")");
+                }
+                Set<String> ms = new TreeSet<String>();
+                Set<String> fs = new HashSet<String>();
+                try {
+                    Constructor<?>[] ctors = cls.getDeclaredConstructors();
+                    for (int i = 0; i < ctors.length; i++) {
+                        try {
+                            ms.add("<init>" + methodDesc(ctors[i].getParameterTypes(), void.class));
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                } catch (Throwable ignored) {
+                }
+                collectHierarchyMembers(cls, ms, fs, new HashSet<Class<?>>());
+                methodCache.put(owner, ms);
+                fieldCache.put(owner, fs);
+            } catch (Throwable t) {
+                missingClasses.add(owner + " (caller: " + entry.getValue() + ") -> " + t.getClass().getSimpleName());
+            }
+        }
+
+        List<String> lines = new ArrayList<String>();
+        for (String sc : shadowClasses) {
+            lines.add("[OPSU-AUDIT] SHADOW_LWJGL2_CLASS: " + sc);
+        }
+        for (String mc : missingClasses) {
+            lines.add("[OPSU-AUDIT] MISSING_CLASS: " + mc);
+        }
+
+        int missingMethods = 0;
+        for (Map.Entry<String, String> entry : methodRefs.entrySet()) {
+            String[] parts = entry.getKey().split("\\|", 3);
+            if (parts.length != 3) continue;
+            String owner = parts[0], mName = parts[1], mDesc = parts[2];
+            if ("<clinit>".equals(mName)) continue;
+            Set<String> ms = methodCache.get(owner);
+            if (ms == null) continue;
+            if (!ms.contains(mName + mDesc)) {
+                missingMethods++;
+                if (lines.size() < 180) {
+                    lines.add("[OPSU-AUDIT] MISSING_METHOD: " + owner + "." + mName + mDesc
+                        + " (caller: " + entry.getValue() + ") | candidates: " + findCandidates(mName, ms));
+                }
+            }
+        }
+
+        int missingFields = 0;
+        for (Map.Entry<String, String> entry : fieldRefs.entrySet()) {
+            String[] parts = entry.getKey().split("\\|", 3);
+            if (parts.length != 3) continue;
+            String owner = parts[0], fName = parts[1], fDesc = parts[2];
+            Set<String> fs = fieldCache.get(owner);
+            if (fs == null) continue;
+            if (!fs.contains(fName + ":" + fDesc)) {
+                missingFields++;
+                if (lines.size() < 180) {
+                    lines.add("[OPSU-AUDIT] MISSING_FIELD: " + owner + "." + fName + ":" + fDesc
+                        + " (caller: " + entry.getValue() + ")");
+                }
+            }
+        }
+
+        StringBuilder report = new StringBuilder();
+        report.append("[OPSU-AUDIT] scanned=").append(scanned)
+            .append(" classes=").append(classRefs.size())
+            .append(" shadowLwjgl2=").append(shadowClasses.size())
+            .append(" missingClasses=").append(missingClasses.size())
+            .append(" missingMethods=").append(missingMethods)
+            .append(" missingFields=").append(missingFields);
+        for (int i = 0; i < lines.size(); i++) {
+            report.append('\n').append(lines.get(i));
+        }
+        trapLog(report.toString());
     }
 
     public static void main(String[] args) throws Throwable {
@@ -1789,6 +2090,12 @@ public final class HinaOpsuTrap {
             trapLog("[OPSU-TRAP] SecurityManager checkExit installed OK");
         } catch (Throwable t) {
             trapLog("[OPSU-TRAP] Failed to install SecurityManager: " + stackOf(t));
+        }
+
+        try {
+            auditLwjglRefs(System.getProperty("hina.opsu.jar", ""));
+        } catch (Throwable t) {
+            trapLog("[OPSU-AUDIT] Error: " + stackOf(t));
         }
 
         String realMain = args[0];
