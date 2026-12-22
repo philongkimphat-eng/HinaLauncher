@@ -17,21 +17,6 @@ jobs:
           java-version: '17'
           distribution: 'temurin'
 
-      - name: Check LWJGL versions
-        run: |
-          echo "=== Tat ca file LWJGL trong repo ==="
-          find . -maxdepth 8 \( -iname '*lwjgl*' \) -ls
-          echo "=== Manifest cua file jar ==="
-          for j in $(find . -name 'lwjgl-glfw-classes.jar'); do
-            echo "--- $j ---"
-            unzip -p "$j" META-INF/MANIFEST.MF || true
-          done
-          echo "=== Chuoi phien ban trong .so ==="
-          for s in $(find . -name 'liblwjgl.so' -o -name 'liblwjgl_opengl.so'); do
-            echo "--- $s ---"
-            strings "$s" | grep -iE '3\.[0-9]+\.[0-9]|snapshot|lwjgl' | head -n 25 || true
-          done
-
       - name: Setup Fixed Debug Keystore
         env:
           HINA_KEYSTORE_B64: ${{ secrets.HINA_KEYSTORE_B64 }}
@@ -90,6 +75,32 @@ jobs:
           gradle-version: '8.9'
 
       - run: gradle assembleDebug
+
+      - name: Check LWJGL versions
+        run: |
+          echo "=== Tham chieu LWJGL trong code ==="
+          grep -rnE 'lwjgl-glfw-classes|liblwjgl|generated_lwjgl|runtimes/lwjgl3|lwjgl34' app/src app/build.gradle* .github/scripts 2>/dev/null | head -n 80 || true
+
+          echo "=== File nen/jar/aar trong repo ==="
+          find . -not -path './.git/*' -not -path '*/build/*' \( -name '*.zip' -o -name '*.tar*' -o -name '*.jar' -o -name '*.aar' \) -ls 2>/dev/null | head -n 30 || true
+
+          echo "=== File LWJGL/GLFW ben trong APK ==="
+          APK="app/build/outputs/apk/debug/app-debug.apk"
+          unzip -l "$APK" | grep -iE 'lwjgl|glfw' || true
+          mkdir -p /tmp/lwjgl_chk
+          unzip -o "$APK" 'lib/arm64-v8a/liblwjgl*.so' -d /tmp/lwjgl_chk || true
+          for s in /tmp/lwjgl_chk/lib/arm64-v8a/liblwjgl*.so; do
+            [ -f "$s" ] || continue
+            echo "--- $s ($(stat -c%s "$s") B) ---"
+            strings "$s" | grep -iE '3\.[0-9]+\.[0-9]|snapshot|3\.[0-9]+-' | head -n 20 || true
+            strings "$s" | grep -i 'lwjgl' | head -n 15 || true
+          done
+
+          echo "=== Tim file lwjgl-glfw-classes.jar ==="
+          for j in $(find . -not -path './.git/*' -name 'lwjgl-glfw-classes.jar' 2>/dev/null || true); do
+            echo "--- $j ($(stat -c%s "$j") B) ---"
+            unzip -p "$j" META-INF/MANIFEST.MF || true
+          done
 
       - uses: actions/upload-artifact@v4
         with:
