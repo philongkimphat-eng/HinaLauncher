@@ -78,29 +78,46 @@ jobs:
 
       - name: Check LWJGL versions
         run: |
-          echo "=== Tham chieu LWJGL trong code ==="
-          grep -rnE 'lwjgl-glfw-classes|liblwjgl|generated_lwjgl|runtimes/lwjgl3|lwjgl34' app/src app/build.gradle* .github/scripts 2>/dev/null | head -n 80 || true
+          JAR="app/src/main/assets/lwjgl3/lwjgl-glfw-classes.jar"
+          SO1="app/src/main/jniLibs/arm64-v8a/liblwjgl.so"
+          SO2="app/src/main/jniLibs/arm64-v8a/liblwjgl_opengl.so"
 
-          echo "=== File nen/jar/aar trong repo ==="
-          find . -not -path './.git/*' -not -path '*/build/*' \( -name '*.zip' -o -name '*.tar*' -o -name '*.jar' -o -name '*.aar' \) -ls 2>/dev/null | head -n 30 || true
+          echo "=== 1. org.lwjgl.Version trong JAR ==="
+          javap -c -constants -p -cp "$JAR" org.lwjgl.Version 2>/dev/null | head -n 45 || true
 
-          echo "=== File LWJGL/GLFW ben trong APK ==="
-          APK="app/build/outputs/apk/debug/app-debug.apk"
-          unzip -l "$APK" | grep -iE 'lwjgl|glfw' || true
-          mkdir -p /tmp/lwjgl_chk
-          unzip -o "$APK" 'lib/arm64-v8a/liblwjgl*.so' -d /tmp/lwjgl_chk || true
-          for s in /tmp/lwjgl_chk/lib/arm64-v8a/liblwjgl*.so; do
-            [ -f "$s" ] || continue
-            echo "--- $s ($(stat -c%s "$s") B) ---"
-            strings "$s" | grep -iE '3\.[0-9]+\.[0-9]|snapshot|3\.[0-9]+-' | head -n 20 || true
-            strings "$s" | grep -i 'lwjgl' | head -n 15 || true
-          done
+          echo "=== 2. Dieu kien bao Incompatible trong Library ==="
+          javap -c -p -cp "$JAR" org.lwjgl.system.Library 2>/dev/null | grep -B 20 -A 10 -i 'Incompatible' || true
 
-          echo "=== Tim file lwjgl-glfw-classes.jar ==="
-          for j in $(find . -not -path './.git/*' -name 'lwjgl-glfw-classes.jar' 2>/dev/null || true); do
-            echo "--- $j ($(stat -c%s "$j") B) ---"
-            unzip -p "$j" META-INF/MANIFEST.MF || true
-          done
+          echo "=== 3. So khop ham native org.lwjgl.system.* ==="
+          readelf -Ws --wide "$SO1" 2>/dev/null | awk '$7!="UND" && $8~/^Java_org_lwjgl_/ {sub(/@.*/,"",$8); print $8}' | sort -u > /tmp/so1_syms.txt || true
+          echo "liblwjgl.so Java_org_lwjgl_* count: $(wc -l < /tmp/so1_syms.txt)"
+          SHIM_CNT=$(grep -c '^JNIEXPORT' app/src/main/cpp/generated_lwjgl34_shim.c 2>/dev/null || true)
+          echo "shim JNI count: ${SHIM_CNT:-0}"
+          grep -E 'Version|MemoryUtil|APIUtil|ThreadLocalUtil|CheckIntrinsics' /tmp/so1_syms.txt | head -n 30 || true
+          javap -p -cp "$JAR" org.lwjgl.system.Library org.lwjgl.system.MemoryUtil org.lwjgl.system.MemoryAccessJNI org.lwjgl.system.ThreadLocalUtil 2>/dev/null | grep ' native ' | head -n 40 || true
+
+          echo "=== 4. EXTFramebufferObject trong JAR va liblwjgl_opengl.so ==="
+          javap -p -s -cp "$JAR" org.lwjgl.opengl.EXTFramebufferObject 2>/dev/null | grep -A 1 -E 'BindFramebuffer|GenFramebuffers' || true
+          readelf -Ws --wide "$SO2" 2>/dev/null | awk '$7!="UND" && $8~/EXTFramebufferObject/ {sub(/@.*/,"",$8); print $0}' | head -n 20 || true
+
+          echo "=== 5. Disasm EXTFramebufferObject trong liblwjgl_opengl.so ==="
+          OBJDUMP=$(find /usr/local/lib/android/sdk/ndk -name llvm-objdump 2>/dev/null | head -n 1 || true)
+          if [ -n "$OBJDUMP" ]; then
+            ADDR_BIND=$(readelf -Ws --wide "$SO2" 2>/dev/null | awk '$8~/EXTFramebufferObject_glBindFramebufferEXT(@.*)?$/ {print "0x"$2; exit}')
+            ADDR_GEN=$(readelf -Ws --wide "$SO2" 2>/dev/null | awk '$8~/EXTFramebufferObject_(n)?glGenFramebuffersEXT(@.*)?$/ {print "0x"$2; exit}')
+            echo "OBJDUMP=$OBJDUMP bind=$ADDR_BIND gen=$ADDR_GEN"
+            if [ -n "$ADDR_BIND" ]; then
+              STOP_BIND=$(printf "0x%x" $((ADDR_BIND + 0x60)))
+              "$OBJDUMP" -d --start-address="$ADDR_BIND" --stop-address="$STOP_BIND" "$SO2" || true
+            fi
+            if [ -n "$ADDR_GEN" ]; then
+              STOP_GEN=$(printf "0x%x" $((ADDR_GEN + 0x60)))
+              "$OBJDUMP" -d --start-address="$ADDR_GEN" --stop-address="$STOP_GEN" "$SO2" || true
+            fi
+          fi
+
+          echo "=== 6. Slot GLCapabilities trong JAR ==="
+          javap -p -cp "$JAR" org.lwjgl.opengl.GLCapabilities 2>/dev/null | grep -E 'final long gl' | nl -v 0 | grep -E 'gl(Bind|Gen)Framebuffer(s)?(EXT|ARB)?$' || true
 
       - uses: actions/upload-artifact@v4
         with:
