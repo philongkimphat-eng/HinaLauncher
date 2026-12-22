@@ -605,7 +605,7 @@ JNIEXPORT jint JNICALL Java_com_hinalauncher_GameBridge_launchJvm(
     setenv("POJAV_NATIVEDIR", nativeDir, 1);
     setenv("DRIVER_PATH", nativeDir, 1);
     setenv("LIBGL_VSYNC", "0", 1);
-    setenv("LIBGL_NOERROR", "1", 1);
+    setenv("LIBGL_NOERROR", "0", 1);
 
     if (is_mobileglues) {
         snprintf(g_mg_dir, sizeof(g_mg_dir), "%s/MG", gameDir);
