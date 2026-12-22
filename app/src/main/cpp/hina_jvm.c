@@ -175,6 +175,123 @@ static void write_crash_sym(const char *label, uintptr_t addr) {
     write_raw("\n");
 }
 
+#if defined(__aarch64__)
+static void write_hex32(uint32_t val) {
+    static const char hex[] = "0123456789abcdef";
+    char buf[8];
+    for (int i = 7; i >= 0; i--) {
+        buf[i] = hex[val & 0xFU];
+        val >>= 4;
+    }
+    if (g_log_fd >= 0) write(g_log_fd, buf, 8);
+}
+
+static int parse_hex_field(const char **pp, uintptr_t *out) {
+    const char *p = *pp;
+    uintptr_t v = 0;
+    int digits = 0;
+    while (*p) {
+        char c = *p;
+        uintptr_t d;
+        if (c >= '0' && c <= '9') d = (uintptr_t)(c - '0');
+        else if (c >= 'a' && c <= 'f') d = (uintptr_t)(c - 'a' + 10);
+        else if (c >= 'A' && c <= 'F') d = (uintptr_t)(c - 'A' + 10);
+        else break;
+        v = (v << 4) | d;
+        digits++;
+        p++;
+    }
+    if (digits == 0) return 0;
+    *out = v;
+    *pp = p;
+    return 1;
+}
+
+static int is_range_readable(uintptr_t start, size_t len) {
+    if (len == 0) return 0;
+    uintptr_t end = start + len;
+    if (end < start) return 0;
+    int fd = open("/proc/self/maps", O_RDONLY);
+    if (fd < 0) return 0;
+    char buf[2048];
+    size_t used = 0;
+    int found = 0;
+    int eof = 0;
+    while (!found && !eof) {
+        ssize_t r = read(fd, buf + used, sizeof(buf) - 1 - used);
+        if (r <= 0) eof = 1;
+        else used += (size_t)r;
+        buf[used] = '\0';
+        char *line = buf;
+        while (1) {
+            char *nl = strchr(line, '\n');
+            if (!nl) {
+                if (!eof || *line == '\0') break;
+            } else {
+                *nl = '\0';
+            }
+            const char *p = line;
+            uintptr_t lo = 0, hi = 0;
+            if (parse_hex_field(&p, &lo) && *p == '-' && (p++, parse_hex_field(&p, &hi)) && *p == ' ') {
+                p++;
+                if (p[0] == 'r' && start >= lo && end <= hi) {
+                    found = 1;
+                    break;
+                }
+            }
+            if (!nl) break;
+            line = nl + 1;
+        }
+        if (found || eof) break;
+        size_t rem = used - (size_t)(line - buf);
+        if (rem == used) {
+            used = 0;
+        } else if (rem > 0) {
+            memmove(buf, line, rem);
+            used = rem;
+        } else {
+            used = 0;
+        }
+    }
+    close(fd);
+    return found;
+}
+
+static void dump_code_words(const char *label, uintptr_t center, int before, int after) {
+    if (!is_valid_user_ptr(center) || (center & 3UL) != 0) return;
+    while (before > 0 && (center < (uintptr_t)before * 4UL ||
+            !is_range_readable(center - (uintptr_t)before * 4UL, (size_t)before * 4UL))) {
+        before -= 4;
+    }
+    if (before < 0) before = 0;
+    while (after > 0 && !is_range_readable(center, (size_t)after * 4UL)) {
+        after -= 4;
+    }
+    if (after < 0) after = 0;
+    if (before == 0 && after == 0) return;
+    uintptr_t start = center - (uintptr_t)before * 4UL;
+    int total = before + after;
+    if (!is_range_readable(start, (size_t)total * 4UL)) return;
+    const uint32_t *ins = (const uint32_t *)start;
+    for (int i = 0; i < total; i++) {
+        uintptr_t cur = start + (uintptr_t)i * 4UL;
+        if ((i % 8) == 0) {
+            write_raw("[JNI-CRASH] ");
+            write_raw(label);
+            write_raw(" @");
+            write_hex(cur);
+            write_raw(":");
+        }
+        write_raw(cur == center ? " *" : " ");
+        write_hex32(ins[i]);
+        if ((i % 8) == 7 || i == total - 1) {
+            write_raw("\n");
+        }
+    }
+    if (g_log_fd >= 0) fsync(g_log_fd);
+}
+#endif
+
 static void write_mobileglues_config(const char *mgDir) {
     mkdir(mgDir, 0755);
     char cfgPath[1024];
@@ -235,28 +352,35 @@ static void hina_crash_handler(int sig, siginfo_t *info, void *ucontext) {
         write_hex(sp);
         write_raw(" fp=");
         write_hex(fp);
-        write_raw("\n[JNI-CRASH] x0=");
-        write_hex((uintptr_t)uc->uc_mcontext.regs[0]);
-        write_raw(" x1=");
-        write_hex((uintptr_t)uc->uc_mcontext.regs[1]);
-        write_raw(" x2=");
-        write_hex((uintptr_t)uc->uc_mcontext.regs[2]);
-        write_raw(" x3=");
-        write_hex((uintptr_t)uc->uc_mcontext.regs[3]);
         write_raw("\n");
+
+        for (int r = 0; r < 29; r += 4) {
+            write_raw("[JNI-CRASH]");
+            for (int k = 0; k < 4 && (r + k) < 29; k++) {
+                int idx = r + k;
+                write_raw(" x");
+                write_int(idx);
+                write_raw("=");
+                write_hex((uintptr_t)uc->uc_mcontext.regs[idx]);
+            }
+            write_raw("\n");
+        }
         if (g_log_fd >= 0) fsync(g_log_fd);
 
         write_crash_sym("[JNI-CRASH] pc_sym=", pc);
         write_crash_sym("[JNI-CRASH] lr_sym=", lr);
         if (g_log_fd >= 0) fsync(g_log_fd);
 
+        uintptr_t fp1_ret = 0;
         uintptr_t cur_fp = fp;
         for (int i = 0; i < 16; i++) {
             if (!is_valid_user_ptr(cur_fp) || (cur_fp & 7UL) != 0 || cur_fp < sp || (cur_fp - sp) > 0x10000UL) break;
+            if (!is_range_readable(cur_fp, 16)) break;
             uintptr_t *frame = (uintptr_t *)cur_fp;
             uintptr_t next_fp = frame[0];
             uintptr_t ret = frame[1];
             if (is_valid_user_ptr(ret)) {
+                if (i == 1) fp1_ret = ret;
                 write_raw("[JNI-CRASH] fp[");
                 write_int(i);
                 write_raw("]=");
@@ -267,7 +391,26 @@ static void hina_crash_handler(int sig, siginfo_t *info, void *ucontext) {
         }
         if (g_log_fd >= 0) fsync(g_log_fd);
 
-        if (is_valid_user_ptr(sp) && (sp & 7UL) == 0) {
+        dump_code_words("code_pc", pc, 8, 8);
+        dump_code_words("code_lr", lr, 8, 4);
+        if (fp1_ret) dump_code_words("code_fp1", fp1_ret, 64, 16);
+
+        if (is_valid_user_ptr(sp) && (sp & 7UL) == 0 && is_range_readable(sp, 32 * sizeof(uintptr_t))) {
+            uintptr_t *sptr = (uintptr_t *)sp;
+            for (int i = 0; i < 32; i += 4) {
+                write_raw("[JNI-CRASH] stk_raw[");
+                write_int(i);
+                write_raw("]:");
+                for (int k = 0; k < 4; k++) {
+                    write_raw(" ");
+                    write_hex(sptr[i + k]);
+                }
+                write_raw("\n");
+            }
+            if (g_log_fd >= 0) fsync(g_log_fd);
+        }
+
+        if (is_valid_user_ptr(sp) && (sp & 7UL) == 0 && is_range_readable(sp, 512 * sizeof(uintptr_t))) {
             uintptr_t *sptr = (uintptr_t *)sp;
             int adreno_hits = 0;
             int other_hits = 0;
