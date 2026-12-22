@@ -1,8 +1,10 @@
 import glob
+import hashlib
 import json
 import os
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -26,6 +28,11 @@ APK_REPOS = [
     "FCL-Team/FoldCraftLauncher",
     "MovTery/ZalithLauncher",
 ]
+LWJGL_ALIGN_REPOS = [
+    "MojoLauncher/MojoLauncher",
+    "FCL-Team/FoldCraftLauncher",
+    "MovTery/ZalithLauncher2",
+]
 MODERN_EXTRA_REPOS = [
     "MobileGL-Dev/MobileGlues-release",
     "MovTery/ZalithLauncher2",
@@ -46,6 +53,25 @@ OWN_POJAV = {
     "pojavGetCurrentContext", "pojavSetWindowHint",
     "pojavPumpEvents", "pojavStartPumping", "pojavStopPumping",
 }
+GL_CAP_CHECKS = [
+    (("GL30C_glBindFramebuffer", "GL30_glBindFramebuffer"), "glBindFramebuffer"),
+    (("GL30C_nglGenFramebuffers", "GL30_nglGenFramebuffers"), "glGenFramebuffers"),
+    (("EXTFramebufferObject_glBindFramebufferEXT",), "glBindFramebufferEXT"),
+    (("EXTFramebufferObject_nglDeleteFramebuffersEXT",), "glDeleteFramebuffersEXT"),
+    (("EXTFramebufferObject_nglGenFramebuffersEXT",), "glGenFramebuffersEXT"),
+    (("EXTFramebufferObject_glCheckFramebufferStatusEXT",), "glCheckFramebufferStatusEXT"),
+    (("EXTFramebufferObject_glFramebufferTexture1DEXT",), "glFramebufferTexture1DEXT"),
+    (("EXTFramebufferObject_glFramebufferTexture2DEXT",), "glFramebufferTexture2DEXT"),
+    (("EXTFramebufferObject_glFramebufferTexture3DEXT",), "glFramebufferTexture3DEXT"),
+    (("EXTFramebufferObject_glFramebufferRenderbufferEXT",), "glFramebufferRenderbufferEXT"),
+]
+CORE_SYS_CLASSES = (
+    "org.lwjgl.system.MemoryUtil",
+    "org.lwjgl.system.MemoryAccessJNI",
+    "org.lwjgl.system.ThreadLocalUtil",
+    "org.lwjgl.system.Library",
+    "org.lwjgl.system.SharedLibraryUtil",
+)
 
 
 def http_req(url):
@@ -74,6 +100,14 @@ def is_arm64_elf(path):
         return len(h) == 20 and h[:4] == b"\x7fELF" and h[4] == 2 and int.from_bytes(h[18:20], "little") == 183
     except OSError:
         return False
+
+
+def file_sha1(path):
+    h = hashlib.sha1()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
 
 
 def find_unpack200():
@@ -533,6 +567,428 @@ def list_defined_jni_symbols(so_path):
     except OSError:
         pass
     return syms
+
+
+def read_jar_arm64_sha1s(jar_path):
+    out = {}
+    try:
+        with zipfile.ZipFile(jar_path) as zf:
+            for n in zf.namelist():
+                nl = n.lower()
+                if nl.endswith(".sha1") and "linux" in nl and "arm64" in nl:
+                    base = os.path.basename(n)[:-5].lower()
+                    if base.startswith("liblwjgl"):
+                        out[base] = zf.read(n).decode("utf-8", errors="replace").strip().lower()
+    except Exception:
+        pass
+    return out
+
+
+def get_jar_lwjgl_version(jar_path):
+    try:
+        res = subprocess.run(
+            ["javap", "-constants", "-p", "-cp", jar_path, "org.lwjgl.Version"],
+            capture_output=True, text=True,
+        )
+        if res.returncode != 0:
+            return None
+        maj = re.search(r"VERSION_MAJOR\s*=\s*(\d+)", res.stdout)
+        minv = re.search(r"VERSION_MINOR\s*=\s*(\d+)", res.stdout)
+        rev = re.search(r"VERSION_REVISION\s*=\s*(\d+)", res.stdout)
+        if maj and minv:
+            return (int(maj.group(1)), int(minv.group(1)), int(rev.group(1)) if rev else 0)
+    except Exception:
+        pass
+    return None
+
+
+def jar_has_pojav_glfw(jar_path):
+    try:
+        with zipfile.ZipFile(jar_path) as zf:
+            names = zf.namelist()
+        return (
+            "org/lwjgl/glfw/GLFW.class" in names
+            and "org/lwjgl/opengl/GLCapabilities.class" in names
+            and any("callbackbridge" in n.lower() and n.endswith(".class") for n in names)
+        )
+    except Exception:
+        return False
+
+
+def get_jar_glcap_offsets(jar_path):
+    offsets = {}
+    try:
+        res = subprocess.run(
+            ["javap", "-c", "-p", "-cp", jar_path, "org.lwjgl.opengl.GLCapabilities"],
+            capture_output=True, text=True,
+        )
+        if res.returncode != 0:
+            return offsets
+        lines = res.stdout.splitlines()
+        wanted = {field for _, field in GL_CAP_CHECKS}
+        for i, ln in enumerate(lines):
+            pm = re.search(r"putfield\s+#\d+\s+//\s+Field\s+([A-Za-z0-9_$]+):J", ln)
+            if not pm:
+                continue
+            fname = pm.group(1)
+            if fname not in wanted:
+                continue
+            if i >= 2 and "PointerBuffer.get:(I)J" in lines[i - 1]:
+                im = re.search(
+                    r"\b(?:sipush|bipush)\s+(\d+)|\biconst_([0-5])\b|\bldc(?:_w)?\s+#\d+\s+//\s+int\s+(\d+)",
+                    lines[i - 2],
+                )
+                if im:
+                    idx = int(im.group(1) or im.group(2) or im.group(3))
+                    offsets[fname] = idx * 8
+        if len(offsets) < len(wanted):
+            fields = []
+            for ln in lines:
+                m = re.match(r"^\s+(?:public\s+)?final long ([^;\s]+);", ln)
+                if m:
+                    fields.append(m.group(1))
+            for idx, fname in enumerate(fields):
+                if fname in wanted and fname not in offsets:
+                    offsets[fname] = idx * 8
+    except Exception:
+        pass
+    return offsets
+
+
+def get_required_core_jni_syms(jar_path):
+    syms = set()
+    try:
+        with zipfile.ZipFile(jar_path) as zf:
+            names = set(zf.namelist())
+        present = [c for c in CORE_SYS_CLASSES if c.replace(".", "/") + ".class" in names]
+        for cls in present:
+            res = subprocess.run(["javap", "-p", "-s", "-cp", jar_path, cls], capture_output=True, text=True)
+            if res.returncode != 0:
+                continue
+            raw = res.stdout.splitlines()
+            methods = []
+            for idx, ln in enumerate(raw):
+                if " native " not in ln or "(" not in ln:
+                    continue
+                m = re.search(r"\b([A-Za-z0-9_$]+)\s*\(", ln)
+                if not m:
+                    continue
+                desc = ""
+                if idx + 1 < len(raw) and "descriptor:" in raw[idx + 1]:
+                    desc = raw[idx + 1].split("descriptor:", 1)[1].strip()
+                if desc.startswith("(") and ")" in desc:
+                    methods.append((m.group(1), desc))
+            counts = {}
+            for nm, _ in methods:
+                counts[nm] = counts.get(nm, 0) + 1
+            cls_jni = jni_escape(cls.replace(".", "/"))
+            for nm, desc in methods:
+                arg_desc = desc[1:].split(")", 1)[0]
+                sym = f"Java_{cls_jni}_{jni_escape(nm)}"
+                if counts[nm] > 1:
+                    sym += f"__{jni_escape(arg_desc)}"
+                syms.add(sym)
+    except Exception:
+        pass
+    return syms
+
+
+def decode_aarch64_cap_offset(fn_bytes):
+    n = len(fn_bytes) // 4
+    if n < 3:
+        return None
+    words = struct.unpack(f"<{n}I", fn_bytes[:n * 4])
+    cap_reg = None
+    loaded = {}
+    for w in words:
+        if (w & 0xffc00000) == 0xf9400000:
+            rt = w & 0x1f
+            rn = (w >> 5) & 0x1f
+            imm_bytes = ((w >> 10) & 0xfff) * 8
+            if imm_bytes == 0x18 and cap_reg is None:
+                cap_reg = rt
+            elif (cap_reg is None or rn == cap_reg) and imm_bytes >= 0x20:
+                loaded[rt] = imm_bytes
+        if (w & 0xfffffc1f) == 0xd61f0000:
+            br_reg = (w >> 5) & 0x1f
+            if br_reg in loaded:
+                return loaded[br_reg]
+    return None
+
+
+def get_so_glcap_offsets(so_path):
+    result = {}
+    try:
+        sec_res = subprocess.run(["readelf", "-S", "--wide", so_path], capture_output=True, text=True)
+        sym_res = subprocess.run(["readelf", "-Ws", "--wide", so_path], capture_output=True, text=True)
+        if sec_res.returncode != 0 or sym_res.returncode != 0:
+            return result
+        sections = []
+        sec_pat = re.compile(r"^\s*\[\s*\d+\]\s+\S+\s+(\S+)\s+([0-9a-fA-F]+)\s+([0-9a-fA-F]+)\s+([0-9a-fA-F]+)")
+        for ln in sec_res.stdout.splitlines():
+            m = sec_pat.match(ln)
+            if m and m.group(1) == "PROGBITS":
+                va, off, sz = int(m.group(2), 16), int(m.group(3), 16), int(m.group(4), 16)
+                if sz > 0:
+                    sections.append((va, off, sz))
+        sym_map = []
+        for ln in sym_res.stdout.splitlines():
+            parts = ln.split()
+            if len(parts) >= 8 and parts[6] != "UND" and parts[7].startswith("Java_org_lwjgl_opengl_"):
+                sym_name = parts[7].split("@", 1)[0]
+                vaddr = int(parts[1], 16)
+                sym_sz = int(parts[2], 0) if parts[2].isdigit() or parts[2].startswith("0x") else 0
+                sym_map.append((sym_name, vaddr, max(sym_sz, 24)))
+        with open(so_path, "rb") as f:
+            elf_data = f.read()
+
+        def vaddr_to_foff(vaddr):
+            for va, off, sz in sections:
+                if va <= vaddr < va + sz:
+                    return off + (vaddr - va)
+            return None
+
+        for sub_pats, field_name in GL_CAP_CHECKS:
+            hit = None
+            for sp in sub_pats:
+                for sym_name, vaddr, sym_sz in sym_map:
+                    if sym_name.endswith(sp) or (f"_{sp}__" in sym_name):
+                        hit = (vaddr, min(sym_sz, 96))
+                        break
+                if hit:
+                    break
+            if hit:
+                foff = vaddr_to_foff(hit[0])
+                if foff is not None and foff + 12 <= len(elf_data):
+                    cap_off = decode_aarch64_cap_offset(elf_data[foff:foff + hit[1]])
+                    if cap_off is not None:
+                        result[field_name] = cap_off
+    except Exception:
+        pass
+    return result
+
+
+def evaluate_lwjgl_pair(jar_offsets, jar_sha1s, required_exported_syms, so_lwjgl_path, so_gl_path):
+    so_offsets = get_so_glcap_offsets(so_gl_path)
+    matched, mismatched = 0, []
+    for _, field_name in GL_CAP_CHECKS:
+        if field_name in jar_offsets and field_name in so_offsets:
+            if jar_offsets[field_name] == so_offsets[field_name]:
+                matched += 1
+            else:
+                mismatched.append((field_name, jar_offsets[field_name], so_offsets[field_name]))
+    actual_core_sha1 = file_sha1(so_lwjgl_path)
+    actual_gl_sha1 = file_sha1(so_gl_path)
+    sha1_core_ok = bool(jar_sha1s.get("liblwjgl.so")) and actual_core_sha1 == jar_sha1s["liblwjgl.so"]
+    sha1_gl_ok = bool(jar_sha1s.get("liblwjgl_opengl.so")) and actual_gl_sha1 == jar_sha1s["liblwjgl_opengl.so"]
+    so_syms = list_defined_jni_symbols(so_lwjgl_path)
+    missing_sys = sorted(s for s in required_exported_syms if s not in so_syms) if required_exported_syms else []
+    aligned = matched >= 6 and not mismatched and not missing_sys
+    return {
+        "aligned": aligned,
+        "matched": matched,
+        "mismatched": mismatched,
+        "sha1_exact": sha1_core_ok and sha1_gl_ok,
+        "sha1_core_ok": sha1_core_ok,
+        "sha1_gl_ok": sha1_gl_ok,
+        "actual_core_sha1": actual_core_sha1,
+        "actual_gl_sha1": actual_gl_sha1,
+        "so_offsets": so_offsets,
+        "missing_sys": missing_sys,
+    }
+
+
+def fmt_off(val):
+    return f"0x{val:x}" if val is not None else "?"
+
+
+def replace_jni_lwjgl_sos(so_dir_path):
+    for fn in os.listdir(JNI_DIR):
+        if fn.lower().startswith("liblwjgl") and fn.lower().endswith(".so"):
+            os.remove(os.path.join(JNI_DIR, fn))
+    copied = []
+    for fn in sorted(os.listdir(so_dir_path)):
+        low = fn.lower()
+        if not (low.startswith("liblwjgl") and low.endswith(".so")):
+            continue
+        if low in ("liblwjgl_vma.so", "liblwjgl_spng.so"):
+            continue
+        src = os.path.join(so_dir_path, fn)
+        dst = os.path.join(JNI_DIR, fn)
+        if is_arm64_elf(src):
+            shutil.copyfile(src, dst)
+            copied.append(fn)
+    return copied
+
+
+def ensure_aligned_lwjgl3():
+    cur_jar = os.path.join(LWJGL_DIR, "lwjgl-glfw-classes.jar")
+    cur_core = os.path.join(JNI_DIR, "liblwjgl.so")
+    cur_gl = os.path.join(JNI_DIR, "liblwjgl_opengl.so")
+    if not (os.path.exists(cur_jar) and os.path.exists(cur_core) and os.path.exists(cur_gl)):
+        print("[ERROR] Missing LWJGL3 files before alignment check.")
+        sys.exit(1)
+
+    cur_ver = get_jar_lwjgl_version(cur_jar)
+    cur_jar_offsets = get_jar_glcap_offsets(cur_jar)
+    cur_jar_sha1s = read_jar_arm64_sha1s(cur_jar)
+    cur_exported_sys = get_required_core_jni_syms(cur_jar) & list_defined_jni_symbols(cur_core)
+
+    cur_ev = evaluate_lwjgl_pair(cur_jar_offsets, cur_jar_sha1s, cur_exported_sys, cur_core, cur_gl)
+    print(
+        f"[CHECK] Current Pojav pair v{cur_ver}: matched={cur_ev['matched']}/{len(GL_CAP_CHECKS)} "
+        f"mismatched={len(cur_ev['mismatched'])} sha1_exact={cur_ev['sha1_exact']} "
+        f"bind={fmt_off(cur_jar_offsets.get('glBindFramebuffer'))}/{fmt_off(cur_ev['so_offsets'].get('glBindFramebuffer'))} "
+        f"bindEXT={fmt_off(cur_jar_offsets.get('glBindFramebufferEXT'))}/{fmt_off(cur_ev['so_offsets'].get('glBindFramebufferEXT'))} "
+        f"genEXT={fmt_off(cur_jar_offsets.get('glGenFramebuffersEXT'))}/{fmt_off(cur_ev['so_offsets'].get('glGenFramebuffersEXT'))}"
+    )
+    if cur_ev["aligned"]:
+        print("[OK] Bundled LWJGL3 jar and native .so GLCapabilities offsets match.")
+        return
+
+    print("[WARN] Bundled PojavLauncher LWJGL3 pair is misaligned! Searching Android ARM64 launchers for an aligned set...")
+    best_so_only = None  # (score_tuple, label, extracted_dir, ev)
+    best_pair = None     # (score_tuple, label, extracted_jar, extracted_dir, ver, ev)
+    audit_rows = []
+
+    with tempfile.TemporaryDirectory() as work:
+        cand_idx = 0
+        for repo in LWJGL_ALIGN_REPOS:
+            print(f"[INFO] Scanning {repo} for aligned LWJGL3...")
+            try:
+                rels = api_json(f"https://api.github.com/repos/{repo}/releases?per_page=5")
+            except Exception as e:
+                print(f"[WARN] {repo}: {e}")
+                continue
+            for rel in rels[:3]:
+                apks = []
+                for a in rel.get("assets", []):
+                    name = a["name"].lower()
+                    if any(b in name for b in ("x86", "armeabi", "arm32", "debug", "ios")):
+                        continue
+                    if name.endswith(".apk"):
+                        prio = 0 if ("arm64" in name or "aarch64" in name) else 1
+                        apks.append((prio, a["name"], a["browser_download_url"]))
+                apks.sort()
+                for _, aname, url in apks[:2]:
+                    apk_path = os.path.join(work, f"dl_{cand_idx}.apk")
+                    cand_idx += 1
+                    try:
+                        print(f"[INFO] Downloading {aname} from {repo}...")
+                        download(url, apk_path)
+                    except Exception as e:
+                        print(f"[WARN] Failed {aname}: {e}")
+                        continue
+
+                    try:
+                        with zipfile.ZipFile(apk_path) as zf:
+                            so_groups = {}
+                            jar_members = []
+                            for info in zf.infolist():
+                                n = info.filename
+                                nl = n.lower()
+                                if info.is_dir():
+                                    continue
+                                if nl.endswith(".so") and not any(b in nl for b in ("x86", "armeabi", "arm32", "mips")):
+                                    base = os.path.basename(nl)
+                                    if base.startswith("liblwjgl"):
+                                        so_groups.setdefault(os.path.dirname(n), []).append(n)
+                                elif nl.endswith(".jar") and "lwjgl" in nl:
+                                    jar_members.append(n)
+
+                            extracted_so_dirs = []
+                            for grp_idx, (grp_dir, members) in enumerate(sorted(so_groups.items())):
+                                bases = {os.path.basename(m).lower() for m in members}
+                                if "liblwjgl.so" not in bases or "liblwjgl_opengl.so" not in bases:
+                                    continue
+                                out_dir = os.path.join(work, f"so_{cand_idx}_{grp_idx}")
+                                os.makedirs(out_dir, exist_ok=True)
+                                for m in members:
+                                    dst = os.path.join(out_dir, os.path.basename(m))
+                                    with zf.open(m) as src, open(dst, "wb") as out:
+                                        shutil.copyfileobj(src, out)
+                                core_p = os.path.join(out_dir, "liblwjgl.so")
+                                gl_p = os.path.join(out_dir, "liblwjgl_opengl.so")
+                                if not (is_arm64_elf(core_p) and is_arm64_elf(gl_p)):
+                                    continue
+                                label = f"{repo}/{aname}:{grp_dir}"
+                                extracted_so_dirs.append((label, out_dir, core_p, gl_p))
+
+                                ev = evaluate_lwjgl_pair(cur_jar_offsets, cur_jar_sha1s, cur_exported_sys, core_p, gl_p)
+                                audit_rows.append(
+                                    f"  PASS1 {label} | core={os.path.getsize(core_p)}B gl={os.path.getsize(gl_p)}B | "
+                                    f"match={ev['matched']}/{len(GL_CAP_CHECKS)} mis={len(ev['mismatched'])} "
+                                    f"sha1={ev['sha1_exact']} sysMiss={len(ev['missing_sys'])} | "
+                                    f"bind={fmt_off(ev['so_offsets'].get('glBindFramebuffer'))} "
+                                    f"bindEXT={fmt_off(ev['so_offsets'].get('glBindFramebufferEXT'))} "
+                                    f"genEXT={fmt_off(ev['so_offsets'].get('glGenFramebuffersEXT'))}"
+                                )
+                                if ev["aligned"]:
+                                    score = (1 if ev["sha1_exact"] else 0, ev["matched"])
+                                    if best_so_only is None or score > best_so_only[0]:
+                                        best_so_only = (score, label, out_dir, ev)
+                                    if ev["sha1_exact"]:
+                                        copied = replace_jni_lwjgl_sos(out_dir)
+                                        print(f"[OK] PASS1 EXACT SHA1 MATCH from {label}! Replaced: {', '.join(copied)}")
+                                        return
+
+                            # Pass 2 candidate evaluation within this same APK (only 3.3.x jars with Pojav GLFW)
+                            for j_idx, jm in enumerate(jar_members):
+                                j_out = os.path.join(work, f"jar_{cand_idx}_{j_idx}.jar")
+                                with zf.open(jm) as src, open(j_out, "wb") as out:
+                                    shutil.copyfileobj(src, out)
+                                ver = get_jar_lwjgl_version(j_out)
+                                if not ver or ver[:2] != (3, 3) or not jar_has_pojav_glfw(j_out):
+                                    continue
+                                j_off = get_jar_glcap_offsets(j_out)
+                                j_sha = read_jar_arm64_sha1s(j_out)
+                                j_sys = get_required_core_jni_syms(j_out) & list_defined_jni_symbols(cur_core)
+                                for label, out_dir, core_p, gl_p in extracted_so_dirs:
+                                    ev = evaluate_lwjgl_pair(j_off, j_sha, j_sys, core_p, gl_p)
+                                    audit_rows.append(
+                                        f"  PASS2 {label} + {jm} (v{ver}) | "
+                                        f"match={ev['matched']}/{len(GL_CAP_CHECKS)} mis={len(ev['mismatched'])} "
+                                        f"sha1={ev['sha1_exact']} sysMiss={len(ev['missing_sys'])} | "
+                                        f"jarBindEXT={fmt_off(j_off.get('glBindFramebufferEXT'))} "
+                                        f"soBindEXT={fmt_off(ev['so_offsets'].get('glBindFramebufferEXT'))}"
+                                    )
+                                    if ev["aligned"]:
+                                        score = (1 if ev["sha1_exact"] else 0, ev["matched"])
+                                        if best_pair is None or score > best_pair[0]:
+                                            best_pair = (score, f"{label} + {jm}", j_out, out_dir, ver, ev)
+                    except Exception as e:
+                        print(f"[WARN] Could not inspect {aname}: {e}")
+
+        print("[INFO] LWJGL3 alignment audit:")
+        for row in audit_rows:
+            print(row)
+
+        if best_so_only is not None:
+            _, label, out_dir, ev = best_so_only
+            copied = replace_jni_lwjgl_sos(out_dir)
+            print(
+                f"[OK] PASS1 OFFSET-ALIGNED ({ev['matched']}/{len(GL_CAP_CHECKS)}, sha1_exact={ev['sha1_exact']}) "
+                f"from {label}! Kept Pojav lwjgl-glfw-classes.jar; replaced: {', '.join(copied)}"
+            )
+            return
+
+        if best_pair is not None:
+            _, label, j_out, out_dir, ver, ev = best_pair
+            for fn in os.listdir(LWJGL_DIR):
+                if fn.lower().endswith(".jar"):
+                    os.remove(os.path.join(LWJGL_DIR, fn))
+            dst_jar = os.path.join(LWJGL_DIR, "lwjgl-glfw-classes.jar")
+            shutil.copyfile(j_out, dst_jar)
+            copied = replace_jni_lwjgl_sos(out_dir)
+            generate_bridge_c([dst_jar])
+            print(
+                f"[OK] PASS2 MATCHED 3.3.x PAIR v{ver} ({ev['matched']}/{len(GL_CAP_CHECKS)}, sha1_exact={ev['sha1_exact']}) "
+                f"from {label}! Replaced jar +: {', '.join(copied)}"
+            )
+            return
+
+    print("[ERROR] No aligned LWJGL3 jar + liblwjgl*.so pair found across Android launcher APKs!")
+    sys.exit(1)
 
 
 def list_defined_sdl_symbols(c_path):
@@ -1291,6 +1747,7 @@ def try_apk_repo(repo):
 def main():
     for repo in APK_REPOS:
         if try_apk_repo(repo):
+            ensure_aligned_lwjgl3()
             fetch_modern_extras()
             generate_lwjgl34_shim_c()
             build_hina_bootstrap_jar()
