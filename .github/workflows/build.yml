@@ -17,6 +17,21 @@ jobs:
           java-version: '17'
           distribution: 'temurin'
 
+      - name: Check LWJGL versions
+        run: |
+          echo "=== Tat ca file LWJGL trong repo ==="
+          find . -maxdepth 8 \( -iname '*lwjgl*' \) -ls
+          echo "=== Manifest cua file jar ==="
+          for j in $(find . -name 'lwjgl-glfw-classes.jar'); do
+            echo "--- $j ---"
+            unzip -p "$j" META-INF/MANIFEST.MF || true
+          done
+          echo "=== Chuoi phien ban trong .so ==="
+          for s in $(find . -name 'liblwjgl.so' -o -name 'liblwjgl_opengl.so'); do
+            echo "--- $s ---"
+            strings "$s" | grep -iE '3\.[0-9]+\.[0-9]|snapshot|lwjgl' | head -n 25 || true
+          done
+
       - name: Setup Fixed Debug Keystore
         env:
           HINA_KEYSTORE_B64: ${{ secrets.HINA_KEYSTORE_B64 }}
