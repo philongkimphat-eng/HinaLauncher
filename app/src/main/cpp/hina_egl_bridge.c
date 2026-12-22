@@ -29,6 +29,11 @@ extern void *hina_get_jvm_dl(void);
 extern void *hina_get_gl_dl(void);
 
 typedef jint (*JNI_GetCreatedJavaVMs_fn)(JavaVM **, jsize, jsize *);
+typedef const unsigned char *(*glGetString_fn)(unsigned int name);
+typedef unsigned int (*glGetError_fn)(void);
+typedef void (*gen_fb_fn)(int n, unsigned int *ids);
+typedef void (*bind_fb_fn)(unsigned int target, unsigned int fb);
+typedef void (*del_fb_fn)(int n, const unsigned int *ids);
 
 static pthread_mutex_t g_egl_lock = PTHREAD_MUTEX_INITIALIZER;
 static ANativeWindow *g_window = NULL;
@@ -51,6 +56,8 @@ static int g_cfg_logged = 0;
 static long g_ctx_tid = 0;
 static int g_swap_started = 0;
 static int g_gl_fb_logs = 0;
+static int g_fbo_logs = 0;
+static int g_fbo_res_logs = 0;
 
 static long hina_tid(void) {
     return (long)syscall(SYS_gettid);
@@ -155,6 +162,190 @@ static void *hina_get_raw_gl_proc(const char *name) {
         return sym;
     }
     return NULL;
+}
+
+/* ===== FBO diagnostic hooks & probe cho GL4ES / Adreno ===== */
+static void log_fbo_resolve(const char *name, void *raw_addr) {
+    if (__sync_fetch_and_add(&g_fbo_res_logs, 1) >= 24) return;
+    char msg[192];
+    snprintf(msg, sizeof(msg), "[FBO-RES] %s -> raw=%p", name, raw_addr);
+    hina_log_line(msg);
+}
+
+static void hina_trace_gen_fb(const char *tag, int n, unsigned int *ids, gen_fb_fn real_fn) {
+    int idx = __sync_fetch_and_add(&g_fbo_logs, 1);
+    if (idx < 40) {
+        char msg[256];
+        snprintf(msg, sizeof(msg),
+            "[FBO] %s(n=%d, ids=%p) tid=%ld ctx=%p draw=%p",
+            tag, n, (void *)ids, hina_tid(),
+            (void *)eglGetCurrentContext(), (void *)eglGetCurrentSurface(EGL_DRAW));
+        hina_log_line(msg);
+    }
+    if (n <= 0 || n > 4096 || !ids) {
+        char msg[160];
+        snprintf(msg, sizeof(msg), "[FBO-GUARD] Bo qua %s vi n=%d ids=%p", tag, n, (void *)ids);
+        hina_log_line(msg);
+        return;
+    }
+    if (real_fn) {
+        real_fn(n, ids);
+        if (idx < 40) {
+            char msg[128];
+            snprintf(msg, sizeof(msg), "[FBO] %s OK -> first_id=%u", tag, ids[0]);
+            hina_log_line(msg);
+        }
+    }
+}
+
+static void hina_trace_bind_fb(const char *tag, unsigned int target, unsigned int fb, bind_fb_fn real_fn) {
+    int idx = __sync_fetch_and_add(&g_fbo_logs, 1);
+    if (idx < 40) {
+        char msg[256];
+        snprintf(msg, sizeof(msg),
+            "[FBO] %s(target=0x%x, fb=%u) tid=%ld ctx=%p draw=%p",
+            tag, target, fb, hina_tid(),
+            (void *)eglGetCurrentContext(), (void *)eglGetCurrentSurface(EGL_DRAW));
+        hina_log_line(msg);
+    }
+    if (real_fn) {
+        real_fn(target, fb);
+        if (idx < 40) {
+            char msg[128];
+            snprintf(msg, sizeof(msg), "[FBO] %s OK", tag);
+            hina_log_line(msg);
+        }
+    }
+}
+
+static void hina_trace_del_fb(const char *tag, int n, const unsigned int *ids, del_fb_fn real_fn) {
+    int idx = __sync_fetch_and_add(&g_fbo_logs, 1);
+    if (idx < 40) {
+        unsigned int first = (n > 0 && ids) ? ids[0] : 0;
+        char msg[256];
+        snprintf(msg, sizeof(msg),
+            "[FBO] %s(n=%d, ids=%p, first=%u) tid=%ld ctx=%p",
+            tag, n, (void *)ids, first, hina_tid(), (void *)eglGetCurrentContext());
+        hina_log_line(msg);
+    }
+    if (n <= 0 || n > 4096 || !ids) return;
+    if (real_fn) {
+        real_fn(n, ids);
+    }
+}
+
+static void hina_glGenFramebuffers(int n, unsigned int *ids) {
+    static gen_fb_fn real_fn = NULL;
+    if (!real_fn) real_fn = (gen_fb_fn)hina_get_raw_gl_proc("glGenFramebuffers");
+    hina_trace_gen_fb("glGenFramebuffers", n, ids, real_fn);
+}
+
+static void hina_glGenFramebuffersEXT(int n, unsigned int *ids) {
+    static gen_fb_fn real_fn = NULL;
+    if (!real_fn) real_fn = (gen_fb_fn)hina_get_raw_gl_proc("glGenFramebuffersEXT");
+    hina_trace_gen_fb("glGenFramebuffersEXT", n, ids, real_fn);
+}
+
+static void hina_glGenFramebuffersARB(int n, unsigned int *ids) {
+    static gen_fb_fn real_fn = NULL;
+    if (!real_fn) real_fn = (gen_fb_fn)hina_get_raw_gl_proc("glGenFramebuffersARB");
+    hina_trace_gen_fb("glGenFramebuffersARB", n, ids, real_fn);
+}
+
+static void hina_glBindFramebuffer(unsigned int target, unsigned int fb) {
+    static bind_fb_fn real_fn = NULL;
+    if (!real_fn) real_fn = (bind_fb_fn)hina_get_raw_gl_proc("glBindFramebuffer");
+    hina_trace_bind_fb("glBindFramebuffer", target, fb, real_fn);
+}
+
+static void hina_glBindFramebufferEXT(unsigned int target, unsigned int fb) {
+    static bind_fb_fn real_fn = NULL;
+    if (!real_fn) real_fn = (bind_fb_fn)hina_get_raw_gl_proc("glBindFramebufferEXT");
+    hina_trace_bind_fb("glBindFramebufferEXT", target, fb, real_fn);
+}
+
+static void hina_glBindFramebufferARB(unsigned int target, unsigned int fb) {
+    static bind_fb_fn real_fn = NULL;
+    if (!real_fn) real_fn = (bind_fb_fn)hina_get_raw_gl_proc("glBindFramebufferARB");
+    hina_trace_bind_fb("glBindFramebufferARB", target, fb, real_fn);
+}
+
+static void hina_glDeleteFramebuffers(int n, const unsigned int *ids) {
+    static del_fb_fn real_fn = NULL;
+    if (!real_fn) real_fn = (del_fb_fn)hina_get_raw_gl_proc("glDeleteFramebuffers");
+    hina_trace_del_fb("glDeleteFramebuffers", n, ids, real_fn);
+}
+
+static void hina_glDeleteFramebuffersEXT(int n, const unsigned int *ids) {
+    static del_fb_fn real_fn = NULL;
+    if (!real_fn) real_fn = (del_fb_fn)hina_get_raw_gl_proc("glDeleteFramebuffersEXT");
+    hina_trace_del_fb("glDeleteFramebuffersEXT", n, ids, real_fn);
+}
+
+static void probe_fbo_after_make_current(void) {
+    char msg[320];
+    snprintf(msg, sizeof(msg),
+        "[EGL-PROBE] Start tid=%ld ctx=%p draw=%p read=%p",
+        hina_tid(),
+        (void *)eglGetCurrentContext(),
+        (void *)eglGetCurrentSurface(EGL_DRAW),
+        (void *)eglGetCurrentSurface(EGL_READ));
+    hina_log_line(msg);
+
+    void *glesDl = dlopen("libGLESv2.so", RTLD_LAZY);
+    void *glDl = hina_get_gl_dl();
+
+    gen_fb_fn gles_gen = glesDl ? (gen_fb_fn)dlsym(glesDl, "glGenFramebuffers") : NULL;
+    del_fb_fn gles_del = glesDl ? (del_fb_fn)dlsym(glesDl, "glDeleteFramebuffers") : NULL;
+    glGetString_fn gles_str = glesDl ? (glGetString_fn)dlsym(glesDl, "glGetString") : NULL;
+    glGetError_fn gles_err = glesDl ? (glGetError_fn)dlsym(glesDl, "glGetError") : NULL;
+
+    if (gles_str) {
+        const char *ver = (const char *)gles_str(0x1F02u /* GL_VERSION */);
+        const char *ren = (const char *)gles_str(0x1F01u /* GL_RENDERER */);
+        snprintf(msg, sizeof(msg), "[EGL-PROBE] GLES_VER=%s | GLES_REN=%s",
+            ver ? ver : "NULL", ren ? ren : "NULL");
+        hina_log_line(msg);
+    }
+
+    gen_fb_fn gl4es_gen = glDl ? (gen_fb_fn)dlsym(glDl, "glGenFramebuffers") : NULL;
+    del_fb_fn gl4es_del = glDl ? (del_fb_fn)dlsym(glDl, "glDeleteFramebuffers") : NULL;
+    glGetString_fn gl4es_str = glDl ? (glGetString_fn)dlsym(glDl, "glGetString") : NULL;
+
+    snprintf(msg, sizeof(msg), "[EGL-PROBE] gles_gen=%p | gl4es_gen=%p",
+        (void *)gles_gen, (void *)gl4es_gen);
+    hina_log_line(msg);
+
+    if (gles_gen) {
+        unsigned int gles_fbo = 0;
+        hina_log_line("[EGL-PROBE] Calling libGLESv2 glGenFramebuffers(1, &gles_fbo)...");
+        gles_gen(1, &gles_fbo);
+        unsigned int err = gles_err ? gles_err() : 0;
+        snprintf(msg, sizeof(msg), "[EGL-PROBE] libGLESv2 glGenFramebuffers OK -> id=%u err=0x%x", gles_fbo, err);
+        hina_log_line(msg);
+        if (gles_fbo && gles_del) {
+            gles_del(1, &gles_fbo);
+        }
+    }
+
+    if (gl4es_str) {
+        const char *ver = (const char *)gl4es_str(0x1F02u /* GL_VERSION */);
+        snprintf(msg, sizeof(msg), "[EGL-PROBE] GL4ES_VER=%s", ver ? ver : "NULL");
+        hina_log_line(msg);
+    }
+
+    if (gl4es_gen) {
+        unsigned int gl4es_fbo = 0;
+        hina_log_line("[EGL-PROBE] Calling libgl4es glGenFramebuffers(1, &gl4es_fbo)...");
+        gl4es_gen(1, &gl4es_fbo);
+        snprintf(msg, sizeof(msg), "[EGL-PROBE] libgl4es glGenFramebuffers OK -> id=%u", gl4es_fbo);
+        hina_log_line(msg);
+        if (gl4es_fbo && gl4es_del) {
+            gl4es_del(1, &gl4es_fbo);
+        }
+    }
+
+    hina_log_line("[EGL-PROBE] Done!");
 }
 
 static void track_shader_source(unsigned int shader, const char *src) {
@@ -545,6 +736,47 @@ void *hina_get_proc_address(const char *name) {
         if (strcmp(name, "glShaderSource") == 0) return (void *)hina_glShaderSource;
         if (strcmp(name, "glCompileShader") == 0) return (void *)hina_glCompileShader;
         if (strcmp(name, "glDeleteShader") == 0) return (void *)hina_glDeleteShader;
+    } else {
+        if (strcmp(name, "glGenFramebuffers") == 0) {
+            void *raw = hina_get_raw_gl_proc(name);
+            log_fbo_resolve(name, raw);
+            if (raw) return (void *)hina_glGenFramebuffers;
+        }
+        if (strcmp(name, "glGenFramebuffersEXT") == 0) {
+            void *raw = hina_get_raw_gl_proc(name);
+            log_fbo_resolve(name, raw);
+            if (raw) return (void *)hina_glGenFramebuffersEXT;
+        }
+        if (strcmp(name, "glGenFramebuffersARB") == 0) {
+            void *raw = hina_get_raw_gl_proc(name);
+            log_fbo_resolve(name, raw);
+            if (raw) return (void *)hina_glGenFramebuffersARB;
+        }
+        if (strcmp(name, "glBindFramebuffer") == 0) {
+            void *raw = hina_get_raw_gl_proc(name);
+            log_fbo_resolve(name, raw);
+            if (raw) return (void *)hina_glBindFramebuffer;
+        }
+        if (strcmp(name, "glBindFramebufferEXT") == 0) {
+            void *raw = hina_get_raw_gl_proc(name);
+            log_fbo_resolve(name, raw);
+            if (raw) return (void *)hina_glBindFramebufferEXT;
+        }
+        if (strcmp(name, "glBindFramebufferARB") == 0) {
+            void *raw = hina_get_raw_gl_proc(name);
+            log_fbo_resolve(name, raw);
+            if (raw) return (void *)hina_glBindFramebufferARB;
+        }
+        if (strcmp(name, "glDeleteFramebuffers") == 0) {
+            void *raw = hina_get_raw_gl_proc(name);
+            log_fbo_resolve(name, raw);
+            if (raw) return (void *)hina_glDeleteFramebuffers;
+        }
+        if (strcmp(name, "glDeleteFramebuffersEXT") == 0) {
+            void *raw = hina_get_raw_gl_proc(name);
+            log_fbo_resolve(name, raw);
+            if (raw) return (void *)hina_glDeleteFramebuffersEXT;
+        }
     }
     return hina_get_raw_gl_proc(name);
 }
@@ -885,6 +1117,7 @@ __attribute__((visibility("default"))) void *pojavCreateContextV2(void *contextS
 __attribute__((visibility("default"))) void pojavMakeCurrent(void *window) {
     hina_sync_glfw_from_c();
     long tid = hina_tid();
+    int do_probe = 0;
     pthread_mutex_lock(&g_egl_lock);
     if (g_display == EGL_NO_DISPLAY) { pthread_mutex_unlock(&g_egl_lock); return; }
     if (!window) {
@@ -897,6 +1130,7 @@ __attribute__((visibility("default"))) void pojavMakeCurrent(void *window) {
         if (ok && !g_first_make_current) {
             g_first_make_current = 1;
             g_ctx_tid = tid;
+            do_probe = 1;
             char msg[128];
             snprintf(msg, sizeof(msg), "[EGL] Da kich hoat ngu canh ve len man hinh! tid=%ld ctx=%p", tid, window);
             hina_log_line(msg);
@@ -912,6 +1146,10 @@ __attribute__((visibility("default"))) void pojavMakeCurrent(void *window) {
         }
     }
     pthread_mutex_unlock(&g_egl_lock);
+
+    if (do_probe && !want_gles3()) {
+        probe_fbo_after_make_current();
+    }
 }
 
 __attribute__((visibility("default"))) void pojavSwapBuffers(void) {
@@ -956,6 +1194,8 @@ __attribute__((visibility("default"))) void pojavTerminate(void) {
     g_ctx_tid = 0;
     g_swap_started = 0;
     g_gl_fb_logs = 0;
+    g_fbo_logs = 0;
+    g_fbo_res_logs = 0;
     pthread_mutex_unlock(&g_egl_lock);
 }
 
