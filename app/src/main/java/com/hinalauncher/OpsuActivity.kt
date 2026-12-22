@@ -139,6 +139,7 @@ class OpsuActivity : AppCompatActivity(), SurfaceHolder.Callback {
     private var surfaceH = 720
     private var isTwoFingerScroll = false
     private var lastTwoFingerY = 0f
+    private var touchLogCount = 0
     private val jvmStarted = AtomicBoolean(false)
 
     private val hideStatusRunnable = Runnable {
@@ -209,9 +210,21 @@ class OpsuActivity : AppCompatActivity(), SurfaceHolder.Callback {
         refreshManagerUi()
     }
 
-    private fun sendCursor(x: Float, y: Float) {
-        val sx = if (surfaceView.width > 0) x * (surfaceW.toDouble() / surfaceView.width) else x.toDouble()
-        val sy = if (surfaceView.height > 0) y * (surfaceH.toDouble() / surfaceView.height) else y.toDouble()
+    private fun sendCursor(x: Float, y: Float, action: String = "") {
+        val vw = surfaceView.width
+        val vh = surfaceView.height
+        val sx = if (vw > 0) x * (surfaceW.toDouble() / vw) else x.toDouble()
+        val sy = if (vh > 0) y * (surfaceH.toDouble() / vh) else y.toDouble()
+        if (action.isNotEmpty() && touchLogCount < 15) {
+            touchLogCount++
+            val loc = IntArray(2)
+            surfaceView.getLocationOnScreen(loc)
+            appendLog(
+                "[TOUCH] $action ev=(${"%.1f".format(Locale.US, x)},${"%.1f".format(Locale.US, y)})" +
+                    " -> send=(${"%.1f".format(Locale.US, sx)},${"%.1f".format(Locale.US, sy)})" +
+                    " view=${vw}x${vh} surf=${surfaceW}x${surfaceH} loc=${loc[0]},${loc[1]}"
+            )
+        }
         GameBridge.nativeSendCursorPos(sx, sy)
     }
 
@@ -256,7 +269,7 @@ class OpsuActivity : AppCompatActivity(), SurfaceHolder.Callback {
                 when (ev.actionMasked) {
                     MotionEvent.ACTION_DOWN -> {
                         isTwoFingerScroll = false
-                        sendCursor(ev.x, ev.y)
+                        sendCursor(ev.x, ev.y, "DOWN")
                         sendMouse(0, true)
                     }
                     MotionEvent.ACTION_POINTER_DOWN -> {
@@ -275,7 +288,7 @@ class OpsuActivity : AppCompatActivity(), SurfaceHolder.Callback {
                                 lastTwoFingerY = midY
                             }
                         } else if (!isTwoFingerScroll) {
-                            sendCursor(ev.x, ev.y)
+                            sendCursor(ev.x, ev.y, "MOVE")
                         }
                     }
                     MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
@@ -676,6 +689,36 @@ class OpsuActivity : AppCompatActivity(), SurfaceHolder.Callback {
         }
     }
 
+    private fun syncOpsuCfgResolution(cfgFile: File, w: Int, h: Int) {
+        if (!cfgFile.exists() || !cfgFile.isFile) {
+            appendLog("[OPSU-CFG] Chưa có .opsu.cfg để đồng bộ")
+            return
+        }
+        try {
+            val lines = cfgFile.readLines(Charsets.UTF_8).toMutableList()
+            var foundRes = false
+            var foundFs = false
+            var oldRes = "(none)"
+            for (i in lines.indices) {
+                val t = lines[i].trim()
+                if (t.startsWith("ScreenResolution", ignoreCase = true) && t.contains('=')) {
+                    oldRes = t
+                    lines[i] = "ScreenResolution = ${w}x${h}"
+                    foundRes = true
+                } else if (t.startsWith("Fullscreen", ignoreCase = true) && t.contains('=')) {
+                    lines[i] = "Fullscreen = false"
+                    foundFs = true
+                }
+            }
+            if (!foundRes) lines.add("ScreenResolution = ${w}x${h}")
+            if (!foundFs) lines.add("Fullscreen = false")
+            cfgFile.writeText(lines.joinToString("\n") + "\n", Charsets.UTF_8)
+            appendLog("[OPSU-CFG] Đã đồng bộ $oldRes -> ScreenResolution = ${w}x${h}, Fullscreen = false")
+        } catch (e: Exception) {
+            appendLog("[OPSU-CFG] Lỗi cập nhật .opsu.cfg: ${e.message}")
+        }
+    }
+
     private fun inspectOpsuJar(jar: File): Triple<String, Boolean, String> {
         if (!jar.exists() || !jar.canRead()) {
             throw IllegalStateException("Không đọc được opsu.jar (exists=${jar.exists()}, canRead=${jar.canRead()})")
@@ -993,6 +1036,7 @@ class OpsuActivity : AppCompatActivity(), SurfaceHolder.Callback {
 
         val w = surfaceW
         val h = surfaceH
+        touchLogCount = 0
         managerOverlay.visibility = View.GONE
         menuPill.visibility = View.VISIBLE
         showStatus("Đang khởi chạy opsu!...", autoHide = false)
@@ -1011,6 +1055,8 @@ class OpsuActivity : AppCompatActivity(), SurfaceHolder.Callback {
         Thread(null, {
             try {
                 appendLog("[OPSU] Khởi chạy opsu! (${w}x$h)")
+                syncOpsuCfgResolution(File(opsuDir, ".opsu.cfg"), w, h)
+
                 val jre = RuntimeManager.ensureJre8(
                     assets = assets,
                     filesDir = filesDir,
