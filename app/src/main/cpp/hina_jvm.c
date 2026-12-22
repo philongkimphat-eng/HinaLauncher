@@ -739,3 +739,36 @@ JNIEXPORT jint JNICALL Java_com_hinalauncher_GameBridge_launchJvm(
     hina_log_line(endMsg);
     return rc;
 }
+
+/* ===== Export truc tiep de chan ids == NULL truoc khi vao libgl4es_114.so ===== */
+__attribute__((visibility("default"))) void glGenFramebuffers(int n, unsigned int *ids) {
+    static gen_fb_fn real_fn = NULL;
+    if (!real_fn) {
+        void *glDl = hina_get_gl_dl();
+        if (glDl) real_fn = (gen_fb_fn)dlsym(glDl, "glGenFramebuffers");
+    }
+    if (!ids) {
+        char msg[160];
+        snprintf(msg, sizeof(msg),
+            "[FBO-FIX] Chan glGenFramebuffers(n=%d, ids=NULL) tid=%ld!", n, hina_tid());
+        hina_log_line(msg);
+        return;
+    }
+    if (real_fn) real_fn(n, ids);
+}
+
+__attribute__((visibility("default"))) void glGenFramebuffersEXT(int n, unsigned int *ids) {
+    static gen_fb_fn real_fn = NULL;
+    if (!real_fn) {
+        void *glDl = hina_get_gl_dl();
+        if (glDl) real_fn = (gen_fb_fn)dlsym(glDl, "glGenFramebuffersEXT");
+    }
+    if (!ids) {
+        char msg[160];
+        snprintf(msg, sizeof(msg),
+            "[FBO-FIX] Chan glGenFramebuffersEXT(n=%d, ids=NULL) tid=%ld!", n, hina_tid());
+        hina_log_line(msg);
+        return;
+    }
+    if (real_fn) real_fn(n, ids);
+}
