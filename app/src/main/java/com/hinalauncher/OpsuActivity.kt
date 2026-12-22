@@ -623,6 +623,8 @@ class OpsuActivity : AppCompatActivity(), SurfaceHolder.Callback {
                 val chosenGl = gl4esSo ?: mobileGluesSo
                     ?: throw IllegalStateException("APK thiếu thư viện đồ họa (libgl4es / libmobileglues)!")
                 val openalSo = allSos.firstOrNull { it.name.lowercase(Locale.US).startsWith("libopenal") }
+                val sqliteSo = allSos.firstOrNull { it.name.equals("libsqlitejdbc.so", ignoreCase = true) }
+                    ?: File(jre.archDir, "libsqlitejdbc.so").takeIf { it.exists() }
 
                 val ftInNative = listOf("libfreetype.so", "liblwjgl_freetype.so")
                     .map { File(nativeDir, it) }
@@ -645,7 +647,7 @@ class OpsuActivity : AppCompatActivity(), SurfaceHolder.Callback {
                 }
 
                 appendLog("[OPSU] APK native .so (${allSos.size}): ${allSos.joinToString { it.name }}")
-                appendLog("[OPSU] Renderer: ${chosenGl.name} | OpenAL: ${openalSo?.name ?: "NO"} | FT: ${freetypePropValue ?: "NO"}")
+                appendLog("[OPSU] Renderer: ${chosenGl.name} | OpenAL: ${openalSo?.name ?: "NO"} | FT: ${freetypePropValue ?: "NO"} | SQLite: ${sqliteSo?.absolutePath ?: "NO"}")
                 appendLog("[OPSU] Main: $mainClass | LWJGL jars (${lwjglJars.size}): ${lwjglJars.joinToString { "${it.name}(${it.length()}B)" }}")
                 appendLog("[OPSU] CP: $cp")
 
@@ -688,6 +690,11 @@ class OpsuActivity : AppCompatActivity(), SurfaceHolder.Callback {
                 if (freetypePropValue != null) {
                     argsList.add("-Dorg.lwjgl.freetype.libname=$freetypePropValue")
                 }
+                sqliteSo?.parentFile?.absolutePath?.let { dir ->
+                    argsList.add("-Dorg.sqlite.lib.path=$dir")
+                    argsList.add("-Dorg.sqlite.lib.name=${sqliteSo.name}")
+                }
+                argsList.add("-Dorg.sqlite.tmpdir=${tmpDir.absolutePath}")
                 argsList.add("-cp")
                 argsList.add(cp)
                 argsList.add(mainClass)
