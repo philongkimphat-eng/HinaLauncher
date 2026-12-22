@@ -1826,6 +1826,320 @@ static void force_opaque_alpha_fbo0(int frameNo) {
     }
 }
 
+static int g_diag_selftest_done = 0;
+
+static void diag_blend_selftest_f120(int frameNo) {
+    if (frameNo != 120) return;
+    if (want_gles3() || !hina_is_opsu_cwd()) return;
+    if (!__sync_bool_compare_and_swap(&g_diag_selftest_done, 0, 1)) return;
+    if (g_width < 256 || g_height < 128) return;
+
+    void *glDl = hina_get_gl_dl();
+    if (!glDl) return;
+
+    typedef void (*glCap_fn)(unsigned int);
+    typedef void (*glBlendFunc_fn)(unsigned int, unsigned int);
+    typedef void (*glBlendFuncSep_fn)(unsigned int, unsigned int, unsigned int, unsigned int);
+    typedef void (*glBlendEq_fn)(unsigned int);
+    typedef void (*glBlendEqSep_fn)(unsigned int, unsigned int);
+    typedef void (*glColorMask_fn)(unsigned char, unsigned char, unsigned char, unsigned char);
+    typedef void (*glClearColor_fn)(float, float, float, float);
+    typedef void (*glViewport_fn)(int, int, int, int);
+    typedef void (*glScissor_fn)(int, int, int, int);
+    typedef void (*glMatrixMode_fn)(unsigned int);
+    typedef void (*glMatVoid_fn)(void);
+    typedef void (*glOrtho_fn)(double, double, double, double, double, double);
+    typedef void (*glActiveTex_fn)(unsigned int);
+    typedef void (*glUseProg_fn)(unsigned int);
+    typedef void (*glTexEnvi_fn)(unsigned int, unsigned int, int);
+    typedef void (*glTexParami_fn)(unsigned int, unsigned int, int);
+    typedef void (*glColor4f_fn)(float, float, float, float);
+    typedef void (*glTexCoord2f_fn)(float, float);
+    typedef void (*glVertex2f_fn)(float, float);
+    typedef void (*glBegin_fn)(unsigned int);
+    typedef void (*glEnd_fn)(void);
+    typedef void (*glFinish_fn)(void);
+
+    glIsEnabled_fn      fn_en      = (glIsEnabled_fn)dlsym(glDl, "glIsEnabled");
+    glGetIntegerv_fn    fn_gi      = (glGetIntegerv_fn)dlsym(glDl, "glGetIntegerv");
+    glGetBooleanv_fn    fn_gb      = (glGetBooleanv_fn)dlsym(glDl, "glGetBooleanv");
+    glGetFloatv_fn      fn_gf      = (glGetFloatv_fn)dlsym(glDl, "glGetFloatv");
+    glGetTexEnviv_fn    fn_gte     = (glGetTexEnviv_fn)dlsym(glDl, "glGetTexEnviv");
+    glIsTexture_fn      fn_istex   = (glIsTexture_fn)dlsym(glDl, "glIsTexture");
+    glGetError_fn       fn_err     = (glGetError_fn)dlsym(glDl, "glGetError");
+    glPixelStorei_fn    fn_ps      = (glPixelStorei_fn)dlsym(glDl, "glPixelStorei");
+    glReadPixels_fn     fn_rp      = (glReadPixels_fn)dlsym(glDl, "glReadPixels");
+    gen_tex_fn          fn_gentex  = (gen_tex_fn)dlsym(glDl, "glGenTextures");
+    bind_tex_fn         fn_bindtex = (bind_tex_fn)dlsym(glDl, "glBindTexture");
+    del_tex_fn          fn_deltex  = (del_tex_fn)dlsym(glDl, "glDeleteTextures");
+    tex_img2d_fn        fn_teximg  = (tex_img2d_fn)dlsym(glDl, "glTexImage2D");
+    bind_fb_fn          fn_bindfb  = (bind_fb_fn)dlsym(glDl, "glBindFramebuffer");
+    clear_fn            fn_clr     = (clear_fn)dlsym(glDl, "glClear");
+    glCap_fn            fn_ena     = (glCap_fn)dlsym(glDl, "glEnable");
+    glCap_fn            fn_dis     = (glCap_fn)dlsym(glDl, "glDisable");
+    glBlendFunc_fn      fn_bf      = (glBlendFunc_fn)dlsym(glDl, "glBlendFunc");
+    glBlendFuncSep_fn   fn_bfs     = (glBlendFuncSep_fn)dlsym(glDl, "glBlendFuncSeparate");
+    glBlendEq_fn        fn_beq     = (glBlendEq_fn)dlsym(glDl, "glBlendEquation");
+    glBlendEqSep_fn     fn_beqs    = (glBlendEqSep_fn)dlsym(glDl, "glBlendEquationSeparate");
+    glColorMask_fn      fn_cm      = (glColorMask_fn)dlsym(glDl, "glColorMask");
+    glClearColor_fn     fn_cc      = (glClearColor_fn)dlsym(glDl, "glClearColor");
+    glViewport_fn       fn_vp      = (glViewport_fn)dlsym(glDl, "glViewport");
+    glScissor_fn        fn_sc      = (glScissor_fn)dlsym(glDl, "glScissor");
+    glMatrixMode_fn     fn_mm      = (glMatrixMode_fn)dlsym(glDl, "glMatrixMode");
+    glMatVoid_fn        fn_pushm   = (glMatVoid_fn)dlsym(glDl, "glPushMatrix");
+    glMatVoid_fn        fn_popm    = (glMatVoid_fn)dlsym(glDl, "glPopMatrix");
+    glMatVoid_fn        fn_ident   = (glMatVoid_fn)dlsym(glDl, "glLoadIdentity");
+    glOrtho_fn          fn_ortho   = (glOrtho_fn)dlsym(glDl, "glOrtho");
+    glActiveTex_fn      fn_atex    = (glActiveTex_fn)dlsym(glDl, "glActiveTexture");
+    glUseProg_fn        fn_usep    = (glUseProg_fn)dlsym(glDl, "glUseProgram");
+    glTexEnvi_fn        fn_te      = (glTexEnvi_fn)dlsym(glDl, "glTexEnvi");
+    glTexParami_fn      fn_tp      = (glTexParami_fn)dlsym(glDl, "glTexParameteri");
+    glColor4f_fn        fn_col4    = (glColor4f_fn)dlsym(glDl, "glColor4f");
+    glTexCoord2f_fn     fn_tc2     = (glTexCoord2f_fn)dlsym(glDl, "glTexCoord2f");
+    glVertex2f_fn       fn_v2      = (glVertex2f_fn)dlsym(glDl, "glVertex2f");
+    glBegin_fn          fn_begin   = (glBegin_fn)dlsym(glDl, "glBegin");
+    glEnd_fn            fn_end     = (glEnd_fn)dlsym(glDl, "glEnd");
+    glFinish_fn         fn_fin     = (glFinish_fn)dlsym(glDl, "glFinish");
+
+    if (!fn_en || !fn_gi || !fn_gb || !fn_gf || !fn_ps || !fn_rp ||
+        !fn_clr || !fn_ena || !fn_dis || !fn_bf || !fn_cm || !fn_cc ||
+        !fn_vp || !fn_sc || !fn_mm || !fn_pushm || !fn_popm || !fn_ident ||
+        !fn_ortho || !fn_col4 || !fn_tc2 || !fn_v2 || !fn_begin || !fn_end ||
+        !fn_bindtex || !fn_gentex || !fn_deltex || !fn_teximg) {
+        hina_log_line("[SELFTEST-F120] Thieu ham GL de chay selftest!");
+        return;
+    }
+
+    void *glesDl = dlopen("libGLESv2.so", RTLD_LAZY);
+    glIsEnabled_fn   es_en  = glesDl ? (glIsEnabled_fn)dlsym(glesDl, "glIsEnabled") : NULL;
+    glGetIntegerv_fn es_gi  = glesDl ? (glGetIntegerv_fn)dlsym(glesDl, "glGetIntegerv") : NULL;
+    glGetError_fn    es_err = glesDl ? (glGetError_fn)dlsym(glesDl, "glGetError") : NULL;
+
+    /* Luu trang thai GL hien tai */
+    int prev_fbo = 0, prev_prog = 0, prev_atex = 0x84C0, prev_tex = 0, prev_mm = 0x1700;
+    int prev_pack_buf = 0, prev_unpack_buf = 0, prev_pack = 4, prev_unpack = 4;
+    int prev_tex_env = 0x2100;
+    int prev_vp[4] = {0}, prev_sc[4] = {0};
+    int b_sr = 0x0302, b_dr = 0x0303, b_sa = 0x0302, b_da = 0x0303;
+    int b_er = 0x8006, b_ea = 0x8006;
+    unsigned char prev_mask[4] = {1, 1, 1, 1};
+    float prev_cc[4] = {0}, prev_col[4] = {1, 1, 1, 1};
+
+    unsigned char was_blend = fn_en(0x0BE2u);
+    unsigned char was_alpha = fn_en(0x0BC0u);
+    unsigned char was_tex2d = fn_en(0x0DE1u);
+    unsigned char was_scis  = fn_en(0x0C11u);
+    unsigned char was_depth = fn_en(0x0B71u);
+    unsigned char was_cull  = fn_en(0x0B44u);
+    unsigned char was_sten  = fn_en(0x0B90u);
+    unsigned char was_light = fn_en(0x0B50u);
+    unsigned char was_fog   = fn_en(0x0B60u);
+
+    fn_gi(0x8CA6u, &prev_fbo);
+    fn_gi(0x8B8Du, &prev_prog);
+    fn_gi(0x84E0u, &prev_atex);
+    fn_gi(0x8069u, &prev_tex);
+    fn_gi(0x0BA0u, &prev_mm);
+    fn_gi(0x88EDu, &prev_pack_buf);
+    fn_gi(0x88EFu, &prev_unpack_buf);
+    fn_gi(0x0D05u, &prev_pack);
+    fn_gi(0x0CF5u, &prev_unpack);
+    fn_gi(0x0BA2u, prev_vp);
+    fn_gi(0x0C10u, prev_sc);
+    fn_gi(0x80C9u, &b_sr);
+    fn_gi(0x80C8u, &b_dr);
+    fn_gi(0x80CBu, &b_sa);
+    fn_gi(0x80CAu, &b_da);
+    fn_gi(0x8009u, &b_er);
+    fn_gi(0x883Du, &b_ea);
+    fn_gb(0x0C23u, prev_mask);
+    fn_gf(0x0C22u, prev_cc);
+    fn_gf(0x0B00u, prev_col);
+    if (fn_gte) fn_gte(0x2300u, 0x2200u, &prev_tex_env);
+
+    if (prev_pack_buf != 0 || prev_unpack_buf != 0) {
+        char msg[160];
+        snprintf(msg, sizeof(msg), "[SELFTEST-F120] Bo qua vi PBO dang bind (pack=%d unpack=%d)", prev_pack_buf, prev_unpack_buf);
+        hina_log_line(msg);
+        return;
+    }
+
+    int real_tex = (fn_istex && fn_istex(75u)) ? 75 : prev_tex;
+
+    /* Xoa hang doi loi truoc khi test */
+    if (fn_err) { while (fn_err() != 0u) {} }
+    if (es_err) { while (es_err() != 0u) {} }
+
+    /* Ep trang thai ve co ban nhat len FBO 0 */
+    if (prev_fbo != 0 && fn_bindfb) fn_bindfb(0x8D40u, 0u);
+    if (prev_prog != 0 && fn_usep) fn_usep(0u);
+    if (fn_atex) fn_atex(0x84C0u);
+    fn_dis(0x0BC0u); /* GL_ALPHA_TEST */
+    fn_dis(0x0B71u); /* GL_DEPTH_TEST */
+    fn_dis(0x0B44u); /* GL_CULL_FACE */
+    fn_dis(0x0B90u); /* GL_STENCIL_TEST */
+    fn_dis(0x0B50u); /* GL_LIGHTING */
+    fn_dis(0x0B60u); /* GL_FOG */
+    fn_cm(1, 1, 1, 1);
+
+    fn_ena(0x0C11u); /* GL_SCISSOR_TEST */
+    fn_sc(0, 0, 256, 96);
+    fn_vp(0, 0, g_width, g_height);
+    fn_cc(0.0f, 0.5f, 1.0f, 1.0f); /* xanh duong nen ~ (0,128,255,255) */
+    fn_clr(0x00004000u);
+
+    fn_ena(0x0BE2u); /* GL_BLEND */
+    if (fn_beqs) fn_beqs(0x8006u, 0x8006u);
+    else if (fn_beq) fn_beq(0x8006u);
+    if (fn_bfs) fn_bfs(0x0302u, 0x0303u, 0x0302u, 0x0303u);
+    else fn_bf(0x0302u, 0x0303u);
+
+    fn_mm(0x1701u); /* GL_PROJECTION */
+    fn_pushm();
+    fn_ident();
+    fn_ortho(0.0, (double)g_width, 0.0, (double)g_height, -1.0, 1.0);
+    fn_mm(0x1700u); /* GL_MODELVIEW */
+    fn_pushm();
+    fn_ident();
+
+    /* --- Test A: texture RGBA 4x4 tu tao (trai=do dac A=255, phai=den trong suot A=0) --- */
+    unsigned char syn_px[4 * 4 * 4];
+    for (int y = 0; y < 4; y++) {
+        for (int x = 0; x < 4; x++) {
+            int i = (y * 4 + x) * 4;
+            if (x < 2) { syn_px[i] = 255; syn_px[i+1] = 0; syn_px[i+2] = 0; syn_px[i+3] = 255; }
+            else       { syn_px[i] = 0;   syn_px[i+1] = 0; syn_px[i+2] = 0; syn_px[i+3] = 0;   }
+        }
+    }
+    unsigned int syn_tex = 0;
+    fn_gentex(1, &syn_tex);
+    fn_ena(0x0DE1u);
+    fn_bindtex(0x0DE1u, syn_tex);
+    if (fn_tp) {
+        fn_tp(0x0DE1u, 0x2801u, 0x2600); /* GL_NEAREST */
+        fn_tp(0x0DE1u, 0x2800u, 0x2600);
+        fn_tp(0x0DE1u, 0x2802u, 0x812F); /* GL_CLAMP_TO_EDGE */
+        fn_tp(0x0DE1u, 0x2803u, 0x812F);
+    }
+    if (fn_te) fn_te(0x2300u, 0x2200u, 0x2100); /* GL_MODULATE */
+    fn_ps(0x0CF5u, 1);
+    fn_teximg(0x0DE1u, 0, 0x1908, 4, 4, 0, 0x1908u, 0x1401u, syn_px);
+
+    fn_col4(1.0f, 1.0f, 1.0f, 1.0f);
+    fn_begin(0x0007u); /* GL_QUADS */
+    fn_tc2(0.0f, 0.0f); fn_v2(16.0f, 16.0f);
+    fn_tc2(1.0f, 0.0f); fn_v2(80.0f, 16.0f);
+    fn_tc2(1.0f, 1.0f); fn_v2(80.0f, 80.0f);
+    fn_tc2(0.0f, 1.0f); fn_v2(16.0f, 80.0f);
+    fn_end();
+    if (fn_fin) fn_fin();
+
+    /* Doc trang thai THUC TE ben duoi libGLESv2 sau khi GL4ES da flush lenh ve */
+    int es_b = -1, es_sr = -1, es_dr = -1, es_sa = -1, es_da = -1;
+    unsigned int err_a_gl = fn_err ? fn_err() : 0u;
+    unsigned int err_a_es = es_err ? es_err() : 0u;
+    if (es_en) es_b = (int)es_en(0x0BE2u);
+    if (es_gi) {
+        es_gi(0x80C9u, &es_sr);
+        es_gi(0x80C8u, &es_dr);
+        es_gi(0x80CBu, &es_sa);
+        es_gi(0x80CAu, &es_da);
+    }
+
+    /* --- Test B: quad KHONG texture, vertex color xanh la (0,1,0,0) alpha=0 --- */
+    fn_dis(0x0DE1u);
+    fn_col4(0.0f, 1.0f, 0.0f, 0.0f);
+    fn_begin(0x0007u);
+    fn_v2(96.0f,  16.0f);
+    fn_v2(160.0f, 16.0f);
+    fn_v2(160.0f, 80.0f);
+    fn_v2(96.0f,  80.0f);
+    fn_end();
+    if (fn_fin) fn_fin();
+    unsigned int err_b_gl = fn_err ? fn_err() : 0u;
+
+    /* --- Test C: texture con tro that cua opsu! (texId=75 neu ton tai) --- */
+    fn_ena(0x0DE1u);
+    fn_bindtex(0x0DE1u, (unsigned int)real_tex);
+    if (fn_te) fn_te(0x2300u, 0x2200u, 0x2100);
+    fn_col4(1.0f, 1.0f, 1.0f, 1.0f);
+    fn_begin(0x0007u);
+    fn_tc2(0.0f, 0.0f); fn_v2(176.0f, 16.0f);
+    fn_tc2(1.0f, 0.0f); fn_v2(240.0f, 16.0f);
+    fn_tc2(1.0f, 1.0f); fn_v2(240.0f, 80.0f);
+    fn_tc2(0.0f, 1.0f); fn_v2(176.0f, 80.0f);
+    fn_end();
+    if (fn_fin) fn_fin();
+    unsigned int err_c_gl = fn_err ? fn_err() : 0u;
+
+    /* Doc ket qua pixel tu FBO 0 */
+    unsigned char bg[4] = {0}, p_red[4] = {0}, p_a0[4] = {0}, p_va0[4] = {0}, p_ccor[4] = {0}, p_cmid[4] = {0};
+    fn_ps(0x0D05u, 1);
+    fn_rp(8,   8,  1, 1, 0x1908u, 0x1401u, bg);
+    fn_rp(32,  48, 1, 1, 0x1908u, 0x1401u, p_red);
+    fn_rp(64,  48, 1, 1, 0x1908u, 0x1401u, p_a0);
+    fn_rp(128, 48, 1, 1, 0x1908u, 0x1401u, p_va0);
+    fn_rp(178, 18, 1, 1, 0x1908u, 0x1401u, p_ccor);
+    fn_rp(208, 48, 1, 1, 0x1908u, 0x1401u, p_cmid);
+    unsigned int err_rp = fn_err ? fn_err() : 0u;
+
+    char msg[384];
+    snprintf(msg, sizeof(msg),
+        "[SELFTEST-F120] bg=(%u,%u,%u,%u) synRed=(%u,%u,%u,%u) synA0=(%u,%u,%u,%u) untexA0=(%u,%u,%u,%u) tex%dCor=(%u,%u,%u,%u) tex%dMid=(%u,%u,%u,%u)",
+        bg[0], bg[1], bg[2], bg[3],
+        p_red[0], p_red[1], p_red[2], p_red[3],
+        p_a0[0], p_a0[1], p_a0[2], p_a0[3],
+        p_va0[0], p_va0[1], p_va0[2], p_va0[3],
+        real_tex, p_ccor[0], p_ccor[1], p_ccor[2], p_ccor[3],
+        real_tex, p_cmid[0], p_cmid[1], p_cmid[2], p_cmid[3]);
+    hina_log_line(msg);
+
+    snprintf(msg, sizeof(msg),
+        "[SELFTEST-F120-ES] esBlend=%d esSrcRGB=0x%x esDstRGB=0x%x esSrcA=0x%x esDstA=0x%x errA=0x%x/0x%x errB=0x%x errC=0x%x errRP=0x%x",
+        es_b, es_sr, es_dr, es_sa, es_da, err_a_gl, err_a_es, err_b_gl, err_c_gl, err_rp);
+    hina_log_line(msg);
+
+    /* Xoa texture tam va khoi phuc toan bo trang thai GL */
+    fn_bindtex(0x0DE1u, (unsigned int)prev_tex);
+    if (syn_tex != 0u) fn_deltex(1, &syn_tex);
+    if (fn_te) fn_te(0x2300u, 0x2200u, prev_tex_env);
+
+    fn_mm(0x1700u); fn_popm();
+    fn_mm(0x1701u); fn_popm();
+    fn_mm((unsigned int)prev_mm);
+
+    fn_vp(prev_vp[0], prev_vp[1], prev_vp[2], prev_vp[3]);
+    fn_sc(prev_sc[0], prev_sc[1], prev_sc[2], prev_sc[3]);
+    fn_cc(prev_cc[0], prev_cc[1], prev_cc[2], prev_cc[3]);
+    fn_cm(prev_mask[0], prev_mask[1], prev_mask[2], prev_mask[3]);
+    fn_col4(prev_col[0], prev_col[1], prev_col[2], prev_col[3]);
+
+    if (fn_beqs) fn_beqs((unsigned int)b_er, (unsigned int)b_ea);
+    else if (fn_beq) fn_beq((unsigned int)b_er);
+    if (fn_bfs) fn_bfs((unsigned int)b_sr, (unsigned int)b_dr, (unsigned int)b_sa, (unsigned int)b_da);
+    else fn_bf((unsigned int)b_sr, (unsigned int)b_dr);
+
+    if (fn_ps) {
+        if (prev_pack == 1 || prev_pack == 2 || prev_pack == 4 || prev_pack == 8) fn_ps(0x0D05u, prev_pack);
+        if (prev_unpack == 1 || prev_unpack == 2 || prev_unpack == 4 || prev_unpack == 8) fn_ps(0x0CF5u, prev_unpack);
+    }
+
+    if (was_blend) fn_ena(0x0BE2u); else fn_dis(0x0BE2u);
+    if (was_alpha) fn_ena(0x0BC0u); else fn_dis(0x0BC0u);
+    if (was_tex2d) fn_ena(0x0DE1u); else fn_dis(0x0DE1u);
+    if (was_scis)  fn_ena(0x0C11u); else fn_dis(0x0C11u);
+    if (was_depth) fn_ena(0x0B71u); else fn_dis(0x0B71u);
+    if (was_cull)  fn_ena(0x0B44u); else fn_dis(0x0B44u);
+    if (was_sten)  fn_ena(0x0B90u); else fn_dis(0x0B90u);
+    if (was_light) fn_ena(0x0B50u); else fn_dis(0x0B50u);
+    if (was_fog)   fn_ena(0x0B60u); else fn_dis(0x0B60u);
+
+    if (fn_atex) fn_atex((unsigned int)prev_atex);
+    if (prev_prog != 0 && fn_usep) fn_usep((unsigned int)prev_prog);
+    if (prev_fbo != 0 && fn_bindfb) fn_bindfb(0x8D40u, (unsigned int)prev_fbo);
+    if (fn_err) (void)fn_err();
+}
+
 __attribute__((visibility("default"))) void pojavSwapBuffers(void) {
     if (g_display != EGL_NO_DISPLAY && g_surface != EGL_NO_SURFACE) {
         if (__sync_bool_compare_and_swap(&g_swap_started, 0, 1)) {
@@ -1836,6 +2150,7 @@ __attribute__((visibility("default"))) void pojavSwapBuffers(void) {
         const int next_frame = g_frame_count + 1;
         probe_gl_state_on_frame(next_frame);
         diag_frame_120(next_frame);
+        diag_blend_selftest_f120(next_frame);
         force_opaque_alpha_fbo0(next_frame);
         if (eglSwapBuffers(g_display, g_surface)) {
             g_frame_count++;
