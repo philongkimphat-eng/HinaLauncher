@@ -83,6 +83,18 @@ static volatile int g_menu_probes_emitted = 0;
 
 static volatile float g_logic_w = 0.0f;
 static volatile float g_logic_h = 0.0f;
+static volatile int g_scis_hook_hits = 0;
+static volatile int g_scis_hook_logs = 0;
+static int g_dims_last_w = 0;
+static int g_dims_last_h = 0;
+static float g_dims_last_lw = 0.0f;
+static float g_dims_last_lh = 0.0f;
+static int g_dims_find_tries = 0;
+static jclass g_opsu_trap_cls = NULL;
+static jfieldID g_f_surf_w = NULL;
+static jfieldID g_f_surf_h = NULL;
+static jfieldID g_f_logic_w = NULL;
+static jfieldID g_f_logic_h = NULL;
 
 static int hina_is_opsu_cwd(void) {
     char cwd[256];
@@ -919,6 +931,29 @@ static void hina_glPixelStorei_chk(unsigned int pname, int param) {
     diag_err_trap_post("glPixelStorei", pname, (unsigned int)param, armed);
 }
 
+typedef void (*glScissor_hook_fn)(int x, int y, int width, int height);
+
+static void hina_glScissor_chk(int x, int y, int width, int height) {
+    static glScissor_hook_fn real_fn = NULL;
+    if (!real_fn) real_fn = (glScissor_hook_fn)hina_get_raw_gl_proc("glScissor");
+    if (!real_fn) return;
+    if (g_scis_hook_hits < 100000) {
+        __sync_fetch_and_add(&g_scis_hook_hits, 1);
+    }
+    if (!want_gles3() && hina_is_opsu_cwd()) {
+        int idx = __sync_fetch_and_add(&g_scis_hook_logs, 1);
+        if (idx < 6) {
+            char msg[160];
+            snprintf(msg, sizeof(msg),
+                "[SCIS-C-HOOK #%d] (%d,%d,%d,%d) logic=%.1fx%.1f surf=%dx%d",
+                idx + 1, x, y, width, height,
+                (double)g_logic_w, (double)g_logic_h, g_width, g_height);
+            hina_log_line(msg);
+        }
+    }
+    real_fn(x, y, width, height);
+}
+
 /* ===== Dong bo kich thuoc cua so vao CallbackBridge / GLFW ben trong JVM ===== */
 void hina_sync_glfw_window_size(JNIEnv *env) {
     static __thread int t_in_sync = 0;
@@ -1084,6 +1119,75 @@ static void hina_sync_glfw_from_c(void) {
     }
 }
 
+static void hina_sync_opsu_dims(void) {
+    if (!hina_is_opsu_cwd()) return;
+    int w = g_width;
+    int h = g_height;
+    float lw = g_logic_w;
+    float lh = g_logic_h;
+    if (w <= 0 || h <= 0 || lw <= 1.0f || lh <= 1.0f) return;
+
+    if (w == g_dims_last_w && h == g_dims_last_h &&
+        lw == g_dims_last_lw && lh == g_dims_last_lh &&
+        g_opsu_trap_cls != NULL) {
+        return;
+    }
+    if (g_opsu_trap_cls == NULL && g_dims_find_tries >= 4) return;
+
+    void *jvmDl = hina_get_jvm_dl();
+    if (!jvmDl) return;
+    JNI_GetCreatedJavaVMs_fn getVms = (JNI_GetCreatedJavaVMs_fn)dlsym(jvmDl, "JNI_GetCreatedJavaVMs");
+    if (!getVms) return;
+    JavaVM *vms[2] = { NULL, NULL };
+    jsize n = 0;
+    if (getVms(vms, 2, &n) != JNI_OK || n <= 0 || !vms[0]) return;
+    JNIEnv *env = NULL;
+    if ((*vms[0])->GetEnv(vms[0], (void **)&env, JNI_VERSION_1_6) != JNI_OK || !env) return;
+
+    if (g_opsu_trap_cls == NULL) {
+        g_dims_find_tries++;
+        jclass local = (*env)->FindClass(env, "com/hinalauncher/HinaOpsuTrap");
+        if (!local || (*env)->ExceptionCheck(env)) {
+            if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+            if (local) (*env)->DeleteLocalRef(env, local);
+            if (g_dims_find_tries == 4) {
+                hina_log_line("[OPSU-DIMS] FindClass(HinaOpsuTrap) khong thay sau 4 lan thu");
+            }
+            return;
+        }
+        g_opsu_trap_cls = (jclass)(*env)->NewGlobalRef(env, local);
+        (*env)->DeleteLocalRef(env, local);
+        if (!g_opsu_trap_cls) return;
+
+        g_f_surf_w  = (*env)->GetStaticFieldID(env, g_opsu_trap_cls, "opsuSurfW", "I");
+        if ((*env)->ExceptionCheck(env)) { (*env)->ExceptionClear(env); g_f_surf_w = NULL; }
+        g_f_surf_h  = (*env)->GetStaticFieldID(env, g_opsu_trap_cls, "opsuSurfH", "I");
+        if ((*env)->ExceptionCheck(env)) { (*env)->ExceptionClear(env); g_f_surf_h = NULL; }
+        g_f_logic_w = (*env)->GetStaticFieldID(env, g_opsu_trap_cls, "opsuLogicW", "F");
+        if ((*env)->ExceptionCheck(env)) { (*env)->ExceptionClear(env); g_f_logic_w = NULL; }
+        g_f_logic_h = (*env)->GetStaticFieldID(env, g_opsu_trap_cls, "opsuLogicH", "F");
+        if ((*env)->ExceptionCheck(env)) { (*env)->ExceptionClear(env); g_f_logic_h = NULL; }
+    }
+
+    if (g_f_surf_w) (*env)->SetStaticIntField(env, g_opsu_trap_cls, g_f_surf_w, (jint)w);
+    if (g_f_surf_h) (*env)->SetStaticIntField(env, g_opsu_trap_cls, g_f_surf_h, (jint)h);
+    if (g_f_logic_w) (*env)->SetStaticFloatField(env, g_opsu_trap_cls, g_f_logic_w, (jfloat)lw);
+    if (g_f_logic_h) (*env)->SetStaticFloatField(env, g_opsu_trap_cls, g_f_logic_h, (jfloat)lh);
+    if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+
+    g_dims_last_w = w;
+    g_dims_last_h = h;
+    g_dims_last_lw = lw;
+    g_dims_last_lh = lh;
+
+    char msg[160];
+    snprintf(msg, sizeof(msg),
+        "[OPSU-DIMS] pushed surf=%dx%d logic=%.1fx%.1f fields=%d%d%d%d",
+        w, h, (double)lw, (double)lh,
+        g_f_surf_w ? 1 : 0, g_f_surf_h ? 1 : 0, g_f_logic_w ? 1 : 0, g_f_logic_h ? 1 : 0);
+    hina_log_line(msg);
+}
+
 /* ===== Dong ho thuc, kich thuoc cua so & man hinh cho GLFW 3 ===== */
 static double g_time_offset = 0.0;
 static int g_time_init = 0;
@@ -1244,6 +1348,10 @@ void *hina_get_proc_address(const char *name) {
         if (strcmp(name, "glPixelStorei") == 0) {
             void *raw = hina_get_raw_gl_proc(name);
             if (raw) { log_gpa(name, (void *)hina_glPixelStorei_chk); return (void *)hina_glPixelStorei_chk; }
+        }
+        if (strcmp(name, "glScissor") == 0) {
+            void *raw = hina_get_raw_gl_proc(name);
+            if (raw) { log_gpa(name, (void *)hina_glScissor_chk); return (void *)hina_glScissor_chk; }
         }
         if (strcmp(name, "glGenFramebuffers") == 0) {
             void *raw = hina_get_raw_gl_proc(name);
@@ -2010,8 +2118,8 @@ static void probe_gl_state_on_frame(int frameNo) {
     hina_log_line(msg);
 
     snprintf(msg, sizeof(msg),
-        "[GL-ERR-CHK f=%d] pre=0x%x/0x%x vpSc=0x%x bl=0x%x obj=0x%x af=0x%x mat=0x%x en=0x%x errHooks=%d texHooks=%d",
-        frameNo, err_pre, err_es, err_vp_sc, err_bl, err_obj, err_af, err_mat, err_en, g_err_hook_hits, g_diag_tex_logs);
+        "[GL-ERR-CHK f=%d] pre=0x%x/0x%x vpSc=0x%x bl=0x%x obj=0x%x af=0x%x mat=0x%x en=0x%x errHooks=%d texHooks=%d scisHooks=%d",
+        frameNo, err_pre, err_es, err_vp_sc, err_bl, err_obj, err_af, err_mat, err_en, g_err_hook_hits, g_diag_tex_logs, g_scis_hook_hits);
     hina_log_line(msg);
 
     snprintf(msg, sizeof(msg),
@@ -2833,6 +2941,7 @@ __attribute__((visibility("default"))) void pojavSwapBuffers(void) {
         }
         const int next_frame = g_frame_count + 1;
         probe_gl_state_on_frame(next_frame);
+        hina_sync_opsu_dims();
         diag_frame_120(next_frame);
         diag_menu_probe(next_frame);
         sync_gl4es_blend_to_es(next_frame);
@@ -2892,6 +3001,13 @@ __attribute__((visibility("default"))) void pojavTerminate(void) {
     g_menu_probes_emitted = 0;
     g_logic_w = 0.0f;
     g_logic_h = 0.0f;
+    g_scis_hook_hits = 0;
+    g_scis_hook_logs = 0;
+    g_dims_last_w = 0;
+    g_dims_last_h = 0;
+    g_dims_last_lw = 0.0f;
+    g_dims_last_lh = 0.0f;
+    g_dims_find_tries = 0;
     pthread_mutex_unlock(&g_egl_lock);
 }
 
