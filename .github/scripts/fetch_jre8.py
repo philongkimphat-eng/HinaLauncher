@@ -2168,17 +2168,116 @@ public final class HinaOpsuTrap {
             for (Class<?> c = phys.getClass(); c != null && getScaler == null; c = c.getSuperclass()) {
                 try { getScaler = c.getDeclaredMethod("getScaler"); } catch (NoSuchMethodException ignored) {}
             }
+            Object sc = null;
             if (getScaler != null) {
                 getScaler.setAccessible(true);
-                Object sc = getScaler.invoke(phys);
+                sc = getScaler.invoke(phys);
                 sb.append(" scaler=").append(sc == null ? "null" : sc.getClass().getName());
             } else {
                 sb.append(" scaler=NO_METHOD");
+            }
+            if (sc != null && sc.getClass().getName().contains("NullFontScaler")) {
+                try {
+                    Class<?> ftc = Class.forName("sun.font.FreetypeFontScaler");
+                    java.lang.reflect.Constructor<?> ctor = ftc.getConstructor(
+                        Class.forName("sun.font.Font2D"), int.class, boolean.class, int.class);
+                    ctor.setAccessible(true);
+                    int fsize = 0;
+                    for (Class<?> c = phys.getClass(); c != null; c = c.getSuperclass()) {
+                        try {
+                            java.lang.reflect.Field fsf = c.getDeclaredField("fileSize");
+                            fsf.setAccessible(true);
+                            fsize = ((Number) fsf.get(phys)).intValue();
+                            break;
+                        } catch (NoSuchFieldException ignored) {}
+                    }
+                    sb.append(" tryFT=").append(ctor.newInstance(phys, 0, false, fsize));
+                } catch (Throwable ftErr) {
+                    Throwable cause = (ftErr instanceof java.lang.reflect.InvocationTargetException && ftErr.getCause() != null)
+                        ? ftErr.getCause() : ftErr;
+                    sb.append(" tryFTErr=").append(cause);
+                }
             }
             return sb.toString();
         } catch (Throwable t) {
             return "err=" + t;
         }
+    }
+
+    private static void dumpMaps(String tag) {
+        java.io.BufferedReader br = null;
+        try {
+            br = new java.io.BufferedReader(new java.io.FileReader("/proc/self/maps"));
+            java.util.Set<String> seen = new java.util.LinkedHashSet<String>();
+            String line;
+            while ((line = br.readLine()) != null) {
+                String low = line.toLowerCase();
+                if (low.contains("freetype") || low.contains("fontmanager")
+                    || low.contains("libawt") || low.contains("harfbuzz")
+                    || low.contains("libpng") || low.contains("libbz2")) {
+                    int idx = line.indexOf('/');
+                    if (idx >= 0) seen.add(line.substring(idx).trim());
+                }
+            }
+            trapLog("[OPSU-MAPS-" + tag + "] " + seen);
+        } catch (Throwable t) {
+            trapLog("[OPSU-MAPS-" + tag + "] err=" + t);
+        } finally {
+            if (br != null) {
+                try { br.close(); } catch (Throwable ignored) {}
+            }
+        }
+    }
+
+    private static void primeAndDiagnoseFreetype() {
+        String jh = System.getProperty("java.home", "");
+        String jreArch = jh + "/lib/aarch64";
+        trapLog("[OPSU-FT-ENV] bootLib=" + System.getProperty("sun.boot.library.path")
+            + " javaLib=" + System.getProperty("java.library.path")
+            + " LD_LIBRARY_PATH=" + System.getenv("LD_LIBRARY_PATH")
+            + " vendor=" + System.getProperty("java.vendor")
+            + " os=" + System.getProperty("os.name"));
+        dumpMaps("PRE");
+        try {
+            System.load(jreArch + "/libfreetype.so");
+            trapLog("[OPSU-FT-LOAD] jre8 libfreetype.so OK");
+        } catch (Throwable t) {
+            trapLog("[OPSU-FT-LOAD] jre8 libfreetype.so ERR=" + t);
+        }
+        try {
+            Class<?> fm = Class.forName("sun.font.FontManagerNativeLibrary");
+            fm.getMethod("load").invoke(null);
+            trapLog("[OPSU-FT-LOAD] FontManagerNativeLibrary.load() OK");
+        } catch (Throwable t) {
+            Throwable c = (t instanceof java.lang.reflect.InvocationTargetException && t.getCause() != null)
+                ? t.getCause() : t;
+            trapLog("[OPSU-FT-LOAD] FontManagerNativeLibrary.load() ERR=" + c);
+        }
+        try {
+            Class<?> ftc = Class.forName("sun.font.FreetypeFontScaler", true, null);
+            trapLog("[OPSU-FT-LOAD] FreetypeFontScaler class OK: " + ftc.getName());
+        } catch (Throwable t) {
+            Throwable c = t;
+            StringBuilder sb = new StringBuilder();
+            while (c != null) {
+                if (sb.length() > 0) sb.append(" <- ");
+                sb.append(c);
+                c = c.getCause();
+            }
+            trapLog("[OPSU-FT-LOAD] FreetypeFontScaler ERR=" + sb);
+        }
+        try {
+            Class<?> fu = Class.forName("sun.font.FontUtilities");
+            java.lang.reflect.Field fOpen = fu.getDeclaredField("isOpenJDK");
+            fOpen.setAccessible(true);
+            Class<?> fs = Class.forName("sun.font.FontScaler");
+            java.lang.reflect.Field fCtor = fs.getDeclaredField("scalerConstructor");
+            fCtor.setAccessible(true);
+            trapLog("[OPSU-FT-STATE] isOpenJDK=" + fOpen.get(null) + " scalerConstructor=" + fCtor.get(null));
+        } catch (Throwable t) {
+            trapLog("[OPSU-FT-STATE] err=" + t);
+        }
+        dumpMaps("POST");
     }
 
     private static void testAwtFont(String label, java.awt.Font font) {
@@ -2488,6 +2587,8 @@ public final class HinaOpsuTrap {
         } catch (Throwable t) {
             trapLog("[OPSU-TRAP] Failed to install SecurityManager: " + stackOf(t));
         }
+
+        primeAndDiagnoseFreetype();
 
         try {
             auditLwjglRefs(System.getProperty("hina.opsu.jar", ""));
