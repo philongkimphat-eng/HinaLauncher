@@ -2131,33 +2131,157 @@ public final class HinaOpsuTrap {
         }
     }
 
+    private static int countNzA(java.awt.image.BufferedImage img) {
+        int nz = 0;
+        for (int y = 0; y < img.getHeight(); y++) {
+            for (int x = 0; x < img.getWidth(); x++) {
+                if ((img.getRGB(x, y) >>> 24) != 0) nz++;
+            }
+        }
+        return nz;
+    }
+
+    private static String inspectFont2D(java.awt.Font font) {
+        try {
+            Class<?> fu = Class.forName("sun.font.FontUtilities");
+            Object f2d = fu.getMethod("getFont2D", java.awt.Font.class).invoke(null, font);
+            if (f2d == null) return "null";
+            StringBuilder sb = new StringBuilder(f2d.getClass().getName());
+            Object phys = f2d;
+            try {
+                Method slot0 = f2d.getClass().getMethod("getSlotFont", int.class);
+                Object s0 = slot0.invoke(f2d, 0);
+                if (s0 != null) {
+                    sb.append(" slot0=").append(s0.getClass().getName());
+                    phys = s0;
+                }
+            } catch (Throwable ignored) {}
+            for (Class<?> c = phys.getClass(); c != null; c = c.getSuperclass()) {
+                try {
+                    Field plat = c.getDeclaredField("platName");
+                    plat.setAccessible(true);
+                    sb.append(" file=").append(plat.get(phys));
+                    break;
+                } catch (NoSuchFieldException ignored) {}
+            }
+            Method getScaler = null;
+            for (Class<?> c = phys.getClass(); c != null && getScaler == null; c = c.getSuperclass()) {
+                try { getScaler = c.getDeclaredMethod("getScaler"); } catch (NoSuchMethodException ignored) {}
+            }
+            if (getScaler != null) {
+                getScaler.setAccessible(true);
+                Object sc = getScaler.invoke(phys);
+                sb.append(" scaler=").append(sc == null ? "null" : sc.getClass().getName());
+            } else {
+                sb.append(" scaler=NO_METHOD");
+            }
+            return sb.toString();
+        } catch (Throwable t) {
+            return "err=" + t;
+        }
+    }
+
     private static void testAwtFont(String label, java.awt.Font font) {
         try {
-            java.awt.image.BufferedImage img = new java.awt.image.BufferedImage(
-                128, 64, java.awt.image.BufferedImage.TYPE_INT_ARGB);
-            java.awt.Graphics2D g = img.createGraphics();
-            g.setRenderingHint(java.awt.RenderingHints.KEY_ANTIALIASING,
+            java.awt.image.BufferedImage rImg = new java.awt.image.BufferedImage(
+                16, 16, java.awt.image.BufferedImage.TYPE_INT_ARGB);
+            java.awt.Graphics2D rg = rImg.createGraphics();
+            rg.setColor(java.awt.Color.WHITE);
+            rg.fillRect(2, 2, 10, 10);
+            rg.dispose();
+            int rectNzA = countNzA(rImg);
+
+            java.awt.image.BufferedImage img1 = new java.awt.image.BufferedImage(
+                160, 64, java.awt.image.BufferedImage.TYPE_INT_ARGB);
+            java.awt.Graphics2D g1 = img1.createGraphics();
+            g1.setRenderingHint(java.awt.RenderingHints.KEY_TEXT_ANTIALIASING,
+                java.awt.RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
+            g1.setColor(java.awt.Color.WHITE);
+            g1.setFont(font);
+            java.awt.FontMetrics fm = g1.getFontMetrics();
+            int sw = fm.stringWidth("ABC 123"), asc = fm.getAscent(), h = fm.getHeight();
+            g1.drawString("ABC 123", 4, 42);
+            java.awt.font.GlyphVector gv = font.createGlyphVector(g1.getFontRenderContext(), "ABC 123");
+            java.awt.Shape outline = gv.getOutline(4, 42);
+            java.awt.geom.Rectangle2D ob = outline.getBounds2D();
+            g1.dispose();
+            int aaOnNzA = countNzA(img1);
+
+            java.awt.image.BufferedImage img2 = new java.awt.image.BufferedImage(
+                160, 64, java.awt.image.BufferedImage.TYPE_INT_ARGB);
+            java.awt.Graphics2D g2 = img2.createGraphics();
+            g2.setRenderingHint(java.awt.RenderingHints.KEY_TEXT_ANTIALIASING,
+                java.awt.RenderingHints.VALUE_TEXT_ANTIALIAS_OFF);
+            g2.setColor(java.awt.Color.WHITE);
+            g2.setFont(font);
+            g2.drawString("ABC 123", 4, 42);
+            g2.dispose();
+            int aaOffNzA = countNzA(img2);
+
+            java.awt.image.BufferedImage img3 = new java.awt.image.BufferedImage(
+                160, 64, java.awt.image.BufferedImage.TYPE_INT_ARGB);
+            java.awt.Graphics2D g3 = img3.createGraphics();
+            g3.setRenderingHint(java.awt.RenderingHints.KEY_ANTIALIASING,
                 java.awt.RenderingHints.VALUE_ANTIALIAS_ON);
-            g.setColor(java.awt.Color.WHITE);
-            g.setFont(font);
-            g.drawString("ABC 123", 4, 42);
-            g.dispose();
-            int nzA = 0, nzRGB = 0;
-            for (int y = 0; y < 64; y++) {
-                for (int x = 0; x < 128; x++) {
-                    int p = img.getRGB(x, y);
-                    if ((p >>> 24) != 0) nzA++;
-                    if ((p & 0x00FFFFFF) != 0) nzRGB++;
-                }
-            }
-            trapLog("[OPSU-AWT] " + label + " font=" + font + " nzA=" + nzA + " nzRGB=" + nzRGB);
+            g3.setColor(java.awt.Color.WHITE);
+            g3.fill(outline);
+            g3.dispose();
+            int outNzA = countNzA(img3);
+
+            trapLog("[OPSU-AWT] " + label
+                + " rect=" + rectNzA
+                + " aaOn=" + aaOnNzA + " aaOff=" + aaOffNzA + " fillOut=" + outNzA
+                + " fm=(sw=" + sw + ",asc=" + asc + ",h=" + h + ")"
+                + " gv=(n=" + gv.getNumGlyphs() + ",out=" + Math.round(ob.getWidth()) + "x" + Math.round(ob.getHeight()) + ")"
+                + " f2d=[" + inspectFont2D(font) + "]");
         } catch (Throwable t) {
             trapLog("[OPSU-AWT] " + label + " err=" + t);
         }
     }
 
+    private static void dumpAwtLibs() {
+        String jh = System.getProperty("java.home", "");
+        String jlp = System.getProperty("java.library.path", "");
+        trapLog("[OPSU-LIB] java.home=" + jh + " java.library.path=" + jlp);
+        String[] dirs = { jh + "/lib/aarch64", jlp.split(":")[0] };
+        for (String d : dirs) {
+            java.io.File[] fs = new java.io.File(d).listFiles();
+            if (fs == null) {
+                trapLog("[OPSU-LIB] dir=" + d + " (unreadable)");
+                continue;
+            }
+            java.util.Arrays.sort(fs);
+            StringBuilder sb = new StringBuilder("[OPSU-LIB] dir=").append(d).append(":");
+            for (java.io.File f : fs) {
+                String n = f.getName().toLowerCase();
+                if (n.contains("free") || n.contains("font") || n.contains("awt")) {
+                    sb.append(' ').append(f.getName()).append('(').append(f.length()).append("B)");
+                }
+            }
+            trapLog(sb.toString());
+        }
+    }
+
+    private static void dumpOpsuFontsOnly(String tag) {
+        try {
+            Class<?> fonts = Class.forName("itdelatrisu.opsu.ui.Fonts", false, HinaOpsuTrap.class.getClassLoader());
+            for (Field f : fonts.getDeclaredFields()) {
+                if (!Modifier.isStatic(f.getModifiers())) continue;
+                f.setAccessible(true);
+                Object val = f.get(null);
+                if (val == null || !val.getClass().getName().contains("UnicodeFont")) continue;
+                Object pagesObj = val.getClass().getMethod("getGlyphPages").invoke(val);
+                int n = (pagesObj instanceof List) ? ((List<?>) pagesObj).size() : -1;
+                trapLog("[OPSU-FONT-" + tag + "] " + f.getName() + " pages=" + n);
+            }
+        } catch (Throwable t) {
+            trapLog("[OPSU-FONT-" + tag + "] err=" + t);
+        }
+    }
+
     private static void dumpOpsuFontsAndOptions() {
         ClassLoader cl = HinaOpsuTrap.class.getClassLoader();
+        dumpAwtLibs();
         testAwtFont("SansSerif", new java.awt.Font("SansSerif", java.awt.Font.PLAIN, 28));
         try {
             Class<?> fonts = Class.forName("itdelatrisu.opsu.ui.Fonts", false, cl);
@@ -2312,6 +2436,7 @@ public final class HinaOpsuTrap {
                             + " x=" + mx + " y=" + my);
                         Thread.sleep(1000L);
                     }
+                    dumpOpsuFontsOnly("LATE");
                 } catch (Throwable err) {
                     trapLog("[OPSU-PROBE] Mouse err=" + err);
                 }
@@ -2322,6 +2447,7 @@ public final class HinaOpsuTrap {
     }
 
     public static void main(String[] args) throws Throwable {
+        System.setProperty("sun.java2d.debugfonts", "true");
         if (args == null || args.length == 0) {
             throw new IllegalArgumentException("HinaOpsuTrap: missing mainClass");
         }
