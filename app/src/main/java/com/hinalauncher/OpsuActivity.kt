@@ -959,7 +959,7 @@ class OpsuActivity : AppCompatActivity(), SurfaceHolder.Callback {
                     if (uIdx <= 0 || uIdx >= cpCount) continue
                     val rawStr = utf8[uIdx] ?: continue
                     if (!rawStr.contains("sampler1D") && !rawStr.contains("texture1D")) continue
-                    if (shaderLogs.size < 120) {
+                    if (shaderLogs.size < 220) {
                         shaderLogs.add(formatShaderHit("JAR-SHADER-CLS $entryName", rawStr))
                     }
                     val (newStr, sHits) = patchGlsl1DTo2D(rawStr)
@@ -998,7 +998,7 @@ class OpsuActivity : AppCompatActivity(), SurfaceHolder.Callback {
                     if (mName == "glTexImage1D" || mName == "glTexSubImage1D" ||
                         mName == "glCompressedTexImage1D" || mName == "glCopyTexImage1D"
                     ) {
-                        if (shaderLogs.size < 120) shaderLogs.add("[JAR-1D-CALL] $entryName -> $sig")
+                        if (shaderLogs.size < 220) shaderLogs.add("[JAR-1D-CALL] $entryName -> $sig")
                     }
 
                     val inspectCalls = entryName == "itdelatrisu/opsu/render/Rendertarget.class" ||
@@ -1006,7 +1006,7 @@ class OpsuActivity : AppCompatActivity(), SurfaceHolder.Callback {
                         entryName == "itdelatrisu/opsu/render/CurveRenderState\$NewCurveStyleState.class" ||
                         entryName == "itdelatrisu/opsu/audio/MusicController.class" ||
                         entryName == "org/newdawn/slick/openal/OpenALStreamPlayer.class"
-                    if (inspectCalls && shaderLogs.size < 120) {
+                    if (inspectCalls && shaderLogs.size < 220) {
                         val interesting = sig.contains("Framebuffer") || sig.contains("Renderbuffer") ||
                             sig.contains("glClear") || sig.contains("glBlend") || sig.contains("glColorMask") ||
                             sig.contains("glDepth") || sig.contains("glTexImage") || sig.contains("glViewport") ||
@@ -1018,11 +1018,41 @@ class OpsuActivity : AppCompatActivity(), SurfaceHolder.Callback {
                         }
                     }
 
+                    val inspectAudioRender = entryName == "itdelatrisu/opsu/audio/MusicController.class" ||
+                        entryName == "org/newdawn/slick/openal/SoundStore.class" ||
+                        entryName == "org/newdawn/slick/openal/OpenALStreamPlayer.class" ||
+                        entryName == "itdelatrisu/opsu/render/LegacyCurveRenderState.class"
+                    if (shaderLogs.size < 220) {
+                        if (sig.contains("destroyOpenAL") || sig.startsWith("org/lwjgl/openal/AL.") || sig.startsWith("org/lwjgl/openal/ALC")) {
+                            shaderLogs.add("[JAR-AL-GLOBAL] $entryName -> $sig")
+                        } else if (inspectAudioRender && (
+                            sig.contains("openal") || sig.contains("SoundStore") || sig.contains("alGen") ||
+                            sig.contains("alDelete") || sig.contains("glViewport") || sig.contains("glTexImage2D") ||
+                            sig.contains("Framebuffer") || sig.contains("Renderbuffer") || sig.contains("glGenerateMipmap")
+                        )) {
+                            shaderLogs.add("[JAR-CALL2] $entryName -> $sig")
+                        }
+                    }
+
                     val redirectGl1D = entryName.startsWith("itdelatrisu/opsu/render/") && GL1D_REDIRECTS.contains(sig)
                     val redirectScissor = (sig == "org/lwjgl/opengl/GL11.glScissor(IIII)V")
                     val redirectRenderClear = entryName.startsWith("itdelatrisu/opsu/render/") &&
                         (sig == "org/lwjgl/opengl/GL11.glClear(I)V" || sig == "org/lwjgl/opengl/GL11.glClearColor(FFFF)V")
-                    if (enableGl1DFix && (redirectGl1D || redirectScissor || redirectRenderClear)) {
+                    val redirectFbo = entryName.startsWith("itdelatrisu/opsu/render/") && (
+                        sig == "org/lwjgl/opengl/GL11.glTexImage2D(IIIIIIIILjava/nio/ByteBuffer;)V" ||
+                        sig == "org/lwjgl/opengl/EXTFramebufferObject.glRenderbufferStorageEXT(IIII)V" ||
+                        sig == "org/lwjgl/opengl/EXTFramebufferObject.glFramebufferRenderbufferEXT(IIII)V" ||
+                        sig == "org/lwjgl/opengl/EXTFramebufferObject.glFramebufferTexture2DEXT(IIIII)V" ||
+                        sig == "org/lwjgl/opengl/GL11.glViewport(IIII)V"
+                    )
+                    val redirectAlDiag = (
+                        sig == "org/lwjgl/openal/AL.destroy()V" ||
+                        sig == "org/lwjgl/openal/ALC10.alcMakeContextCurrent(J)Z" ||
+                        sig == "org/lwjgl/openal/ALC10.alcDestroyContext(J)V" ||
+                        sig == "org/lwjgl/openal/ALC10.alcCloseDevice(J)Z" ||
+                        sig == "org/lwjgl/openal/AL10.alGenBuffers(Ljava/nio/IntBuffer;)V"
+                    )
+                    if (enableGl1DFix && (redirectGl1D || redirectScissor || redirectRenderClear || redirectFbo || redirectAlDiag)) {
                         if (trapClassIdx < 0) {
                             val trapNameBytes = "com/hinalauncher/HinaOpsuTrap".toByteArray(Charsets.UTF_8)
                             if (nextIdx + 2 <= 65535) {
@@ -1037,18 +1067,45 @@ class OpsuActivity : AppCompatActivity(), SurfaceHolder.Callback {
                             }
                         }
                         if (trapClassIdx > 0) {
+                            val targetName = if (sig == "org/lwjgl/openal/AL.destroy()V") "alDestroyTrap" else mName
+                            // Đổi tên hàm đích cần thêm NameAndType mới (giữ nguyên descriptor)
+                            var renamedNatIdx = -1
+                            if (targetName != mName) {
+                                val natKey = "$targetName\u0000$mDescI"
+                                var natIdx = appendedNatCache[natKey]
+                                if (natIdx == null) {
+                                    val nameBytes = targetName.toByteArray(Charsets.UTF_8)
+                                    if (nextIdx + 2 > 65535) return bytes to zero
+                                    val nameIdx = nextIdx++
+                                    extra.write(1)
+                                    writeU2(extra, nameBytes.size)
+                                    extra.write(nameBytes)
+                                    natIdx = nextIdx++
+                                    extra.write(12)
+                                    writeU2(extra, nameIdx)
+                                    writeU2(extra, mDescI)
+                                    appendedNatCache[natKey] = natIdx
+                                }
+                                renamedNatIdx = natIdx
+                            }
                             val buf = patchedBytes ?: bytes.copyOf().also { patchedBytes = it }
                             val entryOff = offsets[idx]
                             buf[entryOff + 1] = ((trapClassIdx ushr 8) and 0xFF).toByte()
                             buf[entryOff + 2] = (trapClassIdx and 0xFF).toByte()
+                            if (renamedNatIdx > 0) {
+                                buf[entryOff + 3] = ((renamedNatIdx ushr 8) and 0xFF).toByte()
+                                buf[entryOff + 4] = (renamedNatIdx and 0xFF).toByte()
+                            }
                             gl1dPatchedCount++
-                            if (shaderLogs.size < 120) {
+                            if (shaderLogs.size < 220) {
                                 val tag = when {
                                     redirectScissor -> "JAR-SCIS-FIX"
                                     redirectRenderClear -> "JAR-CLR-DIAG"
+                                    redirectFbo -> "JAR-FBO-FIX"
+                                    redirectAlDiag -> "JAR-AL-TRAP"
                                     else -> "JAR-1D-FIX"
                                 }
-                                shaderLogs.add("[$tag] $entryName -> HinaOpsuTrap.$mName$mDesc")
+                                shaderLogs.add("[$tag] $entryName -> HinaOpsuTrap.$targetName$mDesc")
                             }
                             continue
                         }
@@ -1114,7 +1171,7 @@ class OpsuActivity : AppCompatActivity(), SurfaceHolder.Callback {
         val outJar = File(cacheDir, "opsu_runtime.jar")
         val stampFile = File(cacheDir, "opsu_runtime.stamp")
         val lwjglSig = lwjglJars.joinToString(",") { "${it.name}:${it.length()}" }
-        val stamp = "${srcJar.length()}|${srcJar.lastModified()}|${nativeDir.absolutePath}|${lwjglSo.length()}|${openalSo?.length() ?: 0}|$lwjglSig|cpv5|gl1d=${if (enableGl1DFix) 1 else 0}"
+        val stamp = "${srcJar.length()}|${srcJar.lastModified()}|${nativeDir.absolutePath}|${lwjglSo.length()}|${openalSo?.length() ?: 0}|$lwjglSig|cpv6|gl1d=${if (enableGl1DFix) 1 else 0}"
 
         if (outJar.exists() && stampFile.exists() && runCatching { stampFile.readText() }.getOrNull() == stamp) {
             appendLog("[JAR-PATCH] Dùng cache opsu_runtime.jar (${outJar.length()} B)")
@@ -1209,7 +1266,7 @@ class OpsuActivity : AppCompatActivity(), SurfaceHolder.Callback {
                             val raw = zf.getInputStream(entry).use { inp -> inp.readBytes() }
                             val src = String(raw, Charsets.UTF_8)
                             if (src.contains("sampler1D") || src.contains("texture1D") || src.contains("GL_TEXTURE_1D")) {
-                                if (shaderLogs.size < 120) shaderLogs.add(formatShaderHit("JAR-SHADER-FILE ${entry.name}", src))
+                                if (shaderLogs.size < 220) shaderLogs.add(formatShaderHit("JAR-SHADER-FILE ${entry.name}", src))
                                 val (patchedSrc, sHits) = patchGlsl1DTo2D(src)
                                 if (sHits > 0 && patchedSrc != src) {
                                     zos.write(patchedSrc.toByteArray(Charsets.UTF_8))
@@ -1225,7 +1282,7 @@ class OpsuActivity : AppCompatActivity(), SurfaceHolder.Callback {
                             val raw = zf.getInputStream(entry).use { inp -> inp.readBytes() }
                             val src = String(raw, Charsets.UTF_8)
                             if (src.contains("sampler1D") || src.contains("texture1D") || src.contains("GL_TEXTURE_1D")) {
-                                if (shaderLogs.size < 120) shaderLogs.add(formatShaderHit("JAR-TEXT-HIT ${entry.name}", src))
+                                if (shaderLogs.size < 220) shaderLogs.add(formatShaderHit("JAR-TEXT-HIT ${entry.name}", src))
                             }
                             zos.write(raw)
                         } else {
