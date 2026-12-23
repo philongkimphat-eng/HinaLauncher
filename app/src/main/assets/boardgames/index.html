@@ -1,0 +1,1590 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no" />
+<title>Cờ Trí Tuệ • HinaLauncher</title>
+<style>
+  :root {
+    --bg: #0f172a;
+    --panel: rgba(20, 32, 52, 0.90);
+    --panel-2: rgba(30, 46, 72, 0.85);
+    --line: rgba(148, 163, 184, 0.22);
+    --text: #f1f5f9;
+    --muted: #94a3b8;
+    --accent: #38bdf8;
+    --pink: #f48da2;
+    --ok: #22c55e;
+    --warn: #f59e0b;
+    --err: #ef4444;
+    --sq-light: #e6f0fb;
+    --sq-dark: #6d9bc3;
+    --coord-l: #456d91;
+    --coord-d: #e6f0fb;
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; user-select: none; }
+  html, body {
+    margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    background: radial-gradient(circle at 18% 20%, #1d3557 0%, #0f172a 58%, #0b1120 100%);
+    color: var(--text);
+  }
+  input, textarea, select { user-select: text; font-family: inherit; }
+  .app { display: flex; flex-direction: column; width: 100%; height: 100%; }
+
+  /* ── TOP BAR ── */
+  .topbar {
+    height: 38px; flex: 0 0 38px; display: flex; align-items: center; gap: 8px;
+    padding: 0 10px; background: rgba(15, 23, 42, 0.92);
+    border-bottom: 1px solid var(--line);
+  }
+  .btn-icon {
+    height: 26px; padding: 0 10px; border-radius: 7px; border: 1px solid var(--line);
+    background: rgba(255,255,255,0.06); color: var(--text); font-size: 11px; font-weight: 700;
+    cursor: pointer; display: inline-flex; align-items: center; gap: 4px;
+  }
+  .btn-icon:active { transform: scale(0.95); }
+  .brand { font-size: 13px; font-weight: 800; letter-spacing: 0.2px; }
+  .brand span { color: var(--pink); }
+  .spacer { flex: 1; }
+  .pill {
+    padding: 2px 8px; border-radius: 99px; font-size: 10px; font-weight: 700;
+    background: rgba(56,189,248,0.16); color: #7dd3fc; border: 1px solid rgba(56,189,248,0.3);
+  }
+
+  /* ── LOBBY ── */
+  .lobby {
+    flex: 1; min-height: 0; display: flex; gap: 10px; padding: 10px;
+    overflow: hidden;
+  }
+  .lobby-left {
+    width: 34%; min-width: 185px; max-width: 260px; display: flex; flex-direction: column; gap: 7px;
+    overflow-y: auto; padding-right: 2px;
+  }
+  .game-card {
+    border-radius: 10px; padding: 10px; border: 1px solid var(--line);
+    background: var(--panel); display: flex; align-items: center; gap: 9px;
+  }
+  .game-card.active {
+    border-color: var(--accent);
+    background: linear-gradient(135deg, rgba(56,189,248,0.22), rgba(244,141,162,0.14));
+  }
+  .game-card.locked { opacity: 0.48; }
+  .game-ico {
+    width: 36px; height: 36px; border-radius: 9px; flex: 0 0 36px;
+    display: flex; align-items: center; justify-content: center; font-size: 20px;
+    background: rgba(255,255,255,0.1);
+  }
+  .game-card h4 { margin: 0; font-size: 12.5px; }
+  .game-card p { margin: 2px 0 0; font-size: 10px; color: var(--muted); }
+
+  .lobby-right {
+    flex: 1; min-width: 0; display: flex; flex-direction: column;
+    background: var(--panel); border: 1px solid var(--line); border-radius: 12px;
+    overflow: hidden;
+  }
+  .tabs {
+    display: flex; gap: 4px; padding: 6px 8px; background: rgba(15,23,42,0.45);
+    border-bottom: 1px solid var(--line); flex: 0 0 auto; overflow-x: auto;
+  }
+  .tab-btn {
+    padding: 5px 10px; border-radius: 7px; border: 1px solid transparent;
+    background: transparent; color: var(--muted); font-size: 11px; font-weight: 700;
+    cursor: pointer; white-space: nowrap;
+  }
+  .tab-btn.active {
+    color: #fff; background: rgba(56,189,248,0.22); border-color: rgba(56,189,248,0.45);
+  }
+  .lobby-body { flex: 1; min-height: 0; overflow-y: auto; padding: 10px 12px; }
+  .field { margin-bottom: 8px; }
+  .field label { display: block; font-size: 10px; font-weight: 700; color: #cbd5e1; margin-bottom: 4px; }
+  .seg-row { display: flex; flex-wrap: wrap; gap: 5px; }
+  .seg {
+    padding: 5px 9px; border-radius: 7px; border: 1px solid var(--line);
+    background: rgba(255,255,255,0.05); color: #cbd5e1; font-size: 10.5px; font-weight: 700;
+    cursor: pointer;
+  }
+  .seg.active { background: var(--accent); color: #0f172a; border-color: var(--accent); }
+  .seg.pink.active { background: var(--pink); color: #0f172a; border-color: var(--pink); }
+  .inp {
+    width: 100%; height: 32px; border-radius: 8px; border: 1px solid var(--line);
+    background: rgba(15,23,42,0.75); color: var(--text); padding: 0 10px; font-size: 11.5px;
+    outline: none;
+  }
+  .inp:focus { border-color: var(--accent); }
+  .btn-primary {
+    height: 34px; padding: 0 14px; border-radius: 8px; border: none;
+    background: linear-gradient(135deg, #38bdf8, #0284c7); color: #fff;
+    font-size: 11.5px; font-weight: 800; cursor: pointer;
+  }
+  .btn-pink {
+    height: 34px; padding: 0 14px; border-radius: 8px; border: none;
+    background: linear-gradient(135deg, #f48da2, #ec4899); color: #fff;
+    font-size: 11.5px; font-weight: 800; cursor: pointer;
+  }
+  .btn-soft {
+    height: 29px; padding: 0 9px; border-radius: 7px; border: 1px solid var(--line);
+    background: rgba(255,255,255,0.07); color: #e2e8f0;
+    font-size: 10.5px; font-weight: 700; cursor: pointer;
+  }
+  .btn-danger {
+    height: 29px; padding: 0 9px; border-radius: 7px; border: 1px solid rgba(239,68,68,0.45);
+    background: rgba(239,68,68,0.18); color: #fecaca;
+    font-size: 10.5px; font-weight: 700; cursor: pointer;
+  }
+  .btn-primary:active, .btn-pink:active, .btn-soft:active, .btn-danger:active { transform: scale(0.96); }
+  .row { display: flex; gap: 7px; align-items: center; }
+  .preset-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+  .preset-item {
+    border-radius: 8px; border: 1px solid var(--line); background: rgba(255,255,255,0.04);
+    padding: 7px 9px; cursor: pointer; text-align: left; color: var(--text);
+  }
+  .preset-item:hover, .preset-item:active { border-color: var(--accent); background: rgba(56,189,248,0.12); }
+  .preset-item b { display: block; font-size: 11px; }
+  .preset-item small { display: block; font-size: 9.5px; color: var(--muted); margin-top: 2px; }
+
+  /* ── MATCH VIEW ── */
+  .match {
+    flex: 1; min-height: 0; display: none; padding: 6px 8px; gap: 8px; overflow: hidden;
+  }
+  .match.show { display: flex; }
+  .board-zone {
+    flex: 1 1 auto; min-width: 0; min-height: 0; display: flex;
+    align-items: center; justify-content: center; gap: 6px; position: relative;
+  }
+  .eval-bar {
+    width: 16px; border-radius: 6px; overflow: hidden; background: #1e293b;
+    border: 1px solid rgba(255,255,255,0.22); position: relative; flex: 0 0 16px;
+    display: flex; flex-direction: column; justify-content: flex-end;
+  }
+  .eval-bar.hidden { display: none; }
+  .eval-fill {
+    width: 100%; background: #f8fafc; transition: height 0.28s ease;
+    height: 50%;
+  }
+  .eval-txt {
+    position: absolute; left: 0; right: 0; font-size: 7.5px; font-weight: 800;
+    text-align: center; pointer-events: none; z-index: 2;
+  }
+  .eval-txt.top { top: 3px; color: #f1f5f9; }
+  .eval-txt.bot { bottom: 3px; color: #0f172a; }
+
+  .board-frame {
+    position: relative; border-radius: 6px; overflow: hidden;
+    box-shadow: 0 10px 28px rgba(0,0,0,0.48); border: 2px solid rgba(255,255,255,0.2);
+    touch-action: none;
+  }
+  .board-grid {
+    width: 100%; height: 100%; display: grid;
+    grid-template-columns: repeat(8, 1fr); grid-template-rows: repeat(8, 1fr);
+    position: relative; touch-action: none;
+  }
+  .sq {
+    position: relative; display: flex; align-items: center; justify-content: center;
+    cursor: pointer;
+  }
+  .sq.light { background: var(--sq-light); }
+  .sq.dark  { background: var(--sq-dark); }
+  .sq.last::after {
+    content: ''; position: absolute; inset: 0; background: rgba(250, 204, 21, 0.34); pointer-events: none;
+  }
+  .sq.sel::after {
+    content: ''; position: absolute; inset: 0; background: rgba(56, 189, 248, 0.45); pointer-events: none;
+  }
+  .sq.premove::after {
+    content: ''; position: absolute; inset: 0; background: rgba(192, 132, 252, 0.48); pointer-events: none;
+  }
+  .sq.check::after {
+    content: ''; position: absolute; inset: 0;
+    background: radial-gradient(circle, rgba(239,68,68,0.92) 0%, rgba(239,68,68,0.42) 55%, rgba(239,68,68,0) 78%);
+    pointer-events: none;
+  }
+  .sq .dot {
+    width: 28%; height: 28%; border-radius: 50%; background: rgba(15, 23, 42, 0.28);
+    position: relative; z-index: 3; pointer-events: none;
+  }
+  .sq .ring {
+    position: absolute; inset: 4%; border-radius: 50%;
+    border: 3px solid rgba(15, 23, 42, 0.30); z-index: 3; pointer-events: none;
+  }
+  .sq .coord-r, .sq .coord-f {
+    position: absolute; font-size: 8.5px; font-weight: 800; line-height: 1;
+    pointer-events: none; z-index: 2;
+  }
+  .sq .coord-r { top: 2px; left: 2.5px; }
+  .sq .coord-f { bottom: 2px; right: 2.5px; }
+  .sq.light .coord-r, .sq.light .coord-f { color: var(--coord-l); }
+  .sq.dark  .coord-r, .sq.dark  .coord-f { color: var(--coord-d); }
+  .sq .piece-wrap {
+    width: 90%; height: 90%; position: relative; z-index: 4; pointer-events: none;
+    display: flex; align-items: center; justify-content: center;
+  }
+  .arrow-layer {
+    position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 6;
+  }
+  .drag-ghost {
+    position: fixed; pointer-events: none; z-index: 999; display: none;
+    transform: translate(-50%, -50%) scale(1.12);
+    filter: drop-shadow(0 6px 8px rgba(0,0,0,0.45));
+  }
+
+  /* ── RIGHT SIDEBAR ── */
+  .side {
+    width: 39%; min-width: 245px; max-width: 340px; min-height: 0;
+    display: flex; flex-direction: column; gap: 6px;
+  }
+  .player-card {
+    border-radius: 9px; border: 1px solid var(--line); background: var(--panel);
+    padding: 5px 8px; display: flex; align-items: center; gap: 7px; flex: 0 0 auto;
+  }
+  .player-card.turn { border-color: var(--accent); box-shadow: 0 0 0 1px rgba(56,189,248,0.28); }
+  .p-dot { width: 9px; height: 9px; border-radius: 50%; flex: 0 0 9px; border: 1px solid rgba(255,255,255,0.45); }
+  .p-info { flex: 1; min-width: 0; }
+  .p-name { font-size: 11px; font-weight: 800; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .p-cap { font-size: 9.5px; color: #cbd5e1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-height: 12px; }
+  .p-clk {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 12.5px; font-weight: 800; padding: 3px 7px; border-radius: 6px;
+    background: rgba(15,23,42,0.75); border: 1px solid var(--line); color: #e2e8f0;
+  }
+  .p-clk.low { background: rgba(239,68,68,0.28); border-color: #ef4444; color: #fecaca; }
+
+  .banner {
+    display: none; padding: 5px 8px; border-radius: 8px; font-size: 10.5px; font-weight: 700;
+    align-items: center; gap: 6px; flex: 0 0 auto;
+    background: rgba(245,158,11,0.18); border: 1px solid rgba(245,158,11,0.45); color: #fde68a;
+  }
+  .banner.show { display: flex; }
+
+  .side-panel {
+    flex: 1; min-height: 0; display: flex; flex-direction: column;
+    border-radius: 10px; border: 1px solid var(--line); background: var(--panel); overflow: hidden;
+  }
+  .side-tabs {
+    display: flex; border-bottom: 1px solid var(--line); background: rgba(15,23,42,0.45);
+    flex: 0 0 auto;
+  }
+  .side-tab {
+    flex: 1; padding: 5px 4px; border: none; background: transparent;
+    color: var(--muted); font-size: 10.5px; font-weight: 700; cursor: pointer;
+    border-bottom: 2px solid transparent;
+  }
+  .side-tab.active { color: #fff; border-bottom-color: var(--accent); background: rgba(56,189,248,0.1); }
+  .side-body { flex: 1; min-height: 0; overflow-y: auto; padding: 6px 8px; }
+
+  .moves-table { width: 100%; border-collapse: collapse; font-size: 11px; }
+  .moves-table td { padding: 2px 4px; border-radius: 4px; }
+  .moves-table td.num { width: 26px; color: var(--muted); font-size: 10px; }
+  .moves-table td.mv { cursor: pointer; width: 42%; font-weight: 600; }
+  .moves-table td.mv:hover { background: rgba(255,255,255,0.08); }
+  .moves-table td.mv.cur { background: rgba(56,189,248,0.28); color: #fff; }
+  .replay-bar {
+    display: flex; gap: 4px; padding: 5px 6px; border-top: 1px solid var(--line);
+    background: rgba(15,23,42,0.38); flex: 0 0 auto;
+  }
+  .replay-bar button { flex: 1; }
+
+  .chat-feed { display: flex; flex-direction: column; gap: 4px; }
+  .chat-msg {
+    font-size: 10.5px; padding: 4px 7px; border-radius: 7px; max-width: 88%;
+    background: rgba(255,255,255,0.08); align-self: flex-start; word-break: break-word;
+  }
+  .chat-msg.mine { background: rgba(56,189,248,0.24); align-self: flex-end; }
+  .chat-msg b { font-size: 9px; color: #7dd3fc; display: block; margin-bottom: 1px; }
+  .quick-chats { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 5px; }
+  .qchip {
+    font-size: 9.5px; padding: 2px 6px; border-radius: 99px; border: 1px solid var(--line);
+    background: rgba(255,255,255,0.06); color: #cbd5e1; cursor: pointer;
+  }
+
+  .action-bar { display: flex; flex-wrap: wrap; gap: 4px; flex: 0 0 auto; }
+  .action-bar button { flex: 1 1 22%; min-width: 56px; padding: 0 4px; font-size: 10px; }
+
+  /* ── MODALS ── */
+  .modal-bg {
+    position: fixed; inset: 0; background: rgba(8,13,26,0.72);
+    display: none; align-items: center; justify-content: center; z-index: 900; padding: 12px;
+  }
+  .modal-bg.show { display: flex; }
+  .modal {
+    background: #162238; border: 1px solid rgba(56,189,248,0.45); border-radius: 12px;
+    padding: 14px 16px; min-width: 240px; max-width: 340px; text-align: center;
+    box-shadow: 0 16px 40px rgba(0,0,0,0.55);
+  }
+  .modal h3 { margin: 0 0 6px; font-size: 15px; }
+  .modal p { margin: 0 0 12px; font-size: 11.5px; color: #cbd5e1; }
+  .promo-row { display: flex; gap: 8px; justify-content: center; }
+  .promo-btn {
+    width: 52px; height: 52px; border-radius: 9px; border: 1px solid var(--line);
+    background: rgba(255,255,255,0.12); cursor: pointer; padding: 4px;
+  }
+  .promo-btn:active { transform: scale(0.93); border-color: var(--accent); }
+
+  .hint-txt { font-size: 10px; color: var(--muted); line-height: 1.4; }
+  @media (max-width: 600px) {
+    .lobby { flex-direction: column; overflow-y: auto; }
+    .lobby-left { width: 100%; max-width: none; flex-direction: row; overflow-x: auto; }
+    .match.show { flex-direction: column; overflow-y: auto; }
+    .side { width: 100%; max-width: none; }
+  }
+</style>
+</head>
+<body>
+<div class="app">
+  <!-- TOP BAR -->
+  <div class="topbar">
+    <button class="btn-icon" id="btnTopBack">← Đóng</button>
+    <div class="brand">Cờ Trí Tuệ <span>• Cờ Vua</span></div>
+    <span class="pill" id="topStatusPill" style="display:none"></span>
+    <div class="spacer"></div>
+    <button class="btn-icon" id="btnTopSfx">🔊 Âm</button>
+    <button class="btn-icon" id="btnTopFlip" style="display:none">⇅ Xoay</button>
+  </div>
+
+  <!-- LOBBY VIEW -->
+  <div class="lobby" id="lobbyView">
+    <div class="lobby-left">
+      <div class="game-card active">
+        <div class="game-ico">♛</div>
+        <div>
+          <h4>Cờ Vua</h4>
+          <p>FIDE • AI 4 cấp • Online</p>
+        </div>
+      </div>
+      <div class="game-card locked">
+        <div class="game-ico">將</div>
+        <div>
+          <h4>Cờ Tướng</h4>
+          <p>Đang hoàn thiện sau Cờ Vua</p>
+        </div>
+      </div>
+      <div class="game-card locked">
+        <div class="game-ico">✕○</div>
+        <div>
+          <h4>Cờ Caro 15×15</h4>
+          <p>Sắp ra mắt</p>
+        </div>
+      </div>
+    </div>
+
+    <div class="lobby-right">
+      <div class="tabs">
+        <button class="tab-btn active" data-tab="ai">Đấu với Máy</button>
+        <button class="tab-btn" data-tab="local">2 Người chung máy</button>
+        <button class="tab-btn" data-tab="online">Chơi Online</button>
+        <button class="tab-btn" data-tab="puzzle">Thế cờ & FEN</button>
+      </div>
+      <div class="lobby-body" id="lobbyBody">
+        <!-- Tab AI -->
+        <div data-pane="ai">
+          <div class="field">
+            <label>Độ khó AI</label>
+            <div class="seg-row" id="aiLevelRow">
+              <button class="seg" data-val="easy">Tập sự</button>
+              <button class="seg active" data-val="medium">Trung bình</button>
+              <button class="seg" data-val="hard">Khó</button>
+              <button class="seg" data-val="master">Bậc thầy</button>
+            </div>
+          </div>
+          <div class="field">
+            <label>Chọn quân</label>
+            <div class="seg-row" id="aiColorRow">
+              <button class="seg active" data-val="0">Trắng (đi trước)</button>
+              <button class="seg" data-val="1">Đen (đi sau)</button>
+              <button class="seg" data-val="rand">Ngẫu nhiên</button>
+            </div>
+          </div>
+          <div class="field">
+            <label>Đồng hồ</label>
+            <div class="seg-row tc-row" data-scope="ai"></div>
+          </div>
+          <div class="row" style="margin-top:10px">
+            <button class="btn-primary" id="btnStartAi" style="flex:1">Bắt đầu đấu với Máy</button>
+          </div>
+        </div>
+
+        <!-- Tab 2P -->
+        <div data-pane="local" style="display:none">
+          <div class="field">
+            <label>Đồng hồ</label>
+            <div class="seg-row tc-row" data-scope="local"></div>
+          </div>
+          <div class="field">
+            <label><input type="checkbox" id="chkAutoFlip" /> Tự động xoay bàn theo lượt đi</label>
+          </div>
+          <p class="hint-txt">Hai người đánh luân phiên trên cùng một máy. Có thể dùng Gợi ý, Đi lại (Undo) và Eval Bar.</p>
+          <button class="btn-primary" id="btnStartLocal" style="width:100%">Bắt đầu 2 người</button>
+        </div>
+
+        <!-- Tab Online -->
+        <div data-pane="online" style="display:none">
+          <div class="field">
+            <label>Tên hiển thị của bạn (tự lưu trên máy)</label>
+            <input class="inp" id="inpPlayerName" maxlength="20" placeholder="VD: Sensei..." />
+          </div>
+          <div class="field">
+            <label>Quân khi tạo phòng & Đồng hồ</label>
+            <div class="seg-row" id="onlineColorRow" style="margin-bottom:6px">
+              <button class="seg pink active" data-val="0">Trắng</button>
+              <button class="seg pink" data-val="1">Đen</button>
+              <button class="seg pink" data-val="rand">Ngẫu nhiên</button>
+            </div>
+            <div class="seg-row tc-row" data-scope="online"></div>
+          </div>
+          <button class="btn-pink" id="btnCreateRoom" style="width:100%; margin-bottom:10px">Tạo phòng mới (lấy mã 6 ký tự)</button>
+          <div class="field" style="border-top:1px solid var(--line); padding-top:8px;">
+            <label>Hoặc nhập mã phòng của bạn bè</label>
+            <div class="row">
+              <input class="inp" id="inpJoinCode" maxlength="10" placeholder="VD: HINA42" style="text-transform:uppercase; font-weight:800; letter-spacing:1.5px;" />
+              <button class="btn-primary" id="btnJoinRoom" style="flex:0 0 96px">Vào phòng</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Tab Puzzle / FEN -->
+        <div data-pane="puzzle" style="display:none">
+          <div class="field">
+            <label>Thế cờ & Khai cuộc có sẵn (mở đấu với AI)</label>
+            <div class="preset-grid" id="presetGrid"></div>
+          </div>
+          <div class="field" style="margin-top:10px">
+            <label>Hoặc dán chuỗi FEN tùy ý</label>
+            <div class="row">
+              <input class="inp" id="inpFen" placeholder="rnbqkbnr/pppppppp/8/8/..." />
+              <button class="btn-primary" id="btnLoadFen" style="flex:0 0 88px">Chơi FEN</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MATCH VIEW -->
+  <div class="match" id="matchView">
+    <div class="board-zone" id="boardZone">
+      <div class="eval-bar" id="evalBar">
+        <span class="eval-txt top" id="evalTopTxt"></span>
+        <div class="eval-fill" id="evalFill"></div>
+        <span class="eval-txt bot" id="evalBotTxt">0.0</span>
+      </div>
+      <div class="board-frame" id="boardFrame">
+        <div class="board-grid" id="boardGrid"></div>
+        <svg class="arrow-layer" id="arrowLayer" viewBox="0 0 8 8" preserveAspectRatio="none">
+          <defs>
+            <marker id="hintArrowHead" markerWidth="2.6" markerHeight="2.6" refX="1.8" refY="1.3" orient="auto">
+              <polygon points="0,0 2.6,1.3 0,2.6" fill="#f59e0b" />
+            </marker>
+          </defs>
+          <line id="hintArrowLine" x1="0" y1="0" x2="0" y2="0" stroke="#f59e0b" stroke-width="0.22"
+                stroke-linecap="round" opacity="0.88" marker-end="url(#hintArrowHead)" style="display:none" />
+        </svg>
+      </div>
+    </div>
+
+    <div class="side">
+      <div class="player-card" id="topPlayerCard">
+        <div class="p-dot" id="topPlayerDot"></div>
+        <div class="p-info">
+          <div class="p-name" id="topPlayerName">—</div>
+          <div class="p-cap" id="topPlayerCap"></div>
+        </div>
+        <div class="p-clk" id="topPlayerClk" style="display:none">∞</div>
+      </div>
+
+      <div class="banner" id="roomBanner"></div>
+
+      <div class="side-panel">
+        <div class="side-tabs">
+          <button class="side-tab active" data-stab="moves">Biên bản</button>
+          <button class="side-tab" data-stab="chat" id="tabChatBtn">Chat</button>
+          <button class="side-tab" data-stab="cfg">Giao diện</button>
+        </div>
+        <div class="side-body" id="sideBody">
+          <!-- Moves -->
+          <div data-spane="moves">
+            <table class="moves-table" id="movesTable"></table>
+          </div>
+          <!-- Chat -->
+          <div data-spane="chat" style="display:none; height:100%; flex-direction:column;">
+            <div class="quick-chats" id="quickChats"></div>
+            <div class="chat-feed" id="chatFeed" style="flex:1; overflow-y:auto;"></div>
+            <div class="row" style="margin-top:5px;">
+              <input class="inp" id="inpChat" style="height:28px; font-size:10.5px;" maxlength="140" placeholder="Nhắn nhanh..." />
+              <button class="btn-soft" id="btnSendChat">Gửi</button>
+            </div>
+          </div>
+          <!-- Config -->
+          <div data-spane="cfg" style="display:none">
+            <div class="field">
+              <label>Chủ đề bàn cờ</label>
+              <div class="seg-row" id="themeRow"></div>
+            </div>
+            <div class="field">
+              <label><input type="checkbox" id="chkCoords" checked /> Hiện tọa độ a–h / 1–8</label>
+              <label><input type="checkbox" id="chkEval" checked /> Hiện thanh Eval (chế độ Offline)</label>
+              <label><input type="checkbox" id="chkPremove" checked /> Cho phép Premove (đi trước)</label>
+            </div>
+            <div class="row" style="margin-top:6px">
+              <button class="btn-soft" id="btnCopyPgn" style="flex:1">Chép PGN</button>
+              <button class="btn-soft" id="btnCopyFen" style="flex:1">Chép FEN</button>
+            </div>
+          </div>
+        </div>
+        <div class="replay-bar" id="replayBar">
+          <button class="btn-soft" id="btnRepStart">|&lt;</button>
+          <button class="btn-soft" id="btnRepPrev">&lt;</button>
+          <button class="btn-soft" id="btnRepNext">&gt;</button>
+          <button class="btn-soft" id="btnRepEnd">&gt;|</button>
+        </div>
+      </div>
+
+      <div class="player-card" id="botPlayerCard">
+        <div class="p-dot" id="botPlayerDot"></div>
+        <div class="p-info">
+          <div class="p-name" id="botPlayerName">—</div>
+          <div class="p-cap" id="botPlayerCap"></div>
+        </div>
+        <div class="p-clk" id="botPlayerClk" style="display:none">∞</div>
+      </div>
+
+      <div class="action-bar" id="actionBar"></div>
+    </div>
+  </div>
+</div>
+
+<!-- Ghost kéo quân -->
+<div class="drag-ghost" id="dragGhost"></div>
+
+<!-- Modal phong cấp -->
+<div class="modal-bg" id="promoModal">
+  <div class="modal">
+    <h3>Chọn quân phong cấp</h3>
+    <div class="promo-row" id="promoRow"></div>
+  </div>
+</div>
+
+<!-- Modal kết thúc ván -->
+<div class="modal-bg" id="resultModal">
+  <div class="modal">
+    <h3 id="resTitle">Kết thúc</h3>
+    <p id="resDesc">—</p>
+    <div class="row" style="flex-wrap:wrap; justify-content:center;">
+      <button class="btn-soft" id="btnResView">Xem bàn cờ</button>
+      <button class="btn-soft" id="btnResPgn">Chép PGN</button>
+      <button class="btn-primary" id="btnResRematch">Đấu lại</button>
+      <button class="btn-danger" id="btnResLobby">Về sảnh</button>
+    </div>
+  </div>
+</div>
+
+<script src="core/net_mqtt.js"></script>
+<script src="core/game_core.js"></script>
+<script src="chess_pieces.js"></script>
+<script src="games/chess.js"></script>
+<script>
+(function () {
+  'use strict';
+  const Core = window.HinaBoardCore;
+  const Pieces = window.HinaChessPieces;
+  const Meta = window.HinaChessMeta;
+
+  const THEMES = [
+    { id: 'hina',    label: 'Xanh Hina', l: '#e6f0fb', d: '#6d9bc3', cl: '#456d91', cd: '#e6f0fb' },
+    { id: 'wood',    label: 'Gỗ Cổ Điển', l: '#f0d9b5', d: '#b58863', cl: '#8a6240', cd: '#f0d9b5' },
+    { id: 'emerald', label: 'Ngọc Lục',  l: '#eeeed2', d: '#769656', cl: '#4f6b35', cd: '#eeeed2' },
+    { id: 'slate',   label: 'Tối Hiện Đại', l: '#9aa5b1', d: '#475569', cl: '#334155', cd: '#e2e8f0' }
+  ];
+
+  const TIME_CONTROLS = [
+    { id: 'none', label: '∞', baseMs: 0, incMs: 0 },
+    { id: '1+0',  label: '1+0', baseMs: 60000, incMs: 0 },
+    { id: '3+2',  label: '3+2', baseMs: 180000, incMs: 2000 },
+    { id: '5+0',  label: '5+0', baseMs: 300000, incMs: 0 },
+    { id: '10+0', label: '10+0', baseMs: 600000, incMs: 0 },
+    { id: '15+10', label: '15+10', baseMs: 900000, incMs: 10000 }
+  ];
+
+  const CAP_SYM = { 1: '♟', 2: '♞', 3: '♝', 4: '♜', 5: '♛' };
+  const QUICK_CHATS = ['Hay quá!', 'Đi nhanh nào 😄', 'Chiếu rồi!', 'Cảm ơn nhé!', 'Chơi lại ván nữa?'];
+
+  // Preferences
+  const prefTheme = Core.prefs.load('chess_theme', 'hina');
+  const prefSfx = Core.prefs.load('chess_sfx', '1') !== '0';
+  const prefCoords = Core.prefs.load('chess_coords', '1') !== '0';
+  const prefEval = Core.prefs.load('chess_eval', '1') !== '0';
+  const prefPremove = Core.prefs.load('chess_premove', '1') !== '0';
+
+  const ui = {
+    themeId: prefTheme,
+    sfxOn: prefSfx,
+    showCoords: prefCoords,
+    showEval: prefEval,
+    allowPremove: prefPremove,
+    autoFlipLocal: false,
+
+    aiLevel: 'medium',
+    aiColor: '0',
+    onlineColor: '0',
+    tc: { ai: 'none', local: 'none', online: '5+0' },
+
+    flipped: false,
+    selectedSq: -1,
+    legalTargets: [],
+    premove: null,       // { from, to, promo }
+    hintMove: null,      // { from, to }
+    replayIdx: -1,       // -1 = live (hiện tại), 0 = startpos, 1..N = sau nước thứ i
+    lastSeqRendered: -1,
+    lastResultShown: false,
+    lastPhase: 'idle',
+    lastSnap: null,
+    pendingPromo: null,  // { from, to, isPremove }
+    drag: null           // { fromSq, startX, startY, moved, piece }
+  };
+
+  // Web Audio tổng hợp âm thanh cờ vua (zero asset)
+  let audioCtx = null;
+  function playSfx(kind) {
+    if (!ui.sfxOn) return;
+    try {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return;
+      if (!audioCtx) audioCtx = new AC();
+      if (audioCtx.state === 'suspended') audioCtx.resume();
+      const now = audioCtx.currentTime;
+      const tone = (freq, dur, vol, type, offset) => {
+        const o = audioCtx.createOscillator();
+        const g = audioCtx.createGain();
+        o.type = type || 'triangle';
+        o.frequency.setValueAtTime(freq, now + (offset || 0));
+        g.gain.setValueAtTime(vol, now + (offset || 0));
+        g.gain.exponentialRampToValueAtTime(0.001, now + (offset || 0) + dur);
+        o.connect(g); g.connect(audioCtx.destination);
+        o.start(now + (offset || 0)); o.stop(now + (offset || 0) + dur + 0.02);
+      };
+      if (kind === 'move')    { tone(320, 0.055, 0.16, 'triangle'); }
+      else if (kind === 'cap') { tone(190, 0.08, 0.24, 'square'); tone(120, 0.09, 0.16, 'triangle', 0.02); }
+      else if (kind === 'check') { tone(580, 0.09, 0.18, 'sine'); tone(780, 0.14, 0.16, 'sine', 0.07); }
+      else if (kind === 'end') { tone(440, 0.14, 0.16, 'triangle', 0); tone(554, 0.14, 0.16, 'triangle', 0.1); tone(660, 0.25, 0.18, 'triangle', 0.2); }
+      else if (kind === 'start') { tone(392, 0.09, 0.14, 'sine', 0); tone(523, 0.15, 0.16, 'sine', 0.08); }
+    } catch (_) {}
+  }
+
+  // DOM refs
+  const $ = (id) => document.getElementById(id);
+  const lobbyView = $('lobbyView');
+  const matchView = $('matchView');
+  const boardZone = $('boardZone');
+  const boardFrame = $('boardFrame');
+  const boardGrid = $('boardGrid');
+  const evalBar = $('evalBar');
+  const evalFill = $('evalFill');
+  const evalTopTxt = $('evalTopTxt');
+  const evalBotTxt = $('evalBotTxt');
+  const hintArrowLine = $('hintArrowLine');
+  const dragGhost = $('dragGhost');
+  const promoModal = $('promoModal');
+  const resultModal = $('resultModal');
+  const roomBanner = $('roomBanner');
+
+  // Room Controller
+  const ctrl = new Core.RoomController({
+    onUpdate: (snap) => handleStateUpdate(snap),
+    onEvent: (type, data) => {
+      if (type === 'error' || type === 'info') Core.toast(data.message || 'Thông báo');
+      else if (type === 'opponent_joined') {
+        playSfx('start');
+        Core.toast((data.name || 'Đối thủ') + ' đã vào phòng!');
+      } else if (type === 'joined') {
+        playSfx('start');
+        Core.toast('Đã vào phòng của ' + (data.hostName || 'Chủ phòng') + '!');
+      } else if (type === 'opponent_left') {
+        Core.toast((data.name || 'Đối thủ') + ' đã rời phòng.');
+      }
+    }
+  });
+
+  // Clock tick
+  let clockLastTs = Date.now();
+  let clockTimer = setInterval(() => {
+    const now = Date.now();
+    const dt = now - clockLastTs;
+    clockLastTs = now;
+    const snap = ui.lastSnap;
+    const eng = ctrl.engine;
+    if (!snap || !eng || snap.phase !== 'playing') return;
+    const clk = eng.getClocks && eng.getClocks();
+    if (!clk) return;
+    const turn = eng.getTurn();
+    const cur = (turn === 0 ? clk.w : clk.b) - dt;
+    eng.syncClock(turn, Math.max(0, cur));
+    renderClocks(snap, eng.getClocks());
+    if (cur <= 0) {
+      if (snap.mode !== 'online' || turn === snap.mySeat) {
+        if (typeof ctrl.reportTimeout === 'function') ctrl.reportTimeout(turn);
+      }
+    }
+  }, 150);
+
+  // Back & destroy hooks cho BoardGameOverlayUi.kt
+  Core.setBackHandler(() => {
+    if (promoModal.classList.contains('show')) { promoModal.classList.remove('show'); ui.pendingPromo = null; return true; }
+    if (resultModal.classList.contains('show')) { resultModal.classList.remove('show'); return true; }
+    if (ctrl.mode !== 'lobby') { leaveToLobby(); return true; }
+    return false;
+  });
+  Core.setDestroyHandler(() => {
+    clearInterval(clockTimer);
+    try { ctrl.leave(); } catch (_) {}
+  });
+
+  // Apply theme
+  function applyTheme(id) {
+    const t = THEMES.find(x => x.id === id) || THEMES[0];
+    ui.themeId = t.id;
+    Core.prefs.save('chess_theme', t.id);
+    const rs = document.documentElement.style;
+    rs.setProperty('--sq-light', t.l);
+    rs.setProperty('--sq-dark', t.d);
+    rs.setProperty('--coord-l', t.cl);
+    rs.setProperty('--coord-d', t.cd);
+    document.querySelectorAll('#themeRow .seg').forEach(b => b.classList.toggle('active', b.dataset.val === t.id));
+  }
+
+  function layoutBoard() {
+    if (!matchView.classList.contains('show')) return;
+    const rect = boardZone.getBoundingClientRect();
+    const evalW = evalBar.classList.contains('hidden') ? 0 : 22;
+    const size = Math.max(200, Math.floor(Math.min(rect.width - evalW - 6, rect.height - 4)));
+    boardFrame.style.width = size + 'px';
+    boardFrame.style.height = size + 'px';
+    evalBar.style.height = size + 'px';
+  }
+  window.addEventListener('resize', layoutBoard);
+
+  // Build Lobby UI controls
+  function initLobbyControls() {
+    $('inpPlayerName').value = ctrl.playerName;
+    document.querySelectorAll('.tabs .tab-btn').forEach(btn => {
+      btn.onclick = () => {
+        document.querySelectorAll('.tabs .tab-btn').forEach(b => b.classList.toggle('active', b === btn));
+        document.querySelectorAll('[data-pane]').forEach(p => {
+          p.style.display = p.dataset.pane === btn.dataset.tab ? 'block' : 'none';
+        });
+      };
+    });
+
+    function wireSeg(containerId, cb) {
+      document.querySelectorAll('#' + containerId + ' .seg').forEach(btn => {
+        btn.onclick = () => {
+          document.querySelectorAll('#' + containerId + ' .seg').forEach(b => b.classList.toggle('active', b === btn));
+          cb(btn.dataset.val);
+        };
+      });
+    }
+    wireSeg('aiLevelRow', v => ui.aiLevel = v);
+    wireSeg('aiColorRow', v => ui.aiColor = v);
+    wireSeg('onlineColorRow', v => ui.onlineColor = v);
+
+    // Time control rows
+    document.querySelectorAll('.tc-row').forEach(row => {
+      const scope = row.dataset.scope;
+      TIME_CONTROLS.forEach(tc => {
+        const b = document.createElement('button');
+        b.className = 'seg' + (scope === 'online' ? ' pink' : '') + (ui.tc[scope] === tc.id ? ' active' : '');
+        b.textContent = tc.label;
+        b.onclick = () => {
+          ui.tc[scope] = tc.id;
+          row.querySelectorAll('.seg').forEach(x => x.classList.toggle('active', x === b));
+        };
+        row.appendChild(b);
+      });
+    });
+
+    // Presets
+    const pGrid = $('presetGrid');
+    Meta.PRESETS.forEach(p => {
+      const b = document.createElement('button');
+      b.className = 'preset-item';
+      b.innerHTML = '<b>' + p.title + '</b><small>' + p.desc + '</small>';
+      b.onclick = () => startAiGame(p.fen);
+      pGrid.appendChild(b);
+    });
+
+    // Themes in side config
+    const tRow = $('themeRow');
+    THEMES.forEach(t => {
+      const b = document.createElement('button');
+      b.className = 'seg' + (t.id === ui.themeId ? ' active' : '');
+      b.dataset.val = t.id;
+      b.textContent = t.label;
+      b.onclick = () => applyTheme(t.id);
+      tRow.appendChild(b);
+    });
+
+    // Quick chat chips
+    const qc = $('quickChats');
+    QUICK_CHATS.forEach(txt => {
+      const c = document.createElement('span');
+      c.className = 'qchip';
+      c.textContent = txt;
+      c.onclick = () => ctrl.sendChat(txt);
+      qc.appendChild(c);
+    });
+
+    // Checkboxes
+    $('chkCoords').checked = ui.showCoords;
+    $('chkEval').checked = ui.showEval;
+    $('chkPremove').checked = ui.allowPremove;
+    $('chkCoords').onchange = (e) => { ui.showCoords = e.target.checked; Core.prefs.save('chess_coords', ui.showCoords ? '1' : '0'); renderBoard(); };
+    $('chkEval').onchange = (e) => { ui.showEval = e.target.checked; Core.prefs.save('chess_eval', ui.showEval ? '1' : '0'); renderAll(); };
+    $('chkPremove').onchange = (e) => { ui.allowPremove = e.target.checked; Core.prefs.save('chess_premove', ui.allowPremove ? '1' : '0'); if (!ui.allowPremove) { ui.premove = null; renderBoard(); } };
+    $('chkAutoFlip').onchange = (e) => { ui.autoFlipLocal = e.target.checked; };
+
+    // Top bar buttons
+    $('btnTopBack').onclick = () => {
+      if (ctrl.mode !== 'lobby') leaveToLobby();
+      else Core.closeHub();
+    };
+    const syncSfxBtn = () => { $('btnTopSfx').textContent = ui.sfxOn ? '🔊 Âm' : '🔇 Tắt'; };
+    syncSfxBtn();
+    $('btnTopSfx').onclick = () => { ui.sfxOn = !ui.sfxOn; Core.prefs.save('chess_sfx', ui.sfxOn ? '1' : '0'); syncSfxBtn(); };
+    $('btnTopFlip').onclick = () => { ui.flipped = !ui.flipped; renderBoard(); renderPlayers(ui.lastSnap); };
+
+    // Lobby actions
+    $('btnStartAi').onclick = () => startAiGame(Meta.START_FEN);
+    $('btnStartLocal').onclick = () => startLocalGame();
+    $('btnCreateRoom').onclick = () => startCreateOnline();
+    $('btnJoinRoom').onclick = () => startJoinOnline();
+    $('btnLoadFen').onclick = () => {
+      const fen = $('inpFen').value.trim();
+      if (!Meta.validateFen(fen)) { Core.toast('Chuỗi FEN không hợp lệ!'); return; }
+      startAiGame(fen);
+    };
+
+    // Side tabs
+    document.querySelectorAll('.side-tab').forEach(btn => {
+      btn.onclick = () => {
+        document.querySelectorAll('.side-tab').forEach(b => b.classList.toggle('active', b === btn));
+        document.querySelectorAll('[data-spane]').forEach(p => {
+          p.style.display = p.dataset.spane === btn.dataset.stab ? (btn.dataset.stab === 'chat' ? 'flex' : 'block') : 'none';
+        });
+      };
+    });
+
+    // Replay buttons
+    $('btnRepStart').onclick = () => { ui.replayIdx = 0; renderBoard(); renderMoves(); };
+    $('btnRepPrev').onclick = () => {
+      const hLen = ctrl.engine ? ctrl.engine.getHistory().length : 0;
+      const cur = ui.replayIdx < 0 ? hLen : ui.replayIdx;
+      ui.replayIdx = Math.max(0, cur - 1);
+      renderBoard(); renderMoves();
+    };
+    $('btnRepNext').onclick = () => {
+      const hLen = ctrl.engine ? ctrl.engine.getHistory().length : 0;
+      if (ui.replayIdx < 0) return;
+      ui.replayIdx = ui.replayIdx + 1 >= hLen ? -1 : ui.replayIdx + 1;
+      renderBoard(); renderMoves();
+    };
+    $('btnRepEnd').onclick = () => { ui.replayIdx = -1; renderBoard(); renderMoves(); };
+
+    // Copy / Chat
+    $('btnCopyPgn').onclick = () => copyPgn();
+    $('btnCopyFen').onclick = () => { if (ctrl.engine) Core.copyText(ctrl.engine.getFen()); };
+    $('btnSendChat').onclick = () => sendChatBox();
+    $('inpChat').onkeydown = (e) => { if (e.key === 'Enter') sendChatBox(); };
+
+    // Result modal
+    $('btnResView').onclick = () => resultModal.classList.remove('show');
+    $('btnResPgn').onclick = () => copyPgn();
+    $('btnResRematch').onclick = () => { resultModal.classList.remove('show'); ui.replayIdx = -1; ctrl.requestRematch(); };
+    $('btnResLobby').onclick = () => { resultModal.classList.remove('show'); leaveToLobby(); };
+  }
+
+  function getTcObj(scope) {
+    const t = TIME_CONTROLS.find(x => x.id === ui.tc[scope]);
+    return t && t.baseMs > 0 ? { baseMs: t.baseMs, incMs: t.incMs } : null;
+  }
+
+  function resetMatchUiVars() {
+    ui.selectedSq = -1;
+    ui.legalTargets = [];
+    ui.premove = null;
+    ui.hintMove = null;
+    ui.replayIdx = -1;
+    ui.lastSeqRendered = -1;
+    ui.lastResultShown = false;
+    resultModal.classList.remove('show');
+    promoModal.classList.remove('show');
+  }
+
+  function startAiGame(fen) {
+    resetMatchUiVars();
+    const seat = ui.aiColor === 'rand' ? (Math.random() < 0.5 ? 0 : 1) : Number(ui.aiColor);
+    ui.flipped = seat === 1;
+    playSfx('start');
+    ctrl.startLocal('chess', 'ai', {
+      humanSeat: seat,
+      aiLevel: ui.aiLevel,
+      gameOpts: { fen: fen, timeControl: getTcObj('ai') }
+    });
+    enterMatchView();
+  }
+
+  function startLocalGame() {
+    resetMatchUiVars();
+    ui.flipped = false;
+    playSfx('start');
+    ctrl.startLocal('chess', 'local_2p', {
+      gameOpts: { timeControl: getTcObj('local') }
+    });
+    enterMatchView();
+  }
+
+  function startCreateOnline() {
+    resetMatchUiVars();
+    const name = $('inpPlayerName').value.trim() || 'Người chơi';
+    const seat = ui.onlineColor === 'rand' ? (Math.random() < 0.5 ? 0 : 1) : Number(ui.onlineColor);
+    ui.flipped = seat === 1;
+    ctrl.createOnlineRoom('chess', name, {
+      hostSeat: seat,
+      gameOpts: { timeControl: getTcObj('online') }
+    });
+    enterMatchView();
+  }
+
+  function startJoinOnline() {
+    resetMatchUiVars();
+    const name = $('inpPlayerName').value.trim() || 'Người chơi';
+    const code = $('inpJoinCode').value.trim().toUpperCase();
+    if (code.length < 4) { Core.toast('Nhập mã phòng từ 4 ký tự trở lên!'); return; }
+    const res = ctrl.joinOnlineRoom('chess', code, name);
+    if (!res.ok) { Core.toast(res.reason); return; }
+    enterMatchView();
+  }
+
+  function enterMatchView() {
+    lobbyView.style.display = 'none';
+    matchView.classList.add('show');
+    $('btnTopFlip').style.display = 'inline-flex';
+    $('btnTopBack').textContent = '← Sảnh';
+    clockLastTs = Date.now();
+    requestAnimationFrame(layoutBoard);
+  }
+
+  function leaveToLobby() {
+    ctrl.leave();
+    matchView.classList.remove('show');
+    lobbyView.style.display = 'flex';
+    $('btnTopFlip').style.display = 'none';
+    $('topStatusPill').style.display = 'none';
+    $('btnTopBack').textContent = '← Đóng';
+    resultModal.classList.remove('show');
+  }
+
+  function sendChatBox() {
+    const v = $('inpChat').value.trim();
+    if (!v) return;
+    $('inpChat').value = '';
+    ctrl.sendChat(v);
+  }
+
+  function copyPgn() {
+    if (!ctrl.engine) return;
+    const snap = ui.lastSnap || {};
+    const names = snap.seatNames || ['White', 'Black'];
+    Core.copyText(ctrl.engine.getPgn({ white: names[0], black: names[1], result: snap.result }));
+  }
+
+  // ────────── STATE SYNC ──────────
+  function handleStateUpdate(snap) {
+    ui.lastSnap = snap;
+    if (snap.mode === 'lobby') return;
+
+    // Guest tu xoay ban khi vua nhan ghe
+    if (snap.mode === 'online' && snap.role === 'guest' && snap.mySeat >= 0 && ui.lastPhase === 'joining' && snap.phase === 'playing') {
+      ui.flipped = snap.mySeat === 1;
+    }
+
+    // Tu xoay khi 2 nguoi chung may
+    if (snap.mode === 'local_2p' && ui.autoFlipLocal && snap.seq !== ui.lastSeqRendered) {
+      ui.flipped = snap.turn === 1;
+    }
+
+    // Phat am thanh khi co nuoc moi
+    if (snap.seq > ui.lastSeqRendered && ui.lastSeqRendered >= 0 && ctrl.engine) {
+      const hist = ctrl.engine.getHistory();
+      const last = hist[hist.length - 1];
+      ui.hintMove = null;
+      if (ui.replayIdx >= 0) ui.replayIdx = -1;
+      if (last) {
+        if (last.san.indexOf('#') >= 0) playSfx('end');
+        else if (last.san.indexOf('+') >= 0) playSfx('check');
+        else if (last.cap) playSfx('cap');
+        else playSfx('move');
+      }
+    }
+
+    if (snap.phase === 'playing' && ui.lastPhase === 'finished') {
+      ui.lastResultShown = false;
+      ui.replayIdx = -1;
+      ui.hintMove = null;
+      ui.premove = null;
+      resultModal.classList.remove('show');
+      if (snap.mode === 'online') ui.flipped = snap.mySeat === 1;
+    }
+
+    ui.lastSeqRendered = snap.seq;
+    ui.lastPhase = snap.phase;
+    renderAll();
+
+    // Premove tu dong di khi den luot minh
+    if (ui.premove && snap.phase === 'playing' && (snap.mode === 'online' || snap.mode === 'ai') && snap.turn === snap.mySeat) {
+      const pm = ui.premove;
+      ui.premove = null;
+      setTimeout(() => {
+        const res = ctrl.submitMove({
+          from: Meta.sqToAlg(pm.from),
+          to: Meta.sqToAlg(pm.to),
+          promo: pm.promo || '',
+          clk: myRemainingClk()
+        });
+        if (!res.ok) renderBoard();
+      }, 45);
+    }
+
+    // Hien modal ket thuc van
+    if (snap.phase === 'finished' && snap.result && !ui.lastResultShown) {
+      ui.lastResultShown = true;
+      showResultModal(snap);
+    }
+  }
+
+  function myRemainingClk() {
+    if (!ctrl.engine || !ctrl.engine.getClocks) return undefined;
+    const c = ctrl.engine.getClocks();
+    if (!c) return undefined;
+    const snap = ui.lastSnap;
+    const seat = snap.mode === 'local_2p' ? snap.turn : snap.mySeat;
+    return Math.max(0, (seat === 0 ? c.w : c.b) + (c.incMs || 0));
+  }
+
+  function showResultModal(snap) {
+    const r = snap.result;
+    const names = snap.seatNames || ['Trắng', 'Đen'];
+    let title = 'Hòa cờ!';
+    if (!r.draw) {
+      const wName = names[r.winner] || (r.winner === 0 ? 'Trắng' : 'Đen');
+      if (snap.mode === 'local_2p') title = wName + ' thắng!';
+      else title = r.winner === snap.mySeat ? 'Bạn thắng!' : 'Bạn thua!';
+    }
+    const reasonMap = {
+      checkmate: 'Chiếu bí!',
+      stalemate: 'Hòa Pat (không còn nước đi).',
+      fifty_move: 'Hòa theo luật 50 nước.',
+      repetition: 'Hòa do lặp lại thế cờ 3 lần.',
+      insufficient: 'Hòa do thiếu quân chiếu bí.',
+      agreement: 'Hai bên đồng ý hòa.',
+      timeout: 'Hết thời gian!',
+      resign: 'Đã đầu hàng.',
+      opponent_resign: 'Đối thủ đã đầu hàng.'
+    };
+    $('resTitle').textContent = title;
+    $('resDesc').textContent = reasonMap[r.reason] || '';
+    $('btnResRematch').textContent = snap.mode === 'online'
+      ? (snap.myRematch ? 'Đang chờ...' : (snap.oppRematch ? 'Đồng ý đấu lại' : 'Đấu lại'))
+      : 'Ván mới';
+    resultModal.classList.add('show');
+    playSfx('end');
+  }
+
+  // ────────── RENDERING ──────────
+  function renderAll() {
+    const snap = ui.lastSnap;
+    if (!snap || !ctrl.engine) return;
+
+    const pill = $('topStatusPill');
+    pill.style.display = 'inline-block';
+    if (snap.mode === 'online') {
+      const dot = snap.netStatus === 'connected' ? '🟢' : (snap.netStatus === 'connecting' || snap.netStatus === 'reconnecting' ? '🟡' : '🔴');
+      pill.textContent = dot + ' Phòng ' + snap.roomCode;
+      pill.onclick = () => Core.copyText(snap.roomCode);
+    } else if (snap.mode === 'ai') {
+      pill.textContent = 'AI • ' + ({ easy: 'Tập sự', medium: 'Trung bình', hard: 'Khó', master: 'Bậc thầy' }[ctrl.aiLevel] || ctrl.aiLevel);
+      pill.onclick = null;
+    } else {
+      pill.textContent = '2 người chung máy';
+      pill.onclick = null;
+    }
+
+    $('tabChatBtn').style.display = snap.mode === 'online' ? 'block' : 'none';
+    const showEv = ui.showEval && snap.mode !== 'online';
+    evalBar.classList.toggle('hidden', !showEv);
+    layoutBoard();
+
+    renderBanner(snap);
+    renderPlayers(snap);
+    renderBoard();
+    renderMoves();
+    renderChat(snap);
+    renderActionBar(snap);
+    if (showEv) renderEval();
+  }
+
+  function renderBanner(snap) {
+    roomBanner.innerHTML = '';
+    roomBanner.classList.remove('show');
+    if (snap.mode === 'online' && snap.phase === 'waiting') {
+      roomBanner.classList.add('show');
+      roomBanner.innerHTML = '<span>Đang chờ đối thủ • Mã: <b>' + snap.roomCode + '</b></span><div class="spacer"></div>';
+      const b = document.createElement('button');
+      b.className = 'btn-soft'; b.textContent = 'Chép mã';
+      b.onclick = () => Core.copyText(snap.roomCode);
+      roomBanner.appendChild(b);
+    } else if (snap.mode === 'online' && snap.phase === 'joining') {
+      roomBanner.classList.add('show');
+      roomBanner.innerHTML = '<span>Đang kết nối phòng <b>' + snap.roomCode + '</b>...</span>';
+    } else if (snap.mode === 'online' && snap.drawOfferBy >= 0 && snap.phase === 'playing') {
+      roomBanner.classList.add('show');
+      if (snap.drawOfferBy === snap.mySeat) {
+        roomBanner.innerHTML = '<span>Đã gửi lời cầu hòa, đang chờ đối thủ...</span>';
+      } else {
+        roomBanner.innerHTML = '<span>Đối thủ cầu hòa</span><div class="spacer"></div>';
+        const ok = document.createElement('button'); ok.className = 'btn-primary'; ok.style.height = '24px'; ok.textContent = 'Đồng ý';
+        ok.onclick = () => ctrl.respondDraw && ctrl.respondDraw(true);
+        const no = document.createElement('button'); no.className = 'btn-danger'; no.style.height = '24px'; no.textContent = 'Từ chối';
+        no.onclick = () => ctrl.respondDraw && ctrl.respondDraw(false);
+        roomBanner.appendChild(ok); roomBanner.appendChild(no);
+      }
+    } else if (snap.phase === 'finished' && snap.oppRematch && !snap.myRematch) {
+      roomBanner.classList.add('show');
+      roomBanner.innerHTML = '<span>Đối thủ muốn đấu lại!</span><div class="spacer"></div>';
+      const b = document.createElement('button'); b.className = 'btn-primary'; b.style.height = '24px'; b.textContent = 'Đấu lại';
+      b.onclick = () => ctrl.requestRematch();
+      roomBanner.appendChild(b);
+    }
+  }
+
+  function formatCap(arr, adv) {
+    let s = '';
+    for (let i = 0; i < arr.length; i++) s += (CAP_SYM[arr[i]] || '');
+    if (adv > 0) s += ' +' + adv;
+    return s;
+  }
+
+  function renderPlayers(snap) {
+    if (!snap || !ctrl.engine) return;
+    const cap = ctrl.engine.getCaptured();
+    const names = snap.seatNames || ['Trắng', 'Đen'];
+    const topSeat = ui.flipped ? 0 : 1;
+    const botSeat = ui.flipped ? 1 : 0;
+
+    const fillCard = (prefix, seat) => {
+      $(prefix + 'PlayerDot').style.background = seat === 0 ? '#f8fafc' : '#1e293b';
+      $(prefix + 'PlayerName').textContent = (names[seat] || (seat === 0 ? 'Trắng' : 'Đen')) + (seat === 0 ? ' (Trắng)' : ' (Đen)');
+      const cArr = seat === 0 ? cap.byWhite : cap.byBlack;
+      const adv = seat === 0 ? cap.adv : -cap.adv;
+      $(prefix + 'PlayerCap').textContent = formatCap(cArr, adv);
+      $(prefix + 'PlayerCard').classList.toggle('turn', snap.phase === 'playing' && snap.turn === seat);
+    };
+    fillCard('top', topSeat);
+    fillCard('bot', botSeat);
+    renderClocks(snap, ctrl.engine.getClocks());
+  }
+
+  function fmtMs(ms) {
+    const t = Math.max(0, Math.ceil(ms / 1000));
+    const m = Math.floor(t / 60);
+    const s = t % 60;
+    return m + ':' + (s < 10 ? '0' : '') + s;
+  }
+
+  function renderClocks(snap, clk) {
+    const show = Boolean(clk);
+    const topSeat = ui.flipped ? 0 : 1;
+    const botSeat = ui.flipped ? 1 : 0;
+    const apply = (id, seat) => {
+      const el = $(id);
+      if (!show) { el.style.display = 'none'; return; }
+      const ms = seat === 0 ? clk.w : clk.b;
+      el.style.display = 'block';
+      el.textContent = fmtMs(ms);
+      el.classList.toggle('low', ms < 15000);
+    };
+    apply('topPlayerClk', topSeat);
+    apply('botPlayerClk', botSeat);
+  }
+
+  function getDisplayedPosition() {
+    const eng = ctrl.engine;
+    const hist = eng.getHistory();
+    if (ui.replayIdx < 0 || ui.replayIdx >= hist.length) {
+      return {
+        board: eng.getBoard(),
+        lastMove: eng.getLastMove(),
+        checkSq: eng.isInCheck(eng.getTurn()) ? eng.getKingSq(eng.getTurn()) : -1,
+        isLive: true
+      };
+    }
+    const fen = ui.replayIdx === 0 ? eng.initialFen : hist[ui.replayIdx - 1].fenAfter;
+    const placement = fen.split(' ')[0];
+    const b = new Array(64).fill(0);
+    const map = { P:1,N:2,B:3,R:4,Q:5,K:6,p:-1,n:-2,b:-3,r:-4,q:-5,k:-6 };
+    const rows = placement.split('/');
+    for (let r = 0; r < 8; r++) {
+      let c = 0;
+      for (let i = 0; i < rows[r].length; i++) {
+        const ch = rows[r][i];
+        if (ch >= '1' && ch <= '8') c += parseInt(ch, 10);
+        else b[(r << 3) | (c++)] = map[ch] || 0;
+      }
+    }
+    const lm = ui.replayIdx > 0 ? {
+      from: Meta.algToSq(hist[ui.replayIdx - 1].from),
+      to: Meta.algToSq(hist[ui.replayIdx - 1].to)
+    } : null;
+    return { board: b, lastMove: lm, checkSq: -1, isLive: false };
+  }
+
+  function renderBoard() {
+    if (!ctrl.engine) return;
+    const pos = getDisplayedPosition();
+    const targetMap = {};
+    if (pos.isLive) {
+      for (let i = 0; i < ui.legalTargets.length; i++) {
+        targetMap[ui.legalTargets[i].to] = ui.legalTargets[i];
+      }
+    }
+
+    boardGrid.innerHTML = '';
+    for (let dr = 0; dr < 8; dr++) {
+      for (let dc = 0; dc < 8; dc++) {
+        const r = ui.flipped ? 7 - dr : dr;
+        const c = ui.flipped ? 7 - dc : dc;
+        const sq = (r << 3) | c;
+        const isLight = ((r + c) & 1) === 0;
+        const cell = document.createElement('div');
+        let cls = 'sq ' + (isLight ? 'light' : 'dark');
+        if (pos.lastMove && (sq === pos.lastMove.from || sq === pos.lastMove.to)) cls += ' last';
+        if (pos.isLive && sq === ui.selectedSq) cls += ' sel';
+        if (pos.isLive && ui.premove && (sq === ui.premove.from || sq === ui.premove.to)) cls += ' premove';
+        if (sq === pos.checkSq) cls += ' check';
+        cell.className = cls;
+        cell.dataset.sq = String(sq);
+
+        if (ui.showCoords) {
+          if (dc === 0) {
+            const cr = document.createElement('span');
+            cr.className = 'coord-r'; cr.textContent = String(8 - r);
+            cell.appendChild(cr);
+          }
+          if (dr === 7) {
+            const cf = document.createElement('span');
+            cf.className = 'coord-f'; cf.textContent = 'abcdefgh'[c];
+            cell.appendChild(cf);
+          }
+        }
+
+        const p = pos.board[sq];
+        if (p !== 0) {
+          const pw = document.createElement('div');
+          pw.className = 'piece-wrap';
+          pw.innerHTML = Pieces.getSvg(p);
+          if (ui.drag && ui.drag.moved && ui.drag.fromSq === sq) pw.style.opacity = '0.28';
+          cell.appendChild(pw);
+        }
+
+        const tgt = targetMap[sq];
+        if (tgt) {
+          const marker = document.createElement('div');
+          marker.className = (p !== 0 || (tgt.flags && tgt.flags.indexOf('e') >= 0)) ? 'ring' : 'dot';
+          cell.appendChild(marker);
+        }
+
+        boardGrid.appendChild(cell);
+      }
+    }
+
+    // Hint arrow SVG
+    if (pos.isLive && ui.hintMove) {
+      const x1 = (ui.flipped ? 7 - (ui.hintMove.from & 7) : (ui.hintMove.from & 7)) + 0.5;
+      const y1 = (ui.flipped ? 7 - (ui.hintMove.from >> 3) : (ui.hintMove.from >> 3)) + 0.5;
+      const x2 = (ui.flipped ? 7 - (ui.hintMove.to & 7) : (ui.hintMove.to & 7)) + 0.5;
+      const y2 = (ui.flipped ? 7 - (ui.hintMove.to >> 3) : (ui.hintMove.to >> 3)) + 0.5;
+      hintArrowLine.setAttribute('x1', x1); hintArrowLine.setAttribute('y1', y1);
+      hintArrowLine.setAttribute('x2', x2); hintArrowLine.setAttribute('y2', y2);
+      hintArrowLine.style.display = 'block';
+    } else {
+      hintArrowLine.style.display = 'none';
+    }
+  }
+
+  function renderEval() {
+    if (!ctrl.engine) return;
+    const ev = ctrl.engine.getEval();
+    const pct = ev.cp >= 20000 ? 100 : (ev.cp <= -20000 ? 0 : Math.round(50 + 50 * Math.tanh(ev.cp / 450)));
+    evalFill.style.height = (ui.flipped ? (100 - pct) : pct) + '%';
+    const whiteAdvantage = ev.cp >= 0;
+    const botIsWhite = !ui.flipped;
+    evalTopTxt.textContent = '';
+    evalBotTxt.textContent = '';
+    if (whiteAdvantage === botIsWhite) evalBotTxt.textContent = ev.text;
+    else evalTopTxt.textContent = ev.text;
+  }
+
+  function renderMoves() {
+    const tbl = $('movesTable');
+    if (!ctrl.engine) return;
+    const hist = ctrl.engine.getHistory();
+    tbl.innerHTML = '';
+    if (hist.length === 0) {
+      tbl.innerHTML = '<tr><td class="num" style="width:100%; text-align:center; padding:12px;">Chưa có nước đi nào</td></tr>';
+      return;
+    }
+    const activePly = ui.replayIdx < 0 ? hist.length : ui.replayIdx;
+    for (let i = 0; i < hist.length; i += 2) {
+      const tr = document.createElement('tr');
+      const num = document.createElement('td');
+      num.className = 'num'; num.textContent = (Math.floor(i / 2) + 1) + '.';
+      tr.appendChild(num);
+
+      const mkCell = (idx) => {
+        const td = document.createElement('td');
+        td.className = 'mv' + (activePly === idx + 1 ? ' cur' : '');
+        td.textContent = hist[idx] ? hist[idx].san : '';
+        if (hist[idx]) td.onclick = () => { ui.replayIdx = (idx + 1 === hist.length) ? -1 : (idx + 1); renderBoard(); renderMoves(); };
+        return td;
+      };
+      tr.appendChild(mkCell(i));
+      tr.appendChild(mkCell(i + 1));
+      tbl.appendChild(tr);
+    }
+    const body = tbl.parentElement.parentElement;
+    if (ui.replayIdx < 0) body.scrollTop = body.scrollHeight;
+  }
+
+  function renderChat(snap) {
+    const feed = $('chatFeed');
+    feed.innerHTML = '';
+    (snap.chatLog || []).forEach(m => {
+      const d = document.createElement('div');
+      d.className = 'chat-msg' + (m.mine ? ' mine' : '');
+      d.innerHTML = (m.mine ? '' : '<b>' + escapeHtml(m.fromName) + '</b>') + escapeHtml(m.text);
+      feed.appendChild(d);
+    });
+    feed.scrollTop = feed.scrollHeight;
+  }
+
+  function renderActionBar(snap) {
+    const bar = $('actionBar');
+    bar.innerHTML = '';
+    const mk = (lbl, cls, fn) => {
+      const b = document.createElement('button');
+      b.className = cls; b.textContent = lbl; b.onclick = fn;
+      bar.appendChild(b);
+    };
+
+    if (snap.mode === 'online') {
+      if (snap.phase === 'playing') {
+        mk('Cầu hòa', 'btn-soft', () => ctrl.offerDraw && ctrl.offerDraw());
+        mk('Đầu hàng', 'btn-danger', () => { if (confirm('Bạn chắc chắn muốn đầu hàng?')) ctrl.resign(); });
+      } else if (snap.phase === 'finished') {
+        mk(snap.myRematch ? 'Chờ...' : 'Đấu lại', 'btn-primary', () => ctrl.requestRematch());
+      }
+      mk('Rời phòng', 'btn-soft', () => leaveToLobby());
+    } else {
+      mk('Gợi ý', 'btn-soft', () => {
+        if (!ctrl.engine || snap.phase !== 'playing') return;
+        const h = ctrl.engine.getHint('hard');
+        if (h) {
+          ui.hintMove = { from: h.from, to: h.to };
+          ui.replayIdx = -1;
+          Core.toast('Gợi ý: ' + h.san);
+          renderBoard();
+        }
+      });
+      mk('Đi lại', 'btn-soft', () => {
+        if (ctrl.undo()) { ui.hintMove = null; ui.selectedSq = -1; ui.legalTargets = []; ui.replayIdx = -1; }
+      });
+      mk('Ván mới', 'btn-primary', () => { ui.replayIdx = -1; ui.hintMove = null; ctrl.requestRematch(); });
+      mk('Sảnh', 'btn-soft', () => leaveToLobby());
+    }
+  }
+
+  function escapeHtml(s) {
+    return String(s || '').replace(/[&<>"']/g, c => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
+  }
+
+  // ────────── INPUT: CLICK & DRAG-DROP ──────────
+  function sqFromPoint(x, y) {
+    const r = boardGrid.getBoundingClientRect();
+    if (x < r.left || x >= r.right || y < r.top || y >= r.bottom) return -1;
+    const dc = Math.floor(((x - r.left) / r.width) * 8);
+    const dr = Math.floor(((y - r.top) / r.height) * 8);
+    const row = ui.flipped ? 7 - dr : dr;
+    const col = ui.flipped ? 7 - dc : dc;
+    return (row << 3) | col;
+  }
+
+  function canControlSeat(seat) {
+    const snap = ui.lastSnap;
+    if (!snap || snap.phase !== 'playing') return false;
+    if (snap.mode === 'local_2p') return seat === snap.turn;
+    return seat === snap.mySeat;
+  }
+
+  function isMyTurnNow() {
+    const snap = ui.lastSnap;
+    if (!snap || snap.phase !== 'playing') return false;
+    if (snap.mode === 'local_2p') return true;
+    return snap.turn === snap.mySeat;
+  }
+
+  function attemptMoveOrPromo(fromSq, toSq) {
+    const snap = ui.lastSnap;
+    if (!snap || !ctrl.engine) return;
+    if (ui.replayIdx >= 0) { ui.replayIdx = -1; renderBoard(); renderMoves(); return; }
+
+    if (!isMyTurnNow()) {
+      if (ui.allowPremove && (snap.mode === 'online' || snap.mode === 'ai')) {
+        const piece = ctrl.engine.getBoard()[fromSq];
+        const pCol = piece > 0 ? 0 : (piece < 0 ? 1 : -1);
+        if (pCol === snap.mySeat && fromSq !== toSq) {
+          const isPawn = Math.abs(piece) === 1;
+          const destR = toSq >> 3;
+          const promo = (isPawn && ((snap.mySeat === 0 && destR === 0) || (snap.mySeat === 1 && destR === 7))) ? 'q' : '';
+          ui.premove = { from: fromSq, to: toSq, promo: promo };
+          ui.selectedSq = -1; ui.legalTargets = [];
+          renderBoard();
+        }
+      }
+      return;
+    }
+
+    const targets = ctrl.engine.getLegalMovesFrom(fromSq);
+    const matching = targets.filter(m => m.to === toSq);
+    if (matching.length === 0) return;
+
+    if (matching.some(m => m.promo > 0)) {
+      openPromoPicker(fromSq, toSq, snap.turn);
+      return;
+    }
+
+    ui.selectedSq = -1;
+    ui.legalTargets = [];
+    ctrl.submitMove({
+      from: Meta.sqToAlg(fromSq),
+      to: Meta.sqToAlg(toSq),
+      promo: '',
+      clk: myRemainingClk()
+    });
+  }
+
+  function openPromoPicker(fromSq, toSq, color) {
+    ui.pendingPromo = { from: fromSq, to: toSq };
+    const row = $('promoRow');
+    row.innerHTML = '';
+    const opts = [{ ch: 'q', p: 5 }, { ch: 'r', p: 4 }, { ch: 'b', p: 3 }, { ch: 'n', p: 2 }];
+    opts.forEach(o => {
+      const b = document.createElement('button');
+      b.className = 'promo-btn';
+      b.innerHTML = Pieces.getSvg(color === 0 ? o.p : -o.p);
+      b.onclick = () => {
+        promoModal.classList.remove('show');
+        const pend = ui.pendingPromo;
+        ui.pendingPromo = null;
+        ui.selectedSq = -1; ui.legalTargets = [];
+        if (pend) {
+          ctrl.submitMove({
+            from: Meta.sqToAlg(pend.from),
+            to: Meta.sqToAlg(pend.to),
+            promo: o.ch,
+            clk: myRemainingClk()
+          });
+        }
+      };
+      row.appendChild(b);
+    });
+    promoModal.classList.add('show');
+  }
+
+  boardGrid.addEventListener('pointerdown', (e) => {
+    if (!ctrl.engine || ui.replayIdx >= 0) return;
+    const sq = sqFromPoint(e.clientX, e.clientY);
+    if (sq < 0) return;
+    const b = ctrl.engine.getBoard();
+    const piece = b[sq];
+    const pCol = piece > 0 ? 0 : (piece < 0 ? 1 : -1);
+
+    // Nếu đang có quân chọn sẵn và bấm vào ô hợp lệ -> đi luôn
+    if (ui.selectedSq >= 0 && ui.selectedSq !== sq) {
+      if (isMyTurnNow() && ui.legalTargets.some(m => m.to === sq)) {
+        attemptMoveOrPromo(ui.selectedSq, sq);
+        return;
+      }
+      if (!isMyTurnNow() && ui.allowPremove && pCol !== ui.lastSnap.mySeat) {
+        attemptMoveOrPromo(ui.selectedSq, sq);
+        return;
+      }
+    }
+
+    // Hủy premove khi chạm lại ô premove
+    if (ui.premove && sq === ui.premove.from && !isMyTurnNow()) {
+      ui.premove = null;
+    }
+
+    if (piece !== 0 && canControlSeat(pCol)) {
+      ui.selectedSq = sq;
+      ui.legalTargets = isMyTurnNow() ? ctrl.engine.getLegalMovesFrom(sq) : [];
+      ui.drag = { fromSq: sq, startX: e.clientX, startY: e.clientY, moved: false, piece: piece };
+      try { boardGrid.setPointerCapture(e.pointerId); } catch (_) {}
+      renderBoard();
+    } else {
+      ui.selectedSq = -1;
+      ui.legalTargets = [];
+      renderBoard();
+    }
+  });
+
+  boardGrid.addEventListener('pointermove', (e) => {
+    if (!ui.drag) return;
+    const dx = e.clientX - ui.drag.startX;
+    const dy = e.clientY - ui.drag.startY;
+    if (!ui.drag.moved && Math.hypot(dx, dy) > 6) {
+      ui.drag.moved = true;
+      const cellSize = boardGrid.getBoundingClientRect().width / 8;
+      dragGhost.style.width = cellSize + 'px';
+      dragGhost.style.height = cellSize + 'px';
+      dragGhost.innerHTML = Pieces.getSvg(ui.drag.piece);
+      dragGhost.style.display = 'block';
+      renderBoard();
+    }
+    if (ui.drag.moved) {
+      dragGhost.style.left = e.clientX + 'px';
+      dragGhost.style.top = e.clientY + 'px';
+    }
+  });
+
+  function endDrag(e) {
+    if (!ui.drag) return;
+    const d = ui.drag;
+    ui.drag = null;
+    dragGhost.style.display = 'none';
+    if (d.moved) {
+      const targetSq = sqFromPoint(e.clientX, e.clientY);
+      if (targetSq >= 0 && targetSq !== d.fromSq) {
+        attemptMoveOrPromo(d.fromSq, targetSq);
+      } else {
+        renderBoard();
+      }
+    }
+  }
+  boardGrid.addEventListener('pointerup', endDrag);
+  boardGrid.addEventListener('pointercancel', endDrag);
+
+  // Boot
+  applyTheme(ui.themeId);
+  initLobbyControls();
+})();
+</script>
+</body>
+</html>
