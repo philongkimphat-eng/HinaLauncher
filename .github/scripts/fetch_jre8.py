@@ -2107,12 +2107,14 @@ public final class HinaOpsuTrap {
             StringBuilder sb = new StringBuilder("[OPSU-PROBE] FIELDS ").append(className).append(':');
             Field[] fs = c.getDeclaredFields();
             int shown = 0;
-            for (int i = 0; i < fs.length && shown < 25; i++) {
+            boolean isDisp = "org.lwjgl.opengl.Display".equals(className);
+            for (int i = 0; i < fs.length && shown < (isDisp ? 60 : 25); i++) {
                 Field f = fs[i];
                 if (!Modifier.isStatic(f.getModifiers())) continue;
+                if (Modifier.isFinal(f.getModifiers())) continue;
                 String fn = f.getName();
                 String low = fn.toLowerCase();
-                if (!(low.contains("width") || low.contains("height") || low.contains("size")
+                if (!isDisp && !(low.contains("width") || low.contains("height") || low.contains("size")
                     || low.contains("grab") || low.contains("mouse") || low.contains("cursor")
                     || low.contains("scale") || low.contains("window") || low.contains("last")
                     || low.equals("x") || low.equals("y"))) continue;
@@ -2126,6 +2128,123 @@ public final class HinaOpsuTrap {
             trapLog(sb.toString());
         } catch (Throwable t) {
             trapLog("[OPSU-PROBE] FIELDS " + className + " err=" + t);
+        }
+    }
+
+    private static void testAwtFont(String label, java.awt.Font font) {
+        try {
+            java.awt.image.BufferedImage img = new java.awt.image.BufferedImage(
+                128, 64, java.awt.image.BufferedImage.TYPE_INT_ARGB);
+            java.awt.Graphics2D g = img.createGraphics();
+            g.setRenderingHint(java.awt.RenderingHints.KEY_ANTIALIASING,
+                java.awt.RenderingHints.VALUE_ANTIALIAS_ON);
+            g.setColor(java.awt.Color.WHITE);
+            g.setFont(font);
+            g.drawString("ABC 123", 4, 42);
+            g.dispose();
+            int nzA = 0, nzRGB = 0;
+            for (int y = 0; y < 64; y++) {
+                for (int x = 0; x < 128; x++) {
+                    int p = img.getRGB(x, y);
+                    if ((p >>> 24) != 0) nzA++;
+                    if ((p & 0x00FFFFFF) != 0) nzRGB++;
+                }
+            }
+            trapLog("[OPSU-AWT] " + label + " font=" + font + " nzA=" + nzA + " nzRGB=" + nzRGB);
+        } catch (Throwable t) {
+            trapLog("[OPSU-AWT] " + label + " err=" + t);
+        }
+    }
+
+    private static void dumpOpsuFontsAndOptions() {
+        ClassLoader cl = HinaOpsuTrap.class.getClassLoader();
+        testAwtFont("SansSerif", new java.awt.Font("SansSerif", java.awt.Font.PLAIN, 28));
+        try {
+            Class<?> fonts = Class.forName("itdelatrisu.opsu.ui.Fonts", false, cl);
+            boolean testedOpsuFont = false;
+            for (Field f : fonts.getDeclaredFields()) {
+                if (!Modifier.isStatic(f.getModifiers())) continue;
+                f.setAccessible(true);
+                Object val = f.get(null);
+                if (val == null || !val.getClass().getName().contains("UnicodeFont")) continue;
+                if (!testedOpsuFont) {
+                    testedOpsuFont = true;
+                    try {
+                        java.awt.Font af = (java.awt.Font) val.getClass().getMethod("getFont").invoke(val);
+                        if (af != null) testAwtFont("Opsu." + f.getName(), af.deriveFont(28f));
+                    } catch (Throwable t) {
+                        trapLog("[OPSU-AWT] Opsu." + f.getName() + " err=" + t);
+                    }
+                }
+                StringBuilder sb = new StringBuilder("[OPSU-FONT] ").append(f.getName());
+                try {
+                    sb.append(" pageWH=").append(val.getClass().getMethod("getGlyphPageWidth").invoke(val))
+                      .append('x').append(val.getClass().getMethod("getGlyphPageHeight").invoke(val));
+                } catch (Throwable ignored) {}
+                Object pagesObj = val.getClass().getMethod("getGlyphPages").invoke(val);
+                if (pagesObj instanceof List) {
+                    List<?> pages = (List<?>) pagesObj;
+                    sb.append(" pages=").append(pages.size());
+                    for (int i = 0; i < pages.size() && i < 6; i++) {
+                        Object page = pages.get(i);
+                        sb.append(" | p").append(i).append(':');
+                        for (Field pf : page.getClass().getDeclaredFields()) {
+                            pf.setAccessible(true);
+                            Object pv = pf.get(page);
+                            if (pv == null) continue;
+                            String pn = pf.getName();
+                            String pl = pn.toLowerCase();
+                            if (pl.contains("image")) {
+                                try {
+                                    Object tex = pv.getClass().getMethod("getTexture").invoke(pv);
+                                    if (tex != null) {
+                                        sb.append(" texId=").append(tex.getClass().getMethod("getTextureID").invoke(tex))
+                                          .append(" wh=").append(tex.getClass().getMethod("getTextureWidth").invoke(tex))
+                                          .append('x').append(tex.getClass().getMethod("getTextureHeight").invoke(tex));
+                                    }
+                                } catch (Throwable ignored) {}
+                            } else if (pv instanceof List) {
+                                sb.append(' ').append(pn).append('=').append(((List<?>) pv).size());
+                            } else if (pv instanceof Integer) {
+                                sb.append(' ').append(pn).append('=').append(pv);
+                            }
+                        }
+                    }
+                }
+                trapLog(sb.toString());
+            }
+        } catch (Throwable t) {
+            trapLog("[OPSU-FONT] err=" + t);
+        }
+
+        try {
+            Class<?> opt = Class.forName("itdelatrisu.opsu.options.Options", false, cl);
+            StringBuilder sb = new StringBuilder("[OPSU-OPT]");
+            for (Method m : opt.getDeclaredMethods()) {
+                if (!Modifier.isStatic(m.getModifiers()) || m.getParameterTypes().length != 0) continue;
+                String mn = m.getName();
+                String ml = mn.toLowerCase();
+                if (ml.contains("resolution") || ml.equals("getwidth") || ml.equals("getheight")
+                    || ml.contains("fullscreen")) {
+                    try {
+                        m.setAccessible(true);
+                        Object r = m.invoke(null);
+                        sb.append(' ').append(mn).append('=').append(
+                            r instanceof Object[] ? Arrays.toString((Object[]) r) : String.valueOf(r));
+                    } catch (Throwable ignored) {}
+                }
+            }
+            trapLog(sb.toString());
+        } catch (Throwable t) {
+            trapLog("[OPSU-OPT] err=" + t);
+        }
+
+        try {
+            Class<?> resCls = Class.forName("itdelatrisu.opsu.options.Options$Resolution", false, cl);
+            Object[] vals = resCls.getEnumConstants();
+            trapLog("[OPSU-RES-ENUM] " + (vals != null ? Arrays.toString(vals) : "not-enum"));
+        } catch (Throwable t) {
+            trapLog("[OPSU-RES-ENUM] err=" + t);
         }
     }
 
@@ -2176,6 +2295,8 @@ public final class HinaOpsuTrap {
                 dumpStaticFields("org.lwjgl.glfw.CallbackBridge");
                 dumpStaticFields("org.lwjgl.glfw.GLFW");
                 dumpStaticFields("org.lwjgl.input.Mouse");
+                dumpStaticFields("org.lwjgl.opengl.Display");
+                dumpOpsuFontsAndOptions();
 
                 try {
                     Class<?> mouse = Class.forName("org.lwjgl.input.Mouse", false, HinaOpsuTrap.class.getClassLoader());
