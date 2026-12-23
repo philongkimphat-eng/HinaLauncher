@@ -114,6 +114,15 @@ class OpsuActivity : AppCompatActivity(), SurfaceHolder.Callback {
             "org/lwjgl/openal/AL10.alGetSource(IILjava/nio/FloatBuffer;)V" to "alGetSourcefv",
             "org/lwjgl/openal/AL10.alSource(IILjava/nio/FloatBuffer;)V" to "alSourcefv"
         )
+
+        private val GL1D_REDIRECTS = setOf(
+            "org/lwjgl/opengl/GL11.glTexImage1D(IIIIIIILjava/nio/ByteBuffer;)V",
+            "org/lwjgl/opengl/GL11.glBindTexture(II)V",
+            "org/lwjgl/opengl/GL11.glTexParameteri(III)V",
+            "org/lwjgl/opengl/GL11.glTexParameterf(IIF)V",
+            "org/lwjgl/opengl/GL11.glEnable(I)V",
+            "org/lwjgl/opengl/GL11.glDisable(I)V"
+        )
     }
 
     private val uiHandler = Handler(Looper.getMainLooper())
@@ -867,17 +876,19 @@ class OpsuActivity : AppCompatActivity(), SurfaceHolder.Callback {
         bytes: ByteArray,
         lwjglClasses: Set<String>,
         entryName: String,
+        enableGl1DFix: Boolean,
         shaderLogs: MutableList<String>
-    ): Triple<ByteArray, Int, Int> {
-        if (bytes.size < 10) return Triple(bytes, 0, 0)
+    ): Pair<ByteArray, IntArray> {
+        val zero = intArrayOf(0, 0, 0)
+        if (bytes.size < 10) return bytes to zero
         if ((bytes[0].toInt() and 0xFF) != 0xCA ||
             (bytes[1].toInt() and 0xFF) != 0xFE ||
             (bytes[2].toInt() and 0xFF) != 0xBA ||
             (bytes[3].toInt() and 0xFF) != 0xBE
-        ) return Triple(bytes, 0, 0)
+        ) return bytes to zero
 
         val cpCount = readU2(bytes, 8)
-        if (cpCount <= 1) return Triple(bytes, 0, 0)
+        if (cpCount <= 1) return bytes to zero
 
         val tags = IntArray(cpCount)
         val offsets = IntArray(cpCount)
@@ -892,62 +903,38 @@ class OpsuActivity : AppCompatActivity(), SurfaceHolder.Callback {
         var pos = 10
         var i = 1
         while (i < cpCount) {
-            if (pos >= bytes.size) return Triple(bytes, 0, 0)
+            if (pos >= bytes.size) return bytes to zero
             val tag = bytes[pos].toInt() and 0xFF
             tags[i] = tag
             offsets[i] = pos
             when (tag) {
                 1 -> {
-                    if (pos + 3 > bytes.size) return Triple(bytes, 0, 0)
+                    if (pos + 3 > bytes.size) return bytes to zero
                     val len = readU2(bytes, pos + 1)
-                    if (pos + 3 + len > bytes.size) return Triple(bytes, 0, 0)
+                    if (pos + 3 + len > bytes.size) return bytes to zero
                     utf8[i] = String(bytes, pos + 3, len, Charsets.ISO_8859_1)
                     pos += 3 + len
                 }
-                3, 4 -> {
-                    if (pos + 5 > bytes.size) return Triple(bytes, 0, 0)
-                    pos += 5
-                }
-                5, 6 -> {
-                    if (pos + 9 > bytes.size) return Triple(bytes, 0, 0)
-                    pos += 9
-                    i++
-                }
-                7 -> {
-                    if (pos + 3 > bytes.size) return Triple(bytes, 0, 0)
-                    classNameIdx[i] = readU2(bytes, pos + 1)
-                    pos += 3
-                }
-                8 -> {
-                    if (pos + 3 > bytes.size) return Triple(bytes, 0, 0)
-                    strUtf8Idx[i] = readU2(bytes, pos + 1)
-                    pos += 3
-                }
-                16, 19, 20 -> {
-                    if (pos + 3 > bytes.size) return Triple(bytes, 0, 0)
-                    pos += 3
-                }
+                3, 4 -> { if (pos + 5 > bytes.size) return bytes to zero; pos += 5 }
+                5, 6 -> { if (pos + 9 > bytes.size) return bytes to zero; pos += 9; i++ }
+                7 -> { if (pos + 3 > bytes.size) return bytes to zero; classNameIdx[i] = readU2(bytes, pos + 1); pos += 3 }
+                8 -> { if (pos + 3 > bytes.size) return bytes to zero; strUtf8Idx[i] = readU2(bytes, pos + 1); pos += 3 }
+                16, 19, 20 -> { if (pos + 3 > bytes.size) return bytes to zero; pos += 3 }
                 9, 10, 11 -> {
-                    if (pos + 5 > bytes.size) return Triple(bytes, 0, 0)
+                    if (pos + 5 > bytes.size) return bytes to zero
                     refClassIdx[i] = readU2(bytes, pos + 1)
                     refNatIdx[i] = readU2(bytes, pos + 3)
                     pos += 5
                 }
                 12 -> {
-                    if (pos + 5 > bytes.size) return Triple(bytes, 0, 0)
+                    if (pos + 5 > bytes.size) return bytes to zero
                     natNameIdx[i] = readU2(bytes, pos + 1)
                     natDescIdx[i] = readU2(bytes, pos + 3)
                     pos += 5
                 }
-                15 -> {
-                    if (pos + 4 > bytes.size) return Triple(bytes, 0, 0)
-                    pos += 4
-                }
-                17, 18 -> {
-                    if (pos + 5 > bytes.size) return Triple(bytes, 0, 0)
-                    pos += 5
-                }
-                else -> return Triple(bytes, 0, 0)
+                15 -> { if (pos + 4 > bytes.size) return bytes to zero; pos += 4 }
+                17, 18 -> { if (pos + 5 > bytes.size) return bytes to zero; pos += 5 }
+                else -> return bytes to zero
             }
             i++
         }
@@ -957,9 +944,11 @@ class OpsuActivity : AppCompatActivity(), SurfaceHolder.Callback {
         val extra = ByteArrayOutputStream()
         val appendedNatCache = HashMap<String, Int>()
         val appendedStrUtf8Cache = HashMap<Int, Int>()
+        var trapClassIdx = -1
         var patchedBytes: ByteArray? = null
         var patchedCount = 0
         var shaderPatchedCount = 0
+        var gl1dPatchedCount = 0
 
         for (idx in 1 until cpCount) {
             when (tags[idx]) {
@@ -1002,22 +991,46 @@ class OpsuActivity : AppCompatActivity(), SurfaceHolder.Callback {
                     val owner = utf8[cNameI] ?: continue
                     val mName = utf8[mNameI] ?: continue
                     val mDesc = utf8[mDescI] ?: continue
+                    val sig = "$owner.$mName$mDesc"
 
                     if (mName == "glTexImage1D" || mName == "glTexSubImage1D" ||
                         mName == "glCompressedTexImage1D" || mName == "glCopyTexImage1D"
                     ) {
-                        if (shaderLogs.size < 40) {
-                            shaderLogs.add("[JAR-1D-CALL] $entryName -> $owner.$mName$mDesc")
+                        if (shaderLogs.size < 40) shaderLogs.add("[JAR-1D-CALL] $entryName -> $sig")
+                    }
+
+                    if (enableGl1DFix && entryName.startsWith("itdelatrisu/opsu/render/") && GL1D_REDIRECTS.contains(sig)) {
+                        if (trapClassIdx < 0) {
+                            val trapNameBytes = "com/hinalauncher/HinaOpsuTrap".toByteArray(Charsets.UTF_8)
+                            if (nextIdx + 2 <= 65535) {
+                                val utfIdx = nextIdx++
+                                extra.write(1)
+                                writeU2(extra, trapNameBytes.size)
+                                extra.write(trapNameBytes)
+                                val clsIdx = nextIdx++
+                                extra.write(7)
+                                writeU2(extra, utfIdx)
+                                trapClassIdx = clsIdx
+                            }
+                        }
+                        if (trapClassIdx > 0) {
+                            val buf = patchedBytes ?: bytes.copyOf().also { patchedBytes = it }
+                            val entryOff = offsets[idx]
+                            buf[entryOff + 1] = ((trapClassIdx ushr 8) and 0xFF).toByte()
+                            buf[entryOff + 2] = (trapClassIdx and 0xFF).toByte()
+                            gl1dPatchedCount++
+                            if (shaderLogs.size < 40) shaderLogs.add("[JAR-1D-FIX] $entryName -> HinaOpsuTrap.$mName$mDesc")
+                            continue
                         }
                     }
 
                     if (!lwjglClasses.contains(owner)) continue
-                    val newName = LWJGL2_METHOD_RENAMES["$owner.$mName$mDesc"] ?: continue
+                    val newName = LWJGL2_METHOD_RENAMES[sig] ?: continue
                     val cacheKey = "$newName\u0000$mDescI"
                     var targetNatIdx = appendedNatCache[cacheKey]
                     if (targetNatIdx == null) {
                         val nameBytes = newName.toByteArray(Charsets.UTF_8)
-                        if (nextIdx + 2 > 65535 || nameBytes.size > 65535) return Triple(bytes, 0, 0)
+                        if (nextIdx + 2 > 65535 || nameBytes.size > 65535) return bytes to zero
                         val newUtf8Idx = nextIdx++
                         extra.write(1)
                         writeU2(extra, nameBytes.size)
@@ -1042,7 +1055,9 @@ class OpsuActivity : AppCompatActivity(), SurfaceHolder.Callback {
         }
 
         val finalBuf = patchedBytes
-        if ((patchedCount == 0 && shaderPatchedCount == 0) || finalBuf == null) return Triple(bytes, 0, 0)
+        if ((patchedCount == 0 && shaderPatchedCount == 0 && gl1dPatchedCount == 0) || finalBuf == null) {
+            return bytes to zero
+        }
 
         val out = ByteArrayOutputStream(bytes.size + extra.size())
         out.write(finalBuf, 0, 8)
@@ -1050,10 +1065,16 @@ class OpsuActivity : AppCompatActivity(), SurfaceHolder.Callback {
         out.write(finalBuf, 10, cpEnd - 10)
         extra.writeTo(out)
         out.write(finalBuf, cpEnd, bytes.size - cpEnd)
-        return Triple(out.toByteArray(), patchedCount, shaderPatchedCount)
+        return out.toByteArray() to intArrayOf(patchedCount, shaderPatchedCount, gl1dPatchedCount)
     }
 
-    private fun prepareRuntimeJar(srcJar: File, nativeDir: File, openalSo: File?, lwjglJars: List<File>): File {
+    private fun prepareRuntimeJar(
+        srcJar: File,
+        nativeDir: File,
+        openalSo: File?,
+        lwjglJars: List<File>,
+        enableGl1DFix: Boolean
+    ): File {
         val lwjglSo = File(nativeDir, "liblwjgl.so").takeIf { it.exists() }
         if (lwjglSo == null) {
             appendLog("[JAR-PATCH] Không thấy liblwjgl.so trong nativeDir!")
@@ -1063,7 +1084,7 @@ class OpsuActivity : AppCompatActivity(), SurfaceHolder.Callback {
         val outJar = File(cacheDir, "opsu_runtime.jar")
         val stampFile = File(cacheDir, "opsu_runtime.stamp")
         val lwjglSig = lwjglJars.joinToString(",") { "${it.name}:${it.length()}" }
-        val stamp = "${srcJar.length()}|${srcJar.lastModified()}|${nativeDir.absolutePath}|${lwjglSo.length()}|${openalSo?.length() ?: 0}|$lwjglSig|cpv2"
+        val stamp = "${srcJar.length()}|${srcJar.lastModified()}|${nativeDir.absolutePath}|${lwjglSo.length()}|${openalSo?.length() ?: 0}|$lwjglSig|cpv3|gl1d=${if (enableGl1DFix) 1 else 0}"
 
         if (outJar.exists() && stampFile.exists() && runCatching { stampFile.readText() }.getOrNull() == stamp) {
             appendLog("[JAR-PATCH] Dùng cache opsu_runtime.jar (${outJar.length()} B)")
@@ -1086,10 +1107,7 @@ class OpsuActivity : AppCompatActivity(), SurfaceHolder.Callback {
             }
         }
 
-        val replacements = mutableMapOf(
-            "liblwjgl.so" to lwjglSo,
-            "liblwjgl64.so" to lwjglSo
-        )
+        val replacements = mutableMapOf("liblwjgl.so" to lwjglSo, "liblwjgl64.so" to lwjglSo)
         if (openalSo != null && openalSo.exists()) {
             replacements["libopenal.so"] = openalSo
             replacements["libopenal64.so"] = openalSo
@@ -1110,6 +1128,7 @@ class OpsuActivity : AppCompatActivity(), SurfaceHolder.Callback {
         var cpPatchedClasses = 0
         var shaderPatchedHits = 0
         var shaderPatchedFiles = 0
+        var gl1dPatchedCalls = 0
 
         ZipFile(srcJar).use { zf ->
             ZipOutputStream(FileOutputStream(tmpOut).buffered(64 * 1024)).use { zos ->
@@ -1145,23 +1164,22 @@ class OpsuActivity : AppCompatActivity(), SurfaceHolder.Callback {
                             replacedNames.add(entry.name)
                         } else if (shouldPatchClass) {
                             val raw = zf.getInputStream(entry).use { inp -> inp.readBytes() }
-                            val (patched, hits, sHits) = patchClassLwjgl2Refs(raw, lwjglClasses, entry.name, shaderLogs)
+                            val (patched, stats) = patchClassLwjgl2Refs(raw, lwjglClasses, entry.name, enableGl1DFix, shaderLogs)
                             zos.write(patched)
-                            if (hits > 0) {
-                                cpPatchedRefs += hits
+                            if (stats[0] > 0) {
+                                cpPatchedRefs += stats[0]
                                 cpPatchedClasses++
                             }
-                            if (sHits > 0) {
-                                shaderPatchedHits += sHits
+                            if (stats[1] > 0) {
+                                shaderPatchedHits += stats[1]
                                 shaderPatchedFiles++
                             }
+                            gl1dPatchedCalls += stats[2]
                         } else if (isShaderFile) {
                             val raw = zf.getInputStream(entry).use { inp -> inp.readBytes() }
                             val src = String(raw, Charsets.UTF_8)
                             if (src.contains("sampler1D") || src.contains("texture1D") || src.contains("GL_TEXTURE_1D")) {
-                                if (shaderLogs.size < 40) {
-                                    shaderLogs.add(formatShaderHit("JAR-SHADER-FILE ${entry.name}", src))
-                                }
+                                if (shaderLogs.size < 40) shaderLogs.add(formatShaderHit("JAR-SHADER-FILE ${entry.name}", src))
                                 val (patchedSrc, sHits) = patchGlsl1DTo2D(src)
                                 if (sHits > 0 && patchedSrc != src) {
                                     zos.write(patchedSrc.toByteArray(Charsets.UTF_8))
@@ -1177,9 +1195,7 @@ class OpsuActivity : AppCompatActivity(), SurfaceHolder.Callback {
                             val raw = zf.getInputStream(entry).use { inp -> inp.readBytes() }
                             val src = String(raw, Charsets.UTF_8)
                             if (src.contains("sampler1D") || src.contains("texture1D") || src.contains("GL_TEXTURE_1D")) {
-                                if (shaderLogs.size < 40) {
-                                    shaderLogs.add(formatShaderHit("JAR-TEXT-HIT ${entry.name}", src))
-                                }
+                                if (shaderLogs.size < 40) shaderLogs.add(formatShaderHit("JAR-TEXT-HIT ${entry.name}", src))
                             }
                             zos.write(raw)
                         } else {
@@ -1191,7 +1207,7 @@ class OpsuActivity : AppCompatActivity(), SurfaceHolder.Callback {
             }
         }
 
-        if (replacedNames.isEmpty() && cpPatchedRefs == 0 && shaderPatchedHits == 0) {
+        if (replacedNames.isEmpty() && cpPatchedRefs == 0 && shaderPatchedHits == 0 && gl1dPatchedCalls == 0) {
             tmpOut.delete()
             appendLog("[JAR-PATCH] Không thấy liblwjgl*.so/libopenal*.so, lời gọi LWJGL2 hay shader 1D cần đổi")
             return srcJar
@@ -1205,7 +1221,7 @@ class OpsuActivity : AppCompatActivity(), SurfaceHolder.Callback {
         stampFile.writeText(stamp)
         appendLog("[JAR-PATCH] Đã thay ${replacedNames.size} file native (bỏ $skippedSigs sig): ${replacedNames.joinToString(", ")}")
         appendLog("[JAR-PATCH] CP-LWJGL2 (classes trong lwjgl3=${lwjglClasses.size}): đã chuyển $cpPatchedRefs lời gọi trong $cpPatchedClasses class")
-        appendLog("[JAR-PATCH] SHADER-1D: đã vá $shaderPatchedHits chỗ trong $shaderPatchedFiles tệp/class (ghi nhận ${shaderLogs.size} dòng)")
+        appendLog("[JAR-PATCH] SHADER-1D: đã vá $shaderPatchedHits chỗ trong $shaderPatchedFiles tệp/class | GL1D-FIX: chuyển hướng $gl1dPatchedCalls lời gọi")
         shaderLogs.forEach { appendLog(it) }
         return outJar
     }
@@ -1293,8 +1309,8 @@ class OpsuActivity : AppCompatActivity(), SurfaceHolder.Callback {
                     throw IllegalStateException("opsu.jar không chứa $mainClass (xem [JAR-CHK] trong LOG)")
                 }
 
-                val runtimeJar = prepareRuntimeJar(opsuJarFile, nativeDir, openalSo, lwjglJars)
                 val bootstrapJar = ensureBootstrapJar()
+                val runtimeJar = prepareRuntimeJar(opsuJarFile, nativeDir, openalSo, lwjglJars, bootstrapJar != null)
                 val trapLogFile = File(opsuDir, "hina_trap.log")
                 val cp = (listOfNotNull(bootstrapJar?.absolutePath) +
                     lwjglJars.map { it.absolutePath } +
