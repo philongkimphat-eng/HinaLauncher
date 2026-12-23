@@ -439,7 +439,6 @@ class IntellectualGamesHubUi(
             background = GradientDrawable().apply {
                 setColor(0xF5FFFFFF.toInt())
                 setStroke(dp(1.5f).toInt(), 0xFFCDE0F3.toInt())
-                ```[span_0](start_span)[span_0](end_span)
                 cornerRadius = dp(10).toFloat()
             }
             elevation = dp(5).toFloat()
@@ -746,7 +745,6 @@ class IntellectualGamesHubUi(
                 background = GradientDrawable().apply {
                     setColor(0x22F48DA2)
                     setStroke(dp(1), 0x88F48DA2.toInt())
-                    ```[span_1](start_span)[span_1](end_span)
                     cornerRadius = dp(4).toFloat()
                 }
             } else {
