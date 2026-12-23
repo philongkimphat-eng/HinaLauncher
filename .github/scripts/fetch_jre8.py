@@ -2693,8 +2693,253 @@ public final class HinaOpsuTrap {
         }
     }
 
-    private static void logDeepProbe(int tick) {
+    private static java.lang.reflect.Method mGlClear;
+    private static java.lang.reflect.Method mGlClearColor;
+    private static java.lang.reflect.Method mGlGetInteger;
+    private static java.lang.reflect.Method mGlIsEnabled;
+    private static java.lang.reflect.Method mGlGetFloatv;
+    private static java.lang.reflect.Method mGlGetIntegerv;
+    private static java.lang.reflect.Method mGlGetBooleanv;
+    private static java.lang.reflect.Method mCheckFboStatus;
+    private static java.lang.reflect.Method mGetFboAttachParam;
+    private static String fboApiName = "NONE";
+    private static boolean clrInitDone = false;
+    private static int clearLogFbo0 = 0;
+    private static int clearLogFboNonZero = 0;
+    private static int clearColorLogCount = 0;
+
+    private static void initClearDiag() {
+        if (clrInitDone) return;
+        clrInitDone = true;
+        try {
+            Class<?> gl = Class.forName("org.lwjgl.opengl.GL11");
+            mGlClear = gl.getMethod("glClear", int.class);
+            mGlClearColor = gl.getMethod("glClearColor", float.class, float.class, float.class, float.class);
+            mGlGetError = gl.getMethod("glGetError");
+            mGlGetInteger = gl.getMethod("glGetInteger", int.class);
+            mGlIsEnabled = gl.getMethod("glIsEnabled", int.class);
+            try { mGlGetFloatv = gl.getMethod("glGetFloatv", int.class, java.nio.FloatBuffer.class); } catch (Throwable ignored) {}
+            try { mGlGetIntegerv = gl.getMethod("glGetIntegerv", int.class, java.nio.IntBuffer.class); } catch (Throwable ignored) {}
+            try { mGlGetBooleanv = gl.getMethod("glGetBooleanv", int.class, java.nio.ByteBuffer.class); } catch (Throwable ignored) {}
+        } catch (Throwable t) {
+            trapLog("[CLR-DIAG] GL11 init ERR: " + t);
+        }
+        try {
+            Class<?> gl30 = Class.forName("org.lwjgl.opengl.GL30");
+            mCheckFboStatus = gl30.getMethod("glCheckFramebufferStatus", int.class);
+            mGetFboAttachParam = gl30.getMethod("glGetFramebufferAttachmentParameteri", int.class, int.class, int.class);
+            fboApiName = "GL30";
+        } catch (Throwable ignored) {
+            try {
+                Class<?> ext = Class.forName("org.lwjgl.opengl.EXTFramebufferObject");
+                mCheckFboStatus = ext.getMethod("glCheckFramebufferStatusEXT", int.class);
+                mGetFboAttachParam = ext.getMethod("glGetFramebufferAttachmentParameteriEXT", int.class, int.class, int.class);
+                fboApiName = "EXT";
+            } catch (Throwable t2) {
+                trapLog("[CLR-DIAG] FBO api init ERR: " + t2);
+            }
+        }
+    }
+
+    public static void glClearColor(float r, float g, float b, float a) {
+        initClearDiag();
+        if (clearColorLogCount < 12) {
+            clearColorLogCount++;
+            int fbo = -1;
+            try { if (mGlGetInteger != null) fbo = ((Integer) mGlGetInteger.invoke(null, 0x8CA6)).intValue(); } catch (Throwable ignored) {}
+            trapLog("[CLR-COLOR #" + clearColorLogCount + "] fbo=" + fbo
+                + " rgba=(" + r + "," + g + "," + b + "," + a + ")");
+        }
+        try {
+            if (mGlClearColor != null) mGlClearColor.invoke(null, r, g, b, a);
+        } catch (Throwable t) {
+            trapLog("[CLR-COLOR] invoke ERR: " + t);
+        }
+    }
+
+    public static void glClear(int mask) {
+        initClearDiag();
+        int fbo = -1;
+        try {
+            if (mGlGetInteger != null) fbo = ((Integer) mGlGetInteger.invoke(null, 0x8CA6)).intValue();
+        } catch (Throwable ignored) {}
+
+        boolean shouldLog = (fbo != 0 && clearLogFboNonZero < 12) || (fbo == 0 && clearLogFbo0 < 3);
+        int errPre = -1;
+        if (shouldLog) {
+            if (fbo != 0) clearLogFboNonZero++; else clearLogFbo0++;
+            try { if (mGlGetError != null) errPre = ((Integer) mGlGetError.invoke(null)).intValue(); } catch (Throwable ignored) {}
+            StringBuilder sb = new StringBuilder();
+            sb.append("[CLR-DIAG] fbo=").append(fbo)
+              .append(" api=").append(fboApiName)
+              .append(" mask=0x").append(Integer.toHexString(mask))
+              .append(" errPre=0x").append(Integer.toHexString(errPre));
+            try {
+                if (fbo > 0 && mCheckFboStatus != null) {
+                    int st = ((Integer) mCheckFboStatus.invoke(null, 0x8D40)).intValue();
+                    sb.append(" fboStatus=0x").append(Integer.toHexString(st));
+                }
+                if (fbo > 0 && mGetFboAttachParam != null) {
+                    int cType = ((Integer) mGetFboAttachParam.invoke(null, 0x8D40, 0x8CE0, 0x8CD0)).intValue();
+                    int cName = ((Integer) mGetFboAttachParam.invoke(null, 0x8D40, 0x8CE0, 0x8CD1)).intValue();
+                    int dType = ((Integer) mGetFboAttachParam.invoke(null, 0x8D40, 0x8D00, 0x8CD0)).intValue();
+                    int dName = ((Integer) mGetFboAttachParam.invoke(null, 0x8D40, 0x8D00, 0x8CD1)).intValue();
+                    sb.append(" col0=").append(Integer.toHexString(cType)).append(":").append(cName)
+                      .append(" dep=").append(Integer.toHexString(dType)).append(":").append(dName);
+                }
+                if (mGlGetFloatv != null) {
+                    java.nio.FloatBuffer cc = java.nio.ByteBuffer.allocateDirect(16)
+                        .order(java.nio.ByteOrder.nativeOrder()).asFloatBuffer();
+                    mGlGetFloatv.invoke(null, 0x0C22, cc);
+                    sb.append(" cc=(").append(cc.get(0)).append(",").append(cc.get(1))
+                      .append(",").append(cc.get(2)).append(",").append(cc.get(3)).append(")");
+                }
+                if (mGlGetBooleanv != null) {
+                    java.nio.ByteBuffer cm = java.nio.ByteBuffer.allocateDirect(4)
+                        .order(java.nio.ByteOrder.nativeOrder());
+                    mGlGetBooleanv.invoke(null, 0x0C23, cm);
+                    sb.append(" maskRGBA=").append(cm.get(0) != 0 ? 1 : 0).append(cm.get(1) != 0 ? 1 : 0)
+                      .append(cm.get(2) != 0 ? 1 : 0).append(cm.get(3) != 0 ? 1 : 0);
+                }
+                if (mGlGetIntegerv != null) {
+                    java.nio.IntBuffer vp = java.nio.ByteBuffer.allocateDirect(16)
+                        .order(java.nio.ByteOrder.nativeOrder()).asIntBuffer();
+                    mGlGetIntegerv.invoke(null, 0x0BA2, vp);
+                    sb.append(" vp=(").append(vp.get(0)).append(",").append(vp.get(1))
+                      .append(",").append(vp.get(2)).append(",").append(vp.get(3)).append(")");
+                }
+                if (mGlIsEnabled != null) {
+                    boolean bl = ((Boolean) mGlIsEnabled.invoke(null, 0x0BE2)).booleanValue();
+                    boolean dp = ((Boolean) mGlIsEnabled.invoke(null, 0x0B71)).booleanValue();
+                    boolean sc = ((Boolean) mGlIsEnabled.invoke(null, 0x0C11)).booleanValue();
+                    sb.append(" en(bl,dp,sc)=").append(bl ? 1 : 0).append(dp ? 1 : 0).append(sc ? 1 : 0);
+                }
+            } catch (Throwable t) {
+                sb.append(" qErr=").append(t);
+            }
+            try {
+                if (mGlClear != null) mGlClear.invoke(null, mask);
+            } catch (Throwable t) {
+                sb.append(" invokeErr=").append(t);
+            }
+            try {
+                if (mGlGetError != null) {
+                    int errPost = ((Integer) mGlGetError.invoke(null)).intValue();
+                    sb.append(" errPost=0x").append(Integer.toHexString(errPost));
+                }
+            } catch (Throwable ignored) {}
+            trapLog(sb.toString());
+            return;
+        }
+
+        try {
+            if (mGlClear != null) mGlClear.invoke(null, mask);
+        } catch (Throwable t) {
+            trapLog("[CLR-DIAG] invoke ERR: " + t);
+        }
+    }
+
+    private static boolean oaspMetaLogged = false;
+    private static int lastProbeAlErr = 0;
+
+    private static void logOpenALDeep(int sampleIdx, Object storeObj, int alSrc, Object trackLoaderObj, int alErr) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("[AL-DEEP #").append(sampleIdx).append("] ");
+        try {
+            Class<?> alc10 = Class.forName("org.lwjgl.openal.ALC10");
+            long ctx = ((Long) alc10.getMethod("alcGetCurrentContext").invoke(null)).longValue();
+            sb.append("ctx=0x").append(Long.toHexString(ctx));
+            if (ctx != 0L) {
+                long dev = ((Long) alc10.getMethod("alcGetContextsDevice", long.class).invoke(null, ctx)).longValue();
+                int alcErr = ((Integer) alc10.getMethod("alcGetError", long.class).invoke(null, dev)).intValue();
+                sb.append(" dev=0x").append(Long.toHexString(dev)).append(" alcErr=0x").append(Integer.toHexString(alcErr));
+            }
+        } catch (Throwable t) {
+            sb.append("alcQ=").append(t.getClass().getSimpleName());
+        }
+        try {
+            if (alSrc > 0) {
+                Class<?> al10 = Class.forName("org.lwjgl.openal.AL10");
+                boolean isSrc = ((Boolean) al10.getMethod("alIsSource", int.class).invoke(null, alSrc)).booleanValue();
+                int st = ((Integer) al10.getMethod("alGetSourcei", int.class, int.class).invoke(null, alSrc, 0x1010)).intValue();
+                int bq = ((Integer) al10.getMethod("alGetSourcei", int.class, int.class).invoke(null, alSrc, 0x1015)).intValue();
+                int bp = ((Integer) al10.getMethod("alGetSourcei", int.class, int.class).invoke(null, alSrc, 0x1016)).intValue();
+                sb.append(" isSrc=").append(isSrc).append(" st=0x").append(Integer.toHexString(st))
+                  .append(" bq=").append(bq).append(" bp=").append(bp);
+            }
+        } catch (Throwable t) {
+            sb.append(" alQ=").append(t.getClass().getSimpleName());
+        }
+        if (trackLoaderObj instanceof Thread) {
+            Thread tl = (Thread) trackLoaderObj;
+            sb.append(" loader=").append(tl.getState()).append("/alive=").append(tl.isAlive());
+        } else {
+            sb.append(" loader=null");
+        }
+        if (storeObj != null) {
+            try {
+                java.lang.reflect.Field fStream = storeObj.getClass().getDeclaredField("stream");
+                fStream.setAccessible(true);
+                Object streamObj = fStream.get(storeObj);
+                if (streamObj != null) {
+                    java.lang.reflect.Field[] fs = streamObj.getClass().getDeclaredFields();
+                    if (!oaspMetaLogged) {
+                        oaspMetaLogged = true;
+                        StringBuilder msb = new StringBuilder("[DEEP-OASP-META] ");
+                        for (java.lang.reflect.Field f : fs) {
+                            msb.append(f.getName()).append(":").append(f.getType().getSimpleName()).append(",");
+                        }
+                        trapLog(msb.toString());
+                    }
+                    sb.append(" oasp={");
+                    for (java.lang.reflect.Field f : fs) {
+                        Class<?> ty = f.getType();
+                        if (ty == boolean.class || ty == int.class || ty == float.class || ty == long.class || ty == String.class) {
+                            f.setAccessible(true);
+                            sb.append(f.getName()).append("=").append(f.get(streamObj)).append(" ");
+                        } else if (ty.getName().equals("java.nio.IntBuffer")) {
+                            f.setAccessible(true);
+                            java.nio.IntBuffer ib = (java.nio.IntBuffer) f.get(streamObj);
+                            if (ib != null && ib.capacity() > 0) {
+                                sb.append(f.getName()).append("[0]=").append(ib.get(0)).append(" ");
+                            }
+                        }
+                    }
+                    sb.append("}");
+                } else {
+                    sb.append(" oasp=null");
+                }
+            } catch (Throwable t) {
+                sb.append(" oaspErr=").append(t.getClass().getSimpleName());
+            }
+        }
+        trapLog(sb.toString());
+
+        if (lastProbeAlErr == 0 && alErr != 0) {
+            StringBuilder tsb = new StringBuilder("[AL-ERR-STACK] alErr=0x" + Integer.toHexString(alErr));
+            java.util.Map<Thread, StackTraceElement[]> all = Thread.getAllStackTraces();
+            for (java.util.Map.Entry<Thread, StackTraceElement[]> en : all.entrySet()) {
+                String tn = en.getKey().getName();
+                if (tn.equals("main") || tn.toLowerCase().contains("track") || tn.toLowerCase().contains("audio") || tn.toLowerCase().contains("opsu")) {
+                    tsb.append("\n  [").append(tn).append(" ").append(en.getKey().getState()).append("]");
+                    StackTraceElement[] st = en.getValue();
+                    for (int k = 0; k < st.length && k < 6; k++) {
+                        tsb.append(" <- ").append(st[k]);
+                    }
+                }
+            }
+            trapLog(tsb.toString());
+        }
+        lastProbeAlErr = alErr;
+    }
+
+    private static String lastDeepState = null;
+
+    private static boolean logDeepProbe(int tick) {
         StringBuilder sb = new StringBuilder("[DEEP #").append(tick).append("]");
+        Object storeObj = null, trackLoaderObj = null;
+        int alSrcOut = -1, alErrOut = 0;
+        String paused = "?", trackEnded = "?";
         try {
             Class<?> mcCls = Class.forName("itdelatrisu.opsu.audio.MusicController");
             if (tick == 1) {
@@ -2708,6 +2953,16 @@ public final class HinaOpsuTrap {
                 }
                 trapLog(ms.toString());
             }
+            try {
+                java.lang.reflect.Field tl = mcCls.getDeclaredField("trackLoader");
+                tl.setAccessible(true);
+                trackLoaderObj = tl.get(null);
+            } catch (Throwable ignored) {}
+            try {
+                java.lang.reflect.Field te = mcCls.getDeclaredField("trackEnded");
+                te.setAccessible(true);
+                trackEnded = String.valueOf(te.get(null));
+            } catch (Throwable ignored) {}
             for (String mn : new String[]{"getPosition"}) {
                 try {
                     sb.append(" pos(T)=").append(mcCls.getMethod(mn, boolean.class).invoke(null, true));
@@ -2750,6 +3005,12 @@ public final class HinaOpsuTrap {
         try {
             Class<?> ssCls = Class.forName("org.newdawn.slick.openal.SoundStore");
             Object ss = ssCls.getMethod("get").invoke(null);
+            storeObj = ss;
+            try {
+                java.lang.reflect.Field pa = ssCls.getDeclaredField("paused");
+                pa.setAccessible(true);
+                paused = String.valueOf(pa.get(ss));
+            } catch (Throwable ignored) {}
             if (tick == 1) {
                 StringBuilder sMeta = new StringBuilder("[DEEP-SS-META] ");
                 for (java.lang.reflect.Field f : ssCls.getDeclaredFields()) {
@@ -2771,11 +3032,13 @@ public final class HinaOpsuTrap {
                     if (val instanceof Integer) src = ((Integer) val).intValue();
                 } catch (Throwable ignored) {}
             }
+            alSrcOut = src;
             if (src >= 0) {
                 Class<?> al = Class.forName("org.lwjgl.openal.AL10");
                 int st = ((Integer) al.getMethod("alGetSourcei", int.class, int.class).invoke(null, src, 0x1010)).intValue();
                 float sec = ((Float) al.getMethod("alGetSourcef", int.class, int.class).invoke(null, src, 0x1024)).floatValue();
                 int err = ((Integer) al.getMethod("alGetError").invoke(null)).intValue();
+                alErrOut = err;
                 sb.append(" alSrc=").append(src).append(" alState=0x").append(Integer.toHexString(st))
                   .append(" alSec=").append(sec).append(" alErr=0x").append(Integer.toHexString(err));
             }
@@ -2792,7 +3055,14 @@ public final class HinaOpsuTrap {
                 trapLog(ob.toString());
             } catch (Throwable ignored) {}
         }
+        // Tu #21 chi in khi alErr / paused / trackEnded thay doi
+        String state = alErrOut + "|" + paused + "|" + trackEnded;
+        boolean changed = !state.equals(lastDeepState);
+        lastDeepState = state;
+        if (tick > 20 && !changed) return false;
         trapLog(sb.toString());
+        logOpenALDeep(tick, storeObj, alSrcOut, trackLoaderObj, alErrOut);
+        return true;
     }
 
     private static void startRuntimeProbe() {
@@ -2847,18 +3117,21 @@ public final class HinaOpsuTrap {
 
                 try {
                     Class<?> mouse = Class.forName("org.lwjgl.input.Mouse", false, HinaOpsuTrap.class.getClassLoader());
-                    for (int s = 1; s <= 20; s++) {
+                    for (int s = 1; s <= 90; s++) {
                         boolean grabbed = Boolean.TRUE.equals(mouse.getMethod("isGrabbed").invoke(null));
-                        if (grabbed) {
+                        if (grabbed && s <= 20) {
                             mouse.getMethod("setGrabbed", boolean.class).invoke(null, Boolean.FALSE);
                         }
-                        Object mx = mouse.getMethod("getX").invoke(null);
-                        Object my = mouse.getMethod("getY").invoke(null);
-                        trapLog("[OPSU-PROBE] sample#" + s + " wasGrabbed=" + grabbed
-                            + " nowGrabbed=" + mouse.getMethod("isGrabbed").invoke(null)
-                            + " x=" + mx + " y=" + my);
-                        logAudioProbe(s);
-                        logDeepProbe(s);
+                        boolean deepChanged = (s > 20) && logDeepProbe(s);
+                        if (s <= 20 || deepChanged) {
+                            Object mx = mouse.getMethod("getX").invoke(null);
+                            Object my = mouse.getMethod("getY").invoke(null);
+                            trapLog("[OPSU-PROBE] sample#" + s + " wasGrabbed=" + grabbed
+                                + " nowGrabbed=" + mouse.getMethod("isGrabbed").invoke(null)
+                                + " x=" + mx + " y=" + my);
+                            logAudioProbe(s);
+                        }
+                        if (s <= 20) logDeepProbe(s);
                         Thread.sleep(1000L);
                     }
                     dumpOpsuFontsOnly("LATE");
@@ -2910,6 +3183,21 @@ public final class HinaOpsuTrap {
                 }
             });
             trapLog("[OPSU-TRAP] SecurityManager checkExit installed OK");
+            try {
+                final Thread.UncaughtExceptionHandler prev = Thread.getDefaultUncaughtExceptionHandler();
+                Thread.setDefaultUncaughtExceptionHandler(new Thread.UncaughtExceptionHandler() {
+                    public void uncaughtException(Thread t, Throwable e) {
+                        StringBuilder sb = new StringBuilder();
+                        sb.append("[UNCAUGHT] thread=").append(t.getName()).append(" err=").append(e);
+                        StackTraceElement[] st = e.getStackTrace();
+                        for (int i = 0; i < st.length && i < 12; i++) {
+                            sb.append("\n  at ").append(st[i]);
+                        }
+                        trapLog(sb.toString());
+                        if (prev != null) prev.uncaughtException(t, e);
+                    }
+                });
+            } catch (Throwable ignored) {}
         } catch (Throwable t) {
             trapLog("[OPSU-TRAP] Failed to install SecurityManager: " + stackOf(t));
         }
