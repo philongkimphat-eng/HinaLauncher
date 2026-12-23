@@ -2229,6 +2229,17 @@ public final class HinaOpsuTrap {
         }
     }
 
+    private static void setStaticField(Class<?> cls, String name, Object val) throws Exception {
+        java.lang.reflect.Field f = cls.getDeclaredField(name);
+        f.setAccessible(true);
+        try {
+            java.lang.reflect.Field mods = java.lang.reflect.Field.class.getDeclaredField("modifiers");
+            mods.setAccessible(true);
+            mods.setInt(f, f.getModifiers() & ~java.lang.reflect.Modifier.FINAL);
+        } catch (Throwable ignored) {}
+        f.set(null, val);
+    }
+
     private static void primeAndDiagnoseFreetype() {
         String jh = System.getProperty("java.home", "");
         String jreArch = jh + "/lib/aarch64";
@@ -2276,6 +2287,25 @@ public final class HinaOpsuTrap {
             trapLog("[OPSU-FT-STATE] isOpenJDK=" + fOpen.get(null) + " scalerConstructor=" + fCtor.get(null));
         } catch (Throwable t) {
             trapLog("[OPSU-FT-STATE] err=" + t);
+        }
+        try {
+            Class<?> fu = Class.forName("sun.font.FontUtilities");
+            Class<?> fs = Class.forName("sun.font.FontScaler");
+            Class<?> f2d = Class.forName("sun.font.Font2D");
+            Class<?> ftc = Class.forName("sun.font.FreetypeFontScaler", true, null);
+            java.lang.reflect.Constructor<?> ftCtor = ftc.getConstructor(
+                f2d, int.class, boolean.class, int.class);
+            setStaticField(fu, "isOpenJDK", Boolean.TRUE);
+            setStaticField(fs, "scalerConstructor", ftCtor);
+
+            java.lang.reflect.Field fOpen = fu.getDeclaredField("isOpenJDK");
+            fOpen.setAccessible(true);
+            java.lang.reflect.Field fCtor = fs.getDeclaredField("scalerConstructor");
+            fCtor.setAccessible(true);
+            trapLog("[OPSU-FT-PATCH] OK isOpenJDK=" + fOpen.get(null)
+                + " scalerConstructor=" + fCtor.get(null));
+        } catch (Throwable t) {
+            trapLog("[OPSU-FT-PATCH] ERR=" + t);
         }
         dumpMaps("POST");
     }
