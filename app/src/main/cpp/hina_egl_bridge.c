@@ -921,101 +921,151 @@ static void hina_glPixelStorei_chk(unsigned int pname, int param) {
 
 /* ===== Dong bo kich thuoc cua so vao CallbackBridge / GLFW ben trong JVM ===== */
 void hina_sync_glfw_window_size(JNIEnv *env) {
-    if (!env || g_width <= 0 || g_height <= 0) return;
-    if (g_synced_w == g_width && g_synced_h == g_height) return;
+    static __thread int t_in_sync = 0;
+    static jclass s_glfw_cls = NULL;
+    static jfieldID s_fw = NULL, s_fh = NULL, s_fvm = NULL, s_fready = NULL;
+    static jmethodID s_mchg = NULL, s_vm_w = NULL, s_vm_h = NULL;
+    static int s_last_w = 0, s_last_h = 0, s_last_ready = -1, s_last_vm_seen = -1;
+    static int s_tries = 0;
 
+    if (!env || t_in_sync) return;
     int w = g_width;
     int h = g_height;
-    int updated = 0;
-    int cb_ok = 0, glfw_ok = 0;
-    char cb_log[256];
-    char glfw_log[128];
-    size_t cb_pos = 0, glfw_pos = 0;
-    cb_log[0] = '\0';
-    glfw_log[0] = '\0';
+    if (w <= 0 || h <= 0) return;
 
-    jclass cb = (*env)->FindClass(env, "org/lwjgl/glfw/CallbackBridge");
-    if (cb) {
-        cb_ok = 1;
-        const char *fnames[4] = { "windowWidth", "physicalWidth", "windowHeight", "physicalHeight" };
-        int fvals[4] = { w, w, h, h };
-        for (int i = 0; i < 4; i++) {
-            jfieldID fid = (*env)->GetStaticFieldID(env, cb, fnames[i], "I");
-            if (fid) {
-                (*env)->SetStaticIntField(env, cb, fid, (jint)fvals[i]);
-                jint rb = (*env)->GetStaticIntField(env, cb, fid);
-                updated++;
-                cb_pos += (size_t)snprintf(cb_log + cb_pos,
-                    cb_pos < sizeof(cb_log) ? sizeof(cb_log) - cb_pos : 0,
-                    "%s=OK(%d) ", fnames[i], (int)rb);
-            } else {
-                (*env)->ExceptionClear(env);
-                cb_pos += (size_t)snprintf(cb_log + cb_pos,
-                    cb_pos < sizeof(cb_log) ? sizeof(cb_log) - cb_pos : 0,
-                    "%s=MISS ", fnames[i]);
+    t_in_sync = 1;
+
+    if (!s_glfw_cls) {
+        jclass local = (*env)->FindClass(env, "org/lwjgl/glfw/GLFW");
+        if (!local || (*env)->ExceptionCheck(env)) {
+            if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+            if (local) (*env)->DeleteLocalRef(env, local);
+            t_in_sync = 0;
+            return;
+        }
+        s_glfw_cls = (jclass)(*env)->NewGlobalRef(env, local);
+        (*env)->DeleteLocalRef(env, local);
+        if (!s_glfw_cls) {
+            t_in_sync = 0;
+            return;
+        }
+
+        s_fw = (*env)->GetStaticFieldID(env, s_glfw_cls, "mGLFWWindowWidth", "I");
+        if ((*env)->ExceptionCheck(env)) { (*env)->ExceptionClear(env); s_fw = NULL; }
+
+        s_fh = (*env)->GetStaticFieldID(env, s_glfw_cls, "mGLFWWindowHeight", "I");
+        if ((*env)->ExceptionCheck(env)) { (*env)->ExceptionClear(env); s_fh = NULL; }
+
+        s_fvm = (*env)->GetStaticFieldID(env, s_glfw_cls, "mGLFWVideoMode", "Lorg/lwjgl/glfw/GLFWVidMode;");
+        if ((*env)->ExceptionCheck(env)) { (*env)->ExceptionClear(env); s_fvm = NULL; }
+
+        s_fready = (*env)->GetStaticFieldID(env, s_glfw_cls, "isGLFWReady", "Z");
+        if ((*env)->ExceptionCheck(env)) { (*env)->ExceptionClear(env); s_fready = NULL; }
+
+        s_mchg = (*env)->GetStaticMethodID(env, s_glfw_cls, "internalChangeMonitorSize", "(II)V");
+        if ((*env)->ExceptionCheck(env)) { (*env)->ExceptionClear(env); s_mchg = NULL; }
+    }
+
+    int ready = -1;
+    if (s_fready) {
+        ready = (*env)->GetStaticBooleanField(env, s_glfw_cls, s_fready) ? 1 : 0;
+        if ((*env)->ExceptionCheck(env)) { (*env)->ExceptionClear(env); ready = -1; }
+    }
+
+    jobject vm = NULL;
+    int vm_w = -1, vm_h = -1;
+    if (s_fvm) {
+        vm = (*env)->GetStaticObjectField(env, s_glfw_cls, s_fvm);
+        if ((*env)->ExceptionCheck(env)) { (*env)->ExceptionClear(env); vm = NULL; }
+        if (vm) {
+            if (!s_vm_w || !s_vm_h) {
+                jclass vm_cls = (*env)->GetObjectClass(env, vm);
+                if (vm_cls) {
+                    s_vm_w = (*env)->GetMethodID(env, vm_cls, "width", "()I");
+                    if ((*env)->ExceptionCheck(env)) { (*env)->ExceptionClear(env); s_vm_w = NULL; }
+                    s_vm_h = (*env)->GetMethodID(env, vm_cls, "height", "()I");
+                    if ((*env)->ExceptionCheck(env)) { (*env)->ExceptionClear(env); s_vm_h = NULL; }
+                    (*env)->DeleteLocalRef(env, vm_cls);
+                }
+            }
+            if (s_vm_w && s_vm_h) {
+                vm_w = (int)(*env)->CallIntMethod(env, vm, s_vm_w);
+                if ((*env)->ExceptionCheck(env)) { (*env)->ExceptionClear(env); vm_w = -1; }
+                vm_h = (int)(*env)->CallIntMethod(env, vm, s_vm_h);
+                if ((*env)->ExceptionCheck(env)) { (*env)->ExceptionClear(env); vm_h = -1; }
             }
         }
-        jmethodID updMid = (*env)->GetStaticMethodID(env, cb, "sendUpdateWindowSize", "(II)V");
-        if (updMid) {
-            (*env)->CallStaticVoidMethod(env, cb, updMid, (jint)w, (jint)h);
-            int threw = (*env)->ExceptionCheck(env) ? 1 : 0;
-            if (threw) (*env)->ExceptionClear(env);
-            updated++;
-            snprintf(cb_log + cb_pos,
-                cb_pos < sizeof(cb_log) ? sizeof(cb_log) - cb_pos : 0,
-                "upd=%s", threw ? "ERR" : "OK");
-        } else {
+    }
+
+    int vm_seen = vm ? 1 : 0;
+    if (w != s_last_w || h != s_last_h || ready != s_last_ready || vm_seen != s_last_vm_seen) {
+        s_tries = 0;
+        s_last_w = w;
+        s_last_h = h;
+        s_last_ready = ready;
+        s_last_vm_seen = vm_seen;
+    }
+
+    int vm_ok = (vm && vm_w == w && vm_h == h);
+    if (vm_ok || s_tries >= 3) {
+        if (vm) (*env)->DeleteLocalRef(env, vm);
+        t_in_sync = 0;
+        return;
+    }
+    s_tries++;
+
+    int bef_w = vm_w, bef_h = vm_h;
+    if (vm) {
+        (*env)->DeleteLocalRef(env, vm);
+        vm = NULL;
+    }
+
+    if (s_fw) (*env)->SetStaticIntField(env, s_glfw_cls, s_fw, (jint)w);
+    if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+    if (s_fh) (*env)->SetStaticIntField(env, s_glfw_cls, s_fh, (jint)h);
+    if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+
+    int chg_err = 0;
+    if (s_mchg) {
+        (*env)->CallStaticVoidMethod(env, s_glfw_cls, s_mchg, (jint)w, (jint)h);
+        if ((*env)->ExceptionCheck(env)) {
             (*env)->ExceptionClear(env);
-            snprintf(cb_log + cb_pos,
-                cb_pos < sizeof(cb_log) ? sizeof(cb_log) - cb_pos : 0,
-                "upd=MISS");
+            chg_err = 1;
         }
-        (*env)->DeleteLocalRef(env, cb);
-    } else {
-        (*env)->ExceptionClear(env);
     }
 
-    jclass glfw = (*env)->FindClass(env, "org/lwjgl/glfw/GLFW");
-    if (glfw) {
-        glfw_ok = 1;
-        const char *gnames[2] = { "mGLFWWindowWidth", "mGLFWWindowHeight" };
-        int gvals[2] = { w, h };
-        for (int i = 0; i < 2; i++) {
-            jfieldID fid = (*env)->GetStaticFieldID(env, glfw, gnames[i], "I");
-            if (fid) {
-                (*env)->SetStaticIntField(env, glfw, fid, (jint)gvals[i]);
-                jint rb = (*env)->GetStaticIntField(env, glfw, fid);
-                updated++;
-                glfw_pos += (size_t)snprintf(glfw_log + glfw_pos,
-                    glfw_pos < sizeof(glfw_log) ? sizeof(glfw_log) - glfw_pos : 0,
-                    "%s=OK(%d) ", gnames[i], (int)rb);
-            } else {
-                (*env)->ExceptionClear(env);
-                glfw_pos += (size_t)snprintf(glfw_log + glfw_pos,
-                    glfw_pos < sizeof(glfw_log) ? sizeof(glfw_log) - glfw_pos : 0,
-                    "%s=MISS ", gnames[i]);
+    int aft_w = -1, aft_h = -1;
+    if (s_fvm) {
+        jobject vm2 = (*env)->GetStaticObjectField(env, s_glfw_cls, s_fvm);
+        if ((*env)->ExceptionCheck(env)) { (*env)->ExceptionClear(env); vm2 = NULL; }
+        if (vm2) {
+            if (!s_vm_w || !s_vm_h) {
+                jclass vm_cls = (*env)->GetObjectClass(env, vm2);
+                if (vm_cls) {
+                    s_vm_w = (*env)->GetMethodID(env, vm_cls, "width", "()I");
+                    if ((*env)->ExceptionCheck(env)) { (*env)->ExceptionClear(env); s_vm_w = NULL; }
+                    s_vm_h = (*env)->GetMethodID(env, vm_cls, "height", "()I");
+                    if ((*env)->ExceptionCheck(env)) { (*env)->ExceptionClear(env); s_vm_h = NULL; }
+                    (*env)->DeleteLocalRef(env, vm_cls);
+                }
             }
+            if (s_vm_w && s_vm_h) {
+                aft_w = (int)(*env)->CallIntMethod(env, vm2, s_vm_w);
+                if ((*env)->ExceptionCheck(env)) { (*env)->ExceptionClear(env); aft_w = -1; }
+                aft_h = (int)(*env)->CallIntMethod(env, vm2, s_vm_h);
+                if ((*env)->ExceptionCheck(env)) { (*env)->ExceptionClear(env); aft_h = -1; }
+            }
+            (*env)->DeleteLocalRef(env, vm2);
         }
-        (*env)->DeleteLocalRef(env, glfw);
-    } else {
-        (*env)->ExceptionClear(env);
     }
 
-    {
-        char detail[448];
-        snprintf(detail, sizeof(detail),
-            "[EGL-SYNC] req=%dx%d upd=%d cbCls=%d [%s] | glfwCls=%d [%s]",
-            w, h, updated, cb_ok, cb_log, glfw_ok, glfw_log);
-        hina_log_line(detail);
-    }
+    char logbuf[256];
+    snprintf(logbuf, sizeof(logbuf),
+             "[EGL-SYNC] req=%dx%d ready=%d try=%d chg=%d err=%d vm=%dx%d->%dx%d",
+             w, h, ready, s_tries, s_mchg ? 1 : 0, chg_err, bef_w, bef_h, aft_w, aft_h);
+    hina_log_line(logbuf);
 
-    if (updated > 0) {
-        g_synced_w = w;
-        g_synced_h = h;
-        char msg[128];
-        snprintf(msg, sizeof(msg), "[EGL] Da bom kich thuoc %dx%d vao CallbackBridge/GLFW (%d truong)!", w, h, updated);
-        hina_log_line(msg);
-    }
+    t_in_sync = 0;
 }
 
 static void hina_sync_glfw_from_c(void) {
@@ -2200,15 +2250,19 @@ static void diag_frame_120(int frameNo) {
     }
 
     /* Fallback: neu glTexImage2D hook khong duoc goi qua glXGetProcAddress (LWJGL3 goi dlsym truc tiep),
-       quet toi da 16 texture hop le dau tien trong [1..128] de van co du lieu alpha(0,0). */
+       quet moi texture hop le trong [1..75] (bo qua texture >= 2048px) de soi RGB/alpha cua GlyphPage. */
     if (g_diag_tex_logs == 0 && fn_bindtex && fn_istex) {
-        int sampled = 0;
-        for (unsigned int id = 1; id <= 128 && sampled < 16; id++) {
+        for (unsigned int id = 1; id <= 75; id++) {
             if ((int)id == prev_tex) continue;
             if (!fn_istex(id)) continue;
             fn_bindtex(0x0DE1u, id);
+            if (fn_gtl) {
+                int sw = 0, sh = 0;
+                fn_gtl(0x0DE1u, 0, 0x1000u /* GL_TEXTURE_WIDTH */, &sw);
+                fn_gtl(0x0DE1u, 0, 0x1001u /* GL_TEXTURE_HEIGHT */, &sh);
+                if (sw >= 2048 || sh >= 2048) continue;
+            }
             diag_inspect_bound_tex(glDl, (int)id, "SCAN", prev_fbo, pack_buf, fn_gtl, fn_gtp, fn_gti, fn_ps, fn_rp, fn_err);
-            sampled++;
         }
         fn_bindtex(0x0DE1u, (unsigned int)prev_tex);
     }
