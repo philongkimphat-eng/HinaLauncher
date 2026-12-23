@@ -101,6 +101,8 @@ class MainActivity : AppCompatActivity() {
     private var campaignHub: CampaignHubUi? = null
     private var momoTalk: MomoTalkOverlayUi? = null
     private var browserOverlay: HinaBrowserOverlay? = null
+    private var boardGameOverlay: BoardGameOverlayUi? = null
+    private var bgVideoPausedByBoardGame = false
 
     // 1. Khai báo Launcher nhận file nhạc từ máy (dùng API AndroidX sẵn có)
     private val boardBgmPicker = registerForActivityResult(
@@ -1196,8 +1198,32 @@ class MainActivity : AppCompatActivity() {
                 }
                 override fun onLaunchBoardGame(gameId: String): Boolean {
                     if (gameId == "chess") {
-                        // Gọi hàm mở BoardGameOverlayUi của bạn ở đây
-                        // VD: boardGameOverlay.show()
+                        val overlay = boardGameOverlay ?: BoardGameOverlayUi(
+                            context = this@MainActivity,
+                            hostRoot = rootFrame,
+                            callbacks = object : BoardGameOverlayUi.Callbacks {
+                                override fun onDismissed() {
+                                    if (bgVideoPausedByBoardGame) {
+                                        bgVideoPausedByBoardGame = false
+                                        try { bgVideoPlayer?.takeIf { !it.isPlaying }?.start() } catch (_: Exception) {}
+                                    }
+                                    // Nếu muốn bật lại nhạc nền launcher khi thoát cờ (chỉ mở nếu musicPlayer có hàm onResume()):
+                                    // musicPlayer.onResume()
+                                    enableImmersiveMode()
+                                }
+                            }
+                        ).also { boardGameOverlay = it }
+
+                        if (!overlay.isShowing) {
+                            val wasBgPlaying = try { bgVideoPlayer?.isPlaying == true } catch (_: Exception) { false }
+                            bgVideoPausedByBoardGame = wasBgPlaying
+                            if (wasBgPlaying) {
+                                try { bgVideoPlayer?.pause() } catch (_: Exception) {}
+                            }
+                            // Nếu muốn tạm dừng nhạc nền launcher khi chơi cờ:
+                            // musicPlayer.onPause()
+                            overlay.show()
+                        }
                         return true
                     }
                     return false
@@ -1872,6 +1898,7 @@ class MainActivity : AppCompatActivity() {
         startIdlePulse()
         campaignHub?.onResume()
         browserOverlay?.onHostResume()
+        boardGameOverlay?.onResume()
         if (!browserOpen && (campaignHub?.isShowing != true || campaignHub?.hasCustomBg != true)) {
             try {
                 val mp = bgVideoPlayer
@@ -1891,6 +1918,7 @@ class MainActivity : AppCompatActivity() {
         musicPlayer.onPause()
         campaignHub?.onPause()
         browserOverlay?.onHostPause()
+        boardGameOverlay?.onPause()
         try {
             val mp = bgVideoPlayer
             if (mp != null && mp.isPlaying) mp.pause()
@@ -1900,6 +1928,10 @@ class MainActivity : AppCompatActivity() {
 
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
+        if (boardGameOverlay?.isShowing == true) {
+            boardGameOverlay?.dispatchBackToWeb()
+            return
+        }
         if (campaignHub?.handleBack() == true) {
             return
         }
@@ -1923,6 +1955,7 @@ class MainActivity : AppCompatActivity() {
         flushSessionUsage()
         browserOverlay?.release()
         browserOverlay = null
+        boardGameOverlay?.release()
         momoTalk?.release()
         campaignHub?.release()
         musicWidget.release()
