@@ -188,6 +188,18 @@ jobs:
           name: HinaLauncher-debug-apk
           path: app/build/outputs/apk/debug/app-debug.apk
 
+      - name: Inspect GLFW and Display
+        run: |
+          JAR=app/src/main/assets/lwjgl3/lwjgl-glfw-classes.jar
+          echo "=== CallbackBridge ==="
+          javap -p -cp "$JAR" org.lwjgl.glfw.CallbackBridge
+          echo "=== Display fields ==="
+          javap -p -cp "$JAR" org.lwjgl.opengl.Display
+          echo "=== Display mode refs ==="
+          javap -c -p -cp "$JAR" org.lwjgl.opengl.Display | grep -n -E "Initial mode|mGLFWWindow|windowWidth|physicalWidth|getVideoMode|desktopDisplayMode|initial_mode" -C 6 | head -n 120 || true
+          echo "=== GLFW mutable static fields ==="
+          javap -p -cp "$JAR" org.lwjgl.glfw.GLFW | grep "static " | grep -v "final " || true
+
       - name: Upload Generated Keystore (One-Time Setup)
         if: env.GENERATED_KEYSTORE == 'true'
         uses: actions/upload-artifact@v4
