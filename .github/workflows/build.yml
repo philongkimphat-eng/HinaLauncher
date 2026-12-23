@@ -56,9 +56,16 @@ jobs:
           path: sqlite_jdbc_cache
           key: hina-sqlite-jdbc-3.15.1-arm64-v1
 
+      - name: Cache Maven LWJGL/JNA Downloads
+        uses: actions/cache@v4
+        with:
+          path: .cache/hina-maven
+          key: hina-maven-lwjgl-v1
+
       - name: Fetch Android ARM64 OpenJDK 8
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          HINA_MAVEN_CACHE: .cache/hina-maven
         run: python3 .github/scripts/fetch_jre8.py
 
       - name: Build or Restore Shaderc & SPIRV-Cross (ARM64)
