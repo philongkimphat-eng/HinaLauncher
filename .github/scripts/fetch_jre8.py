@@ -9,6 +9,8 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
+import urllib.error
 import urllib.request
 import zipfile
 
@@ -79,6 +81,14 @@ CORE_SYS_CLASSES = (
 OBJECT_METHODS = {"clone", "toString", "hashCode", "equals", "getClass", "notify", "notifyAll", "wait"}
 
 
+MAVEN_CACHE_DIR = os.environ.get("HINA_MAVEN_CACHE", ".cache/hina-maven")
+MAVEN_MIRRORS = [
+    m.strip().rstrip("/")
+    for m in os.environ.get("MAVEN_MIRRORS", "").split(",")
+    if m.strip()
+]
+
+
 def http_req(url):
     headers = {"User-Agent": "HinaLauncher-CI"}
     if "github.com" in url:
@@ -93,9 +103,55 @@ def api_json(url):
         return json.loads(r.read().decode("utf-8"))
 
 
-def download(url, dst):
-    with urllib.request.urlopen(http_req(url), timeout=120) as r, open(dst, "wb") as f:
-        shutil.copyfileobj(r, f)
+def download(url, dst, retries=3):
+    cache_path = None
+    urls = [url]
+    if "/maven2/" in url:
+        rel = url.split("/maven2/", 1)[1]
+        cache_path = os.path.join(MAVEN_CACHE_DIR, *rel.split("/"))
+        if os.path.isfile(cache_path) and os.path.getsize(cache_path) > 0:
+            shutil.copyfile(cache_path, dst)
+            print(f"[CACHE] {rel}")
+            return
+        for mirror in MAVEN_MIRRORS:
+            cand = f"{mirror}/{rel}"
+            if cand not in urls:
+                urls.append(cand)
+
+    last_err = None
+    tmp = dst + ".tmp"
+    for cur_url in urls:
+        for attempt in range(retries):
+            try:
+                with urllib.request.urlopen(http_req(cur_url), timeout=120) as r, open(tmp, "wb") as f:
+                    shutil.copyfileobj(r, f)
+                os.replace(tmp, dst)
+                if cache_path:
+                    os.makedirs(os.path.dirname(cache_path), exist_ok=True)
+                    shutil.copyfile(dst, cache_path)
+                return
+            except urllib.error.HTTPError as e:
+                last_err = e
+                if os.path.exists(tmp):
+                    os.remove(tmp)
+                if e.code in (429, 500, 502, 503, 504) and attempt < retries - 1:
+                    ra = e.headers.get("Retry-After", "") if e.headers else ""
+                    wait = min(int(ra), 20) if ra.isdigit() else min(2 ** (attempt + 1), 15)
+                    print(f"[WARN] HTTP {e.code} for {cur_url}, retrying in {wait}s...")
+                    time.sleep(wait)
+                    continue
+                break
+            except (urllib.error.URLError, TimeoutError, OSError) as e:
+                last_err = e
+                if os.path.exists(tmp):
+                    os.remove(tmp)
+                if attempt < retries - 1:
+                    wait = min(2 ** (attempt + 1), 12)
+                    print(f"[WARN] {e} for {cur_url}, retrying in {wait}s...")
+                    time.sleep(wait)
+                    continue
+                break
+    raise last_err
 
 
 def is_arm64_elf(path):
@@ -1126,6 +1182,7 @@ def ensure_aligned_lwjgl3():
     print("[WARN] Pojav LWJGL3 pair misaligned! Running PASS1/PASS2 (Android APKs) and PASS3 (LWJGLX-safe opengl patch)...")
     so_cands = []
     extra_33_jars = []
+    seen_extra_sha = set()
     seen_so_sha = {(file_sha1(cur_core), file_sha1(cur_gl))}
     audit_rows = []
 
@@ -1180,10 +1237,18 @@ def ensure_aligned_lwjgl3():
                             so_cands.append((label, dpath, cp, gp, len(sys_miss), so_fn, gl_syms))
                     for jm, jp in jar_files:
                         jv = get_jar_lwjgl_version(jp)
+                        if "merged-modules" in jm.lower():
+                            has_glcap = jar_has_entry(jp, "org/lwjgl/opengl/GLCapabilities.class")
+                            audit_rows.append(
+                                f"  INFO  extra jar candidate: {aname}:{jm} ver={jv} hasGLCap={has_glcap}"
+                            )
+                            if has_glcap and ((jv and jv[:2] == (3, 3)) or (jv is None and "/3.3." in jm.replace("\\", "/"))):
+                                jsha = file_sha1(jp)
+                                if jsha not in seen_extra_sha:
+                                    seen_extra_sha.add(jsha)
+                                    extra_33_jars.append((f"apk:{repo}/{aname}:{jm}", jp))
                         if not jv or jv[:2] != (3, 3):
                             continue
-                        if "merged-modules" in jm.lower() and not any(x[0].endswith(jm) for x in extra_33_jars):
-                            extra_33_jars.append((f"apk:{repo}/{aname}:{jm}", jp))
                         if not jar_has_pojav_glfw(jp):
                             continue
                         j_off, j_max = get_all_jar_glcap_offsets(jp)
@@ -1222,26 +1287,13 @@ def ensure_aligned_lwjgl3():
 
         # PASS3: LWJGLX-preserving pure-Java org/lwjgl/opengl patch (NEVER copy Maven .so!)
         targets = [("Pojav-current", None, cur_core, cur_gl, 0, cur_so_fn, cur_gl_syms)] + [c for c in so_cands if c[4] == 0]
-        overlay_cands = []
-        for ver in MAVEN_OPENGL_33_VERS:
-            mj = os.path.join(work, f"lwjgl-opengl-{ver}.jar")
-            url = f"https://repo1.maven.org/maven2/org/lwjgl/lwjgl-opengl/{ver}/lwjgl-opengl-{ver}.jar"
-            try:
-                download(url, mj)
-                moff, mmax = get_all_jar_glcap_offsets(mj)
-                overlay_cands.append((f"maven:{ver}", mj, moff, mmax))
-            except Exception as e:
-                audit_rows.append(f"  PASS3 maven {ver} download_fail={e}")
-        for x_lbl, x_path in extra_33_jars[:2]:
-            xoff, xmax = get_all_jar_glcap_offsets(x_path)
-            overlay_cands.append((x_lbl, x_path, xoff, xmax))
-
         modes = [("overlay", False)]
         if not gl_has_2222:
             modes.append(("glcap_only", True))
 
-        for mode_name, only_glcap in modes:
-            for src_lbl, src_jar_p, moff, mmax in overlay_cands:
+        def try_overlay(src_lbl, src_jar_p):
+            moff, mmax = get_all_jar_glcap_offsets(src_jar_p)
+            for mode_name, only_glcap in modes:
                 for label, dpath, cp, gp, _, so_fn, gl_syms in targets:
                     ev = evaluate_glcap_full(moff, mmax, so_fn)
                     if not ev["ok"]:
@@ -1273,7 +1325,27 @@ def ensure_aligned_lwjgl3():
                         )
                         if not (v_ev["ok"] and v_ok and not v_new_miss):
                             sys.exit(1)
-                        return
+                        return True
+            return False
+
+        # Ưu tiên jar 3.3.x sẵn trong APK (không gọi Maven)
+        for x_lbl, x_path in extra_33_jars:
+            if try_overlay(x_lbl, x_path):
+                return
+
+        # Nếu vẫn chưa khớp mới tải Maven từng bản một, có nghỉ giữa các request
+        for i, ver in enumerate(MAVEN_OPENGL_CANDIDATES):
+            if i > 0:
+                time.sleep(1.5)
+            mj = os.path.join(work, f"lwjgl-opengl-{ver}.jar")
+            url = MAVEN_LWJGL_OPENGL_URL.format(ver=ver)
+            try:
+                download(url, mj)
+            except Exception as e:
+                audit_rows.append(f"  PASS3 maven {ver} download_fail={e}")
+                continue
+            if try_overlay(f"maven:{ver}", mj):
+                return
 
         print("[INFO] LWJGL3 alignment audit:")
         for row in audit_rows:
