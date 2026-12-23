@@ -2127,7 +2127,7 @@ $keys
                 try {
                     callGeminiAutoFill(apiKey, model, prompt, useSearch = true) to true
                 } catch (e: HttpStatusException) {
-                    if (e.code == 400 || e.code == 404 || e.code == 422 || e.code == 501) {
+                    if (e.code == 400 || e.code == 404 || e.code == 422 || e.code == 429 || e.code == 501) {
                         callGeminiAutoFill(apiKey, model, prompt, useSearch = false) to false
                     } else {
                         throw e
