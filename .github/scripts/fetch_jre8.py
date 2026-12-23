@@ -2839,6 +2839,331 @@ public final class HinaOpsuTrap {
         }
     }
 
+    private static java.lang.reflect.Method mGlBindTextureFbo;
+    private static java.lang.reflect.Method mGlViewport;
+    private static java.lang.reflect.Method mGlBindRenderbufferEXT;
+    private static java.lang.reflect.Method mGlRenderbufferStorageEXT;
+    private static java.lang.reflect.Method mGlFramebufferRenderbufferEXT;
+    private static java.lang.reflect.Method mGlFramebufferTexture2DEXT;
+    private static boolean fboHookInitDone = false;
+    private static boolean inFboFix = false;
+    private static int fboTexLogCount = 0;
+    private static int fboRboLogCount = 0;
+    private static int fboAttachLogCount = 0;
+    private static int fboVpLogCount = 0;
+    private static int fboFixAttempts = 0;
+    private static final java.util.HashMap<Integer, int[]> texInfoMap = new java.util.HashMap<Integer, int[]>();
+    private static final java.util.HashMap<Integer, int[]> rboInfoMap = new java.util.HashMap<Integer, int[]>();
+
+    private static void initFboHooks() {
+        if (fboHookInitDone) return;
+        fboHookInitDone = true;
+        initClearDiag();
+        try {
+            Class<?> gl = Class.forName("org.lwjgl.opengl.GL11");
+            mGlBindTextureFbo = gl.getMethod("glBindTexture", int.class, int.class);
+            mGlTexImage2D = gl.getMethod("glTexImage2D", int.class, int.class, int.class, int.class,
+                int.class, int.class, int.class, int.class, java.nio.ByteBuffer.class);
+            mGlViewport = gl.getMethod("glViewport", int.class, int.class, int.class, int.class);
+        } catch (Throwable t) {
+            trapLog("[FBO-HOOK] GL11 init ERR: " + t);
+        }
+        try {
+            Class<?> ext = Class.forName("org.lwjgl.opengl.EXTFramebufferObject");
+            mGlBindRenderbufferEXT = ext.getMethod("glBindRenderbufferEXT", int.class, int.class);
+            mGlRenderbufferStorageEXT = ext.getMethod("glRenderbufferStorageEXT", int.class, int.class, int.class, int.class);
+            mGlFramebufferRenderbufferEXT = ext.getMethod("glFramebufferRenderbufferEXT", int.class, int.class, int.class, int.class);
+            mGlFramebufferTexture2DEXT = ext.getMethod("glFramebufferTexture2DEXT", int.class, int.class, int.class, int.class, int.class);
+        } catch (Throwable t) {
+            trapLog("[FBO-HOOK] EXT init ERR: " + t);
+        }
+    }
+
+    private static void drainGlError() {
+        try {
+            if (mGlGetError != null) {
+                for (int i = 0; i < 4; i++) {
+                    if (((Integer) mGlGetError.invoke(null)).intValue() == 0) break;
+                }
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    public static void glViewport(int x, int y, int w, int h) {
+        initFboHooks();
+        if (fboVpLogCount < 16 || w <= 0 || h <= 0) {
+            fboVpLogCount++;
+            int fbo = -1;
+            try { if (mGlGetInteger != null) fbo = ((Integer) mGlGetInteger.invoke(null, 0x8CA6)).intValue(); } catch (Throwable ignored) {}
+            trapLog("[FBO-VP #" + fboVpLogCount + "] fbo=" + fbo + " (" + x + "," + y + "," + w + "," + h + ")");
+        }
+        try {
+            if (mGlViewport != null) mGlViewport.invoke(null, x, y, w, h);
+        } catch (Throwable t) {
+            trapLog("[FBO-VP] invoke ERR: " + t);
+        }
+    }
+
+    public static void glTexImage2D(int target, int level, int ifmt, int w, int h, int border, int fmt, int type, java.nio.ByteBuffer pixels) {
+        initFboHooks();
+        int tex = -1;
+        int fbo = -1;
+        try {
+            if (mGlGetInteger != null) {
+                tex = ((Integer) mGlGetInteger.invoke(null, 0x8069)).intValue();
+                fbo = ((Integer) mGlGetInteger.invoke(null, 0x8CA6)).intValue();
+            }
+        } catch (Throwable ignored) {}
+        if (tex > 0 && texInfoMap.size() < 512) {
+            texInfoMap.put(Integer.valueOf(tex), new int[]{ifmt, w, h, fmt, type});
+        }
+        drainGlError();
+        try {
+            if (mGlTexImage2D != null) mGlTexImage2D.invoke(null, target, level, ifmt, w, h, border, fmt, type, pixels);
+        } catch (Throwable t) {
+            trapLog("[FBO-TEX2D] invoke ERR: " + t);
+        }
+        int err = -1;
+        try { if (mGlGetError != null) err = ((Integer) mGlGetError.invoke(null)).intValue(); } catch (Throwable ignored) {}
+        if (fboTexLogCount < 16 || fbo > 0 || w <= 0 || h <= 0 || err != 0 || ifmt != 0x1908) {
+            fboTexLogCount++;
+            trapLog("[FBO-TEX2D #" + fboTexLogCount + "] fbo=" + fbo + " tex=" + tex
+                + " tgt=0x" + Integer.toHexString(target) + " lvl=" + level
+                + " ifmt=0x" + Integer.toHexString(ifmt) + " " + w + "x" + h
+                + " fmt=0x" + Integer.toHexString(fmt) + " type=0x" + Integer.toHexString(type)
+                + " nullPx=" + (pixels == null) + " err=0x" + Integer.toHexString(err));
+        }
+    }
+
+    public static void glRenderbufferStorageEXT(int target, int ifmt, int w, int h) {
+        initFboHooks();
+        int rbo = -1;
+        int fbo = -1;
+        try {
+            if (mGlGetInteger != null) {
+                rbo = ((Integer) mGlGetInteger.invoke(null, 0x8CA7)).intValue();
+                fbo = ((Integer) mGlGetInteger.invoke(null, 0x8CA6)).intValue();
+            }
+        } catch (Throwable ignored) {}
+        if (rbo > 0 && rboInfoMap.size() < 128) {
+            rboInfoMap.put(Integer.valueOf(rbo), new int[]{ifmt, w, h});
+        }
+        drainGlError();
+        try {
+            if (mGlRenderbufferStorageEXT != null) mGlRenderbufferStorageEXT.invoke(null, target, ifmt, w, h);
+        } catch (Throwable t) {
+            trapLog("[FBO-RBO] invoke ERR: " + t);
+        }
+        int err = -1;
+        try { if (mGlGetError != null) err = ((Integer) mGlGetError.invoke(null)).intValue(); } catch (Throwable ignored) {}
+        if (fboRboLogCount < 16 || err != 0) {
+            fboRboLogCount++;
+            trapLog("[FBO-RBO #" + fboRboLogCount + "] fbo=" + fbo + " rbo=" + rbo
+                + " tgt=0x" + Integer.toHexString(target)
+                + " ifmt=0x" + Integer.toHexString(ifmt) + " " + w + "x" + h
+                + " err=0x" + Integer.toHexString(err));
+        }
+    }
+
+    private static void checkAndTryFixFbo(String from, int fbTarget) {
+        if (inFboFix || mCheckFboStatus == null) return;
+        int fbo = -1;
+        try { if (mGlGetInteger != null) fbo = ((Integer) mGlGetInteger.invoke(null, 0x8CA6)).intValue(); } catch (Throwable ignored) {}
+        if (fbo <= 0) return;
+        int st = -1;
+        try { st = ((Integer) mCheckFboStatus.invoke(null, fbTarget)).intValue(); } catch (Throwable ignored) {}
+
+        int colType = 0, colTex = 0, depType = 0, depRbo = 0;
+        try {
+            if (mGetFboAttachParam != null) {
+                colType = ((Integer) mGetFboAttachParam.invoke(null, fbTarget, 0x8CE0, 0x8CD0)).intValue();
+                if (colType == 0x1702) colTex = ((Integer) mGetFboAttachParam.invoke(null, fbTarget, 0x8CE0, 0x8CD1)).intValue();
+                depType = ((Integer) mGetFboAttachParam.invoke(null, fbTarget, 0x8D00, 0x8CD0)).intValue();
+                if (depType == 0x8D41) depRbo = ((Integer) mGetFboAttachParam.invoke(null, fbTarget, 0x8D00, 0x8CD1)).intValue();
+            }
+        } catch (Throwable ignored) {}
+
+        if (fboAttachLogCount < 24) {
+            fboAttachLogCount++;
+            int[] ci = colTex > 0 ? texInfoMap.get(Integer.valueOf(colTex)) : null;
+            int[] di = depRbo > 0 ? rboInfoMap.get(Integer.valueOf(depRbo)) : null;
+            String cStr = ci != null ? ("0x" + Integer.toHexString(ci[0]) + ":" + ci[1] + "x" + ci[2]) : "?";
+            String dStr = di != null ? ("0x" + Integer.toHexString(di[0]) + ":" + di[1] + "x" + di[2]) : "?";
+            trapLog("[FBO-ATT #" + fboAttachLogCount + "] " + from + " fbo=" + fbo
+                + " st=0x" + Integer.toHexString(st)
+                + " col0=" + Integer.toHexString(colType) + ":" + colTex + "(" + cStr + ")"
+                + " dep=" + Integer.toHexString(depType) + ":" + depRbo + "(" + dStr + ")");
+        }
+
+        if (st == 0x8CD5 || colTex <= 0 || depRbo <= 0 || fboFixAttempts >= 8) return;
+        inFboFix = true;
+        fboFixAttempts++;
+        try {
+            int[] di = rboInfoMap.get(Integer.valueOf(depRbo));
+            if (di != null && di[1] > 0 && di[2] > 0 && mGlBindRenderbufferEXT != null && mGlRenderbufferStorageEXT != null) {
+                int prevRbo = ((Integer) mGlGetInteger.invoke(null, 0x8CA7)).intValue();
+                drainGlError();
+                mGlBindRenderbufferEXT.invoke(null, 0x8D41, depRbo);
+                mGlRenderbufferStorageEXT.invoke(null, 0x8D41, 0x81A5, di[1], di[2]);
+                int err1 = mGlGetError != null ? ((Integer) mGlGetError.invoke(null)).intValue() : -1;
+                int st1 = ((Integer) mCheckFboStatus.invoke(null, fbTarget)).intValue();
+                mGlBindRenderbufferEXT.invoke(null, 0x8D41, prevRbo);
+                trapLog("[FBO-FIX-TRY] fbo=" + fbo + " depRbo=" + depRbo + " DEPTH16 " + di[1] + "x" + di[2]
+                    + " err=0x" + Integer.toHexString(err1) + " st=0x" + Integer.toHexString(st1));
+                st = st1;
+                if (st == 0x8CD5) return;
+            }
+            int[] ci = texInfoMap.get(Integer.valueOf(colTex));
+            if (ci != null && ci[1] > 0 && ci[2] > 0 && ci[0] != 0x1908 && mGlBindTextureFbo != null && mGlTexImage2D != null) {
+                int prevTex = ((Integer) mGlGetInteger.invoke(null, 0x8069)).intValue();
+                drainGlError();
+                mGlBindTextureFbo.invoke(null, 0x0DE1, colTex);
+                mGlTexImage2D.invoke(null, 0x0DE1, 0, 0x1908, ci[1], ci[2], 0, 0x1908, 0x1401, null);
+                int err2 = mGlGetError != null ? ((Integer) mGlGetError.invoke(null)).intValue() : -1;
+                int st2 = ((Integer) mCheckFboStatus.invoke(null, fbTarget)).intValue();
+                mGlBindTextureFbo.invoke(null, 0x0DE1, prevTex);
+                trapLog("[FBO-FIX-TRY] fbo=" + fbo + " colTex=" + colTex + " RGBA " + ci[1] + "x" + ci[2]
+                    + " err=0x" + Integer.toHexString(err2) + " st=0x" + Integer.toHexString(st2));
+                st = st2;
+                if (st == 0x8CD5) return;
+            }
+            if (mGlFramebufferRenderbufferEXT != null) {
+                mGlFramebufferRenderbufferEXT.invoke(null, fbTarget, 0x8D00, 0x8D41, 0);
+                int stNoDep = ((Integer) mCheckFboStatus.invoke(null, fbTarget)).intValue();
+                trapLog("[FBO-FIX-PROBE] fbo=" + fbo + " withoutDepth st=0x" + Integer.toHexString(stNoDep));
+                if (stNoDep != 0x8CD5) {
+                    mGlFramebufferRenderbufferEXT.invoke(null, fbTarget, 0x8D00, 0x8D41, depRbo);
+                }
+            }
+        } catch (Throwable t) {
+            trapLog("[FBO-FIX] ERR: " + t);
+        } finally {
+            inFboFix = false;
+        }
+    }
+
+    public static void glFramebufferRenderbufferEXT(int target, int attachment, int rbTarget, int rbo) {
+        initFboHooks();
+        try {
+            if (mGlFramebufferRenderbufferEXT != null) mGlFramebufferRenderbufferEXT.invoke(null, target, attachment, rbTarget, rbo);
+        } catch (Throwable t) {
+            trapLog("[FBO-ATT] fbRbo invoke ERR: " + t);
+        }
+        checkAndTryFixFbo("fbRbo(att=0x" + Integer.toHexString(attachment) + ",rbo=" + rbo + ")", target);
+    }
+
+    public static void glFramebufferTexture2DEXT(int target, int attachment, int texTarget, int tex, int level) {
+        initFboHooks();
+        try {
+            if (mGlFramebufferTexture2DEXT != null) mGlFramebufferTexture2DEXT.invoke(null, target, attachment, texTarget, tex, level);
+        } catch (Throwable t) {
+            trapLog("[FBO-ATT] fbTex invoke ERR: " + t);
+        }
+        checkAndTryFixFbo("fbTex(att=0x" + Integer.toHexString(attachment) + ",tex=" + tex + ")", target);
+    }
+
+    private static int alGenBufLogCount = 0;
+    private static int alKillLogCount = 0;
+
+    private static long getCurAlcCtx() {
+        try {
+            Class<?> alc10 = Class.forName("org.lwjgl.openal.ALC10");
+            return ((Long) alc10.getMethod("alcGetCurrentContext").invoke(null)).longValue();
+        } catch (Throwable ignored) {
+            return -1L;
+        }
+    }
+
+    private static String dumpCallerStack(int maxFrames) {
+        StackTraceElement[] st = Thread.currentThread().getStackTrace();
+        StringBuilder sb = new StringBuilder();
+        for (int i = 2; i < st.length && i < maxFrames + 2; i++) {
+            sb.append("\n  at ").append(st[i]);
+        }
+        return sb.toString();
+    }
+
+    public static void alDestroyTrap() {
+        long before = getCurAlcCtx();
+        trapLog("[AL-KILL] AL.destroy() thread=" + Thread.currentThread().getName()
+            + " ctxBefore=0x" + Long.toHexString(before) + dumpCallerStack(16));
+        try {
+            Class.forName("org.lwjgl.openal.AL").getMethod("destroy").invoke(null);
+        } catch (Throwable t) {
+            trapLog("[AL-KILL] AL.destroy ERR: " + t);
+        }
+        trapLog("[AL-KILL] AL.destroy() done ctxAfter=0x" + Long.toHexString(getCurAlcCtx()));
+    }
+
+    public static boolean alcMakeContextCurrent(long context) {
+        long before = getCurAlcCtx();
+        if (context == 0L || alKillLogCount < 10) {
+            alKillLogCount++;
+            trapLog("[AL-KILL] alcMakeContextCurrent(0x" + Long.toHexString(context)
+                + ") thread=" + Thread.currentThread().getName()
+                + " ctxBefore=0x" + Long.toHexString(before) + dumpCallerStack(14));
+        }
+        try {
+            Class<?> alc10 = Class.forName("org.lwjgl.openal.ALC10");
+            return ((Boolean) alc10.getMethod("alcMakeContextCurrent", long.class).invoke(null, context)).booleanValue();
+        } catch (Throwable t) {
+            trapLog("[AL-KILL] alcMakeContextCurrent ERR: " + t);
+            return false;
+        }
+    }
+
+    public static void alcDestroyContext(long context) {
+        long before = getCurAlcCtx();
+        trapLog("[AL-KILL] alcDestroyContext(0x" + Long.toHexString(context)
+            + ") thread=" + Thread.currentThread().getName()
+            + " ctxBefore=0x" + Long.toHexString(before) + dumpCallerStack(16));
+        try {
+            Class<?> alc10 = Class.forName("org.lwjgl.openal.ALC10");
+            alc10.getMethod("alcDestroyContext", long.class).invoke(null, context);
+        } catch (Throwable t) {
+            trapLog("[AL-KILL] alcDestroyContext ERR: " + t);
+        }
+    }
+
+    public static boolean alcCloseDevice(long device) {
+        long before = getCurAlcCtx();
+        trapLog("[AL-KILL] alcCloseDevice(0x" + Long.toHexString(device)
+            + ") thread=" + Thread.currentThread().getName()
+            + " ctxBefore=0x" + Long.toHexString(before) + dumpCallerStack(16));
+        try {
+            Class<?> alc10 = Class.forName("org.lwjgl.openal.ALC10");
+            return ((Boolean) alc10.getMethod("alcCloseDevice", long.class).invoke(null, device)).booleanValue();
+        } catch (Throwable t) {
+            trapLog("[AL-KILL] alcCloseDevice ERR: " + t);
+            return false;
+        }
+    }
+
+    public static void alGenBuffers(java.nio.IntBuffer buffers) {
+        long ctx = getCurAlcCtx();
+        int pos = buffers != null ? buffers.position() : -1;
+        int rem = buffers != null ? buffers.remaining() : -1;
+        try {
+            Class<?> al10 = Class.forName("org.lwjgl.openal.AL10");
+            al10.getMethod("alGenBuffers", java.nio.IntBuffer.class).invoke(null, buffers);
+        } catch (Throwable t) {
+            trapLog("[AL-GENBUF] invoke ERR: " + t);
+        }
+        int firstId = (buffers != null && pos >= 0 && rem > 0) ? buffers.get(pos) : -1;
+        int err = -1;
+        try {
+            Class<?> al10 = Class.forName("org.lwjgl.openal.AL10");
+            err = ((Integer) al10.getMethod("alGetError").invoke(null)).intValue();
+        } catch (Throwable ignored) {}
+        if (alGenBufLogCount < 8 || ctx <= 0L || firstId <= 0 || err != 0) {
+            alGenBufLogCount++;
+            String extra = (ctx <= 0L || firstId <= 0 || err != 0) ? dumpCallerStack(12) : "";
+            trapLog("[AL-GENBUF #" + alGenBufLogCount + "] thread=" + Thread.currentThread().getName()
+                + " ctx=0x" + Long.toHexString(ctx) + " rem=" + rem
+                + " firstId=" + firstId + " err=0x" + Integer.toHexString(err) + extra);
+        }
+    }
+
     private static boolean oaspMetaLogged = false;
     private static int lastProbeAlErr = 0;
 
