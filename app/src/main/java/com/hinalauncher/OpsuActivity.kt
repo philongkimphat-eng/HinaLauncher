@@ -695,6 +695,17 @@ class OpsuActivity : AppCompatActivity(), SurfaceHolder.Callback {
             return
         }
         try {
+            val supported = listOf(
+                800 to 600, 1024 to 600, 1024 to 768, 1280 to 720, 1280 to 800,
+                1280 to 960, 1280 to 1024, 1366 to 768, 1440 to 900, 1600 to 900,
+                1600 to 1200, 1680 to 1050, 1920 to 1080, 1920 to 1200,
+                2560 to 1440, 2560 to 1600, 3840 to 2160
+            )
+            val (cfgW, cfgH) = supported
+                .filter { it.first <= w && it.second <= h }
+                .maxByOrNull { it.first * it.second } ?: (800 to 600)
+            val fs = false // đổi thành true nếu muốn thử Fullscreen 1536x720
+
             val lines = cfgFile.readLines(Charsets.UTF_8).toMutableList()
             var foundRes = false
             var foundFs = false
@@ -703,17 +714,17 @@ class OpsuActivity : AppCompatActivity(), SurfaceHolder.Callback {
                 val t = lines[i].trim()
                 if (t.startsWith("ScreenResolution", ignoreCase = true) && t.contains('=')) {
                     oldRes = t
-                    lines[i] = "ScreenResolution = ${w}x${h}"
+                    lines[i] = "ScreenResolution = ${cfgW}x${cfgH}"
                     foundRes = true
                 } else if (t.startsWith("Fullscreen", ignoreCase = true) && t.contains('=')) {
-                    lines[i] = "Fullscreen = false"
+                    lines[i] = "Fullscreen = $fs"
                     foundFs = true
                 }
             }
-            if (!foundRes) lines.add("ScreenResolution = ${w}x${h}")
-            if (!foundFs) lines.add("Fullscreen = false")
+            if (!foundRes) lines.add("ScreenResolution = ${cfgW}x${cfgH}")
+            if (!foundFs) lines.add("Fullscreen = $fs")
             cfgFile.writeText(lines.joinToString("\n") + "\n", Charsets.UTF_8)
-            appendLog("[OPSU-CFG] Đã đồng bộ $oldRes -> ScreenResolution = ${w}x${h}, Fullscreen = false")
+            appendLog("[OPSU-CFG] Đã đồng bộ $oldRes -> ScreenResolution = ${cfgW}x${cfgH}, Fullscreen = $fs")
         } catch (e: Exception) {
             appendLog("[OPSU-CFG] Lỗi cập nhật .opsu.cfg: ${e.message}")
         }
