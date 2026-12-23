@@ -30,7 +30,7 @@ TOKEN = os.environ.get("GITHUB_TOKEN", "")
 APK_REPOS = [
     "PojavLauncherTeam/PojavLauncher",
     "FCL-Team/FoldCraftLauncher",
-    "MovTery/ZalithLauncher",
+    "MovTery/ZalithLauncher2",
 ]
 LWJGL_ALIGN_REPOS = [
     "MojoLauncher/MojoLauncher",
@@ -41,7 +41,7 @@ MODERN_EXTRA_REPOS = [
     "MobileGL-Dev/MobileGlues-release",
     "MovTery/ZalithLauncher2",
     "MojoLauncher/MojoLauncher",
-    "MovTery/ZalithLauncher",
+    "MovTery/ZalithLauncher2",
     "FCL-Team/FoldCraftLauncher",
 ]
 KEEP_SO = (
@@ -377,6 +377,8 @@ def generate_bridge_c(jar_paths):
     field_to_sym = {}
     sym_arity = {}
     wired = []
+    unwired_jni = []
+    unwired_c = []
 
     for jar_path in jar_paths:
         with zipfile.ZipFile(jar_path) as zf:
@@ -420,6 +422,8 @@ def generate_bridge_c(jar_paths):
                 body = wire_jni_body(nm, arg_types, ret_desc, def_body)
                 if body != def_body:
                     wired.append(f"JNI:{nm}")
+                else:
+                    unwired_jni.append(f"{nm}{desc}")
                 c_args = ["JNIEnv *env", "jclass cls" if is_stat else "jobject thiz"]
                 for ai, at in enumerate(arg_types):
                     c_args.append(f"{at} a{ai}")
@@ -530,6 +534,7 @@ def generate_bridge_c(jar_paths):
             wired.append(f"C:{sym}")
             lines.append(f'__attribute__((visibility("default"))) int {sym}(const char **pdesc) {{ return hina_get_error(pdesc); }}')
         else:
+            unwired_c.append(sym)
             rv = 0 if ("close" in low or "error" in low or "getkey" in low or "getmousebutton" in low or "iconify" in low) else 1
             lines.append(f'__attribute__((visibility("default"))) intptr_t {sym}(void) {{ return {rv}; }}')
 
@@ -537,6 +542,8 @@ def generate_bridge_c(jar_paths):
     with open(GEN_BRIDGE, "w", encoding="utf-8") as f:
         f.write("\n".join(lines) + "\n")
     print(f"[OK] Generated {GEN_BRIDGE} ({len(seen_jni)} JNI, {len(extra_syms)} C, wired={wired})")
+    print(f"[INFO] Unwired JNI ({len(unwired_jni)}): {unwired_jni}")
+    print(f"[INFO] Unwired C ({len(unwired_c)}): {unwired_c}")
 
 
 def list_defined_jni_symbols(so_path):
@@ -1052,6 +1059,49 @@ def patch_jar_opengl_classes(src_jar, overlay_jar, dst_jar, only_glcap=False):
                     written.add(n)
                     replaced_set.add(n[:-6])
     return replaced_set
+
+
+def collect_apk_lwjgl(apk_path, work, tag):
+    base_dir = os.path.join(work, tag)
+    jars_dir = os.path.join(base_dir, "jars")
+    os.makedirs(jars_dir, exist_ok=True)
+    so_groups = {}
+    jar_files = []
+    hints = []
+    valid_sos = []
+    with zipfile.ZipFile(apk_path) as zf:
+        for idx, info in enumerate(zf.infolist()):
+            if info.is_dir():
+                continue
+            n = info.filename
+            low = n.lower()
+            base = os.path.basename(n)
+            base_low = base.lower()
+            if any(b in low for b in ("x86", "armeabi", "arm32", "mips")):
+                continue
+            if base_low.startswith("liblwjgl") and base_low.endswith(".so"):
+                dk = os.path.dirname(n) or "."
+                so_groups.setdefault(dk, []).append((n, base))
+            elif "lwjgl" in low and base_low.endswith(".jar"):
+                out_jar = os.path.join(jars_dir, f"{idx}_{base}")
+                with zf.open(n) as src, open(out_jar, "wb") as dst:
+                    shutil.copyfileobj(src, dst)
+                jar_files.append((n, out_jar))
+            elif ("lwjgl" in low or base_low.endswith((".zip", ".tar.xz"))) and len(hints) < 12:
+                hints.append(n)
+        for dk, items in sorted(so_groups.items()):
+            safe = re.sub(r"[^A-Za-z0-9_.-]+", "_", dk)
+            dpath = os.path.join(base_dir, "so_" + safe)
+            os.makedirs(dpath, exist_ok=True)
+            for member, base in items:
+                out_so = os.path.join(dpath, base)
+                with zf.open(member) as src, open(out_so, "wb") as dst:
+                    shutil.copyfileobj(src, dst)
+            cp = os.path.join(dpath, "liblwjgl.so")
+            gp = os.path.join(dpath, "liblwjgl_opengl.so")
+            if os.path.exists(cp) and os.path.exists(gp) and is_arm64_elf(cp) and is_arm64_elf(gp):
+                valid_sos.append((dk, dpath, cp, gp))
+    return valid_sos, jar_files, hints
 
 
 def ensure_aligned_lwjgl3():
