@@ -999,7 +999,9 @@ class OpsuActivity : AppCompatActivity(), SurfaceHolder.Callback {
                         if (shaderLogs.size < 40) shaderLogs.add("[JAR-1D-CALL] $entryName -> $sig")
                     }
 
-                    if (enableGl1DFix && entryName.startsWith("itdelatrisu/opsu/render/") && GL1D_REDIRECTS.contains(sig)) {
+                    val redirectGl1D = entryName.startsWith("itdelatrisu/opsu/render/") && GL1D_REDIRECTS.contains(sig)
+                    val redirectScissor = (sig == "org/lwjgl/opengl/GL11.glScissor(IIII)V")
+                    if (enableGl1DFix && (redirectGl1D || redirectScissor)) {
                         if (trapClassIdx < 0) {
                             val trapNameBytes = "com/hinalauncher/HinaOpsuTrap".toByteArray(Charsets.UTF_8)
                             if (nextIdx + 2 <= 65535) {
@@ -1019,7 +1021,10 @@ class OpsuActivity : AppCompatActivity(), SurfaceHolder.Callback {
                             buf[entryOff + 1] = ((trapClassIdx ushr 8) and 0xFF).toByte()
                             buf[entryOff + 2] = (trapClassIdx and 0xFF).toByte()
                             gl1dPatchedCount++
-                            if (shaderLogs.size < 40) shaderLogs.add("[JAR-1D-FIX] $entryName -> HinaOpsuTrap.$mName$mDesc")
+                            if (shaderLogs.size < 40) {
+                                val tag = if (redirectScissor) "JAR-SCIS-FIX" else "JAR-1D-FIX"
+                                shaderLogs.add("[$tag] $entryName -> HinaOpsuTrap.$mName$mDesc")
+                            }
                             continue
                         }
                     }
@@ -1084,7 +1089,7 @@ class OpsuActivity : AppCompatActivity(), SurfaceHolder.Callback {
         val outJar = File(cacheDir, "opsu_runtime.jar")
         val stampFile = File(cacheDir, "opsu_runtime.stamp")
         val lwjglSig = lwjglJars.joinToString(",") { "${it.name}:${it.length()}" }
-        val stamp = "${srcJar.length()}|${srcJar.lastModified()}|${nativeDir.absolutePath}|${lwjglSo.length()}|${openalSo?.length() ?: 0}|$lwjglSig|cpv3|gl1d=${if (enableGl1DFix) 1 else 0}"
+        val stamp = "${srcJar.length()}|${srcJar.lastModified()}|${nativeDir.absolutePath}|${lwjglSo.length()}|${openalSo?.length() ?: 0}|$lwjglSig|cpv4|gl1d=${if (enableGl1DFix) 1 else 0}"
 
         if (outJar.exists() && stampFile.exists() && runCatching { stampFile.readText() }.getOrNull() == stamp) {
             appendLog("[JAR-PATCH] Dùng cache opsu_runtime.jar (${outJar.length()} B)")
