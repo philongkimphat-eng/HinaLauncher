@@ -64,24 +64,6 @@
   }
 
   // ────────── GAME REGISTRY (HOP DONG CHUNG CHO MOI TRO CO) ──────────
-  /*
-    Mot game plugin dang ky qua registerGame({
-      id: 'caro',
-      name: 'Cờ Caro',
-      subtitle: '15x15 • 5 quân',
-      createEngine: () => ({
-        reset(opts) {},             // khoi tao van moi
-        getState() {},              // tra ve JSON-serializable snapshot (FEN / mang ban co)
-        loadState(state) {},        // khoi phuc tu snapshot
-        getTurn() {},               // 0 (ben di truoc) | 1 (ben di sau)
-        isFinished() {},            // true | false
-        getResult() {},             // { winner: 0|1|null, draw: bool, reason: string } | null
-        applyMove(move) {},         // tra ve { ok: true } hoac { ok: false, reason }
-        undo() {},                  // (tuy chon, cho offline) tra ve true/false
-        computeAiMove(level) {}     // tra ve move hop le hoac null (level: 'easy'|'medium'|'hard')
-      })
-    })
-  */
   const registry = new Map();
 
   function registerGame(spec) {
@@ -126,9 +108,10 @@
       this.gameOpts = {};
       this.seq = 0;
       this.netStatus = 'idle';
-      this.endOverride = null;  // { winner, draw, reason } khi dau hang
+      this.endOverride = null;  // { winner, draw, reason }
       this.myRematch = false;
       this.oppRematch = false;
+      this.drawOfferBy = -1;    // -1 = khong co, 0|1 = ghe vua cau hoa
       this.lastOpponentSeen = 0;
       this.chatLog = [];
 
@@ -150,7 +133,7 @@
       const seatNames = this.mode === 'online'
         ? (this.role === 'host'
             ? (this.mySeat === 0 ? [this.hostName, this.guestName] : [this.guestName, this.hostName])
-            : (this.mySeat === 1 ? [this.hostName, this.guestName] : [this.guestName, this.hostName]))
+            : (this.mySeat === 0 ? [this.guestName, this.hostName] : [this.hostName, this.guestName]))
         : (this.mode === 'ai'
             ? (this.mySeat === 0 ? [this.playerName, 'Máy (' + this.aiLevel + ')'] : ['Máy (' + this.aiLevel + ')', this.playerName])
             : ['Người 1', 'Người 2']);
@@ -170,6 +153,7 @@
         result: result,
         myRematch: this.myRematch,
         oppRematch: this.oppRematch,
+        drawOfferBy: this.drawOfferBy,
         opponentOnline: this.mode !== 'online' || (Date.now() - this.lastOpponentSeen < 22000),
         state: this.engine ? this.engine.getState() : null,
         chatLog: this.chatLog.slice(-40)
@@ -184,6 +168,12 @@
       this.onEvent(type, data || {});
     }
 
+    _isOpponent(fromId) {
+      if (this.role === 'host') return Boolean(this.guestId) && fromId === this.guestId;
+      if (this.role === 'guest') return Boolean(this.hostId) && fromId === this.hostId;
+      return false;
+    }
+
     _bindAdapter(adapter) {
       this._teardownNet();
       this.adapter = adapter;
@@ -194,7 +184,7 @@
       };
       adapter.onMessage = (env) => this._handleEnvelope(env);
       adapter.onReconnect = () => {
-        if (this.mode === 'online' && this.role === 'guest' && this.phase === 'playing') {
+        if (this.mode === 'online' && this.role === 'guest' && (this.phase === 'playing' || this.phase === 'finished')) {
           this._send('sync_req', {});
         } else if (this.mode === 'online' && this.role === 'guest' && this.phase === 'joining') {
           this._send('join', {});
@@ -237,6 +227,7 @@
       this.endOverride = null;
       this.myRematch = false;
       this.oppRematch = false;
+      this.drawOfferBy = -1;
       this.chatLog = [];
 
       this._notify();
@@ -271,6 +262,7 @@
       this.endOverride = null;
       this.myRematch = false;
       this.oppRematch = false;
+      this.drawOfferBy = -1;
       this.chatLog = [];
 
       const adapter = this.adapterFactory();
@@ -306,6 +298,7 @@
       this.endOverride = null;
       this.myRematch = false;
       this.oppRematch = false;
+      this.drawOfferBy = -1;
       this.chatLog = [];
 
       const adapter = this.adapterFactory();
@@ -344,6 +337,7 @@
       if (!res || !res.ok) return res || { ok: false, reason: 'Nuoc di khong hop le' };
 
       this.seq++;
+      this.drawOfferBy = -1; // Đi nước mới tự động hủy lời cầu hòa đang treo
       if (this.engine.isFinished()) {
         this.phase = 'finished';
       }
@@ -371,6 +365,7 @@
         if (!this.engine.undo()) return false;
       }
       this.endOverride = null;
+      this.drawOfferBy = -1;
       this.phase = this.engine.isFinished() ? 'finished' : 'playing';
       this.seq = Math.max(0, this.seq - 1);
       this._notify();
@@ -382,9 +377,54 @@
       const loser = this.mode === 'local_2p' ? this.engine.getTurn() : this.mySeat;
       this.endOverride = { winner: 1 - loser, draw: false, reason: 'resign' };
       this.phase = 'finished';
+      this.drawOfferBy = -1;
       this._clearAiTimer();
       if (this.mode === 'online') {
         this._send('resign', { seat: this.mySeat });
+      }
+      this._notify();
+    }
+
+    offerDraw() {
+      if (this.phase !== 'playing' || this.mode !== 'online') return;
+      if (this.mySeat < 0 || this.drawOfferBy !== -1) return;
+      this.drawOfferBy = this.mySeat;
+      this._send('draw_offer', { seat: this.mySeat, seq: this.seq });
+      this._notify();
+    }
+
+    respondDraw(accept) {
+      if (this.phase !== 'playing' || this.mode !== 'online') return;
+      if (this.drawOfferBy === -1 || this.drawOfferBy === this.mySeat) return;
+      this.drawOfferBy = -1;
+      this._send('draw_resp', { accept: Boolean(accept) });
+      if (accept) {
+        this.endOverride = { winner: null, draw: true, reason: 'agreement' };
+        this.phase = 'finished';
+        this._clearAiTimer();
+      }
+      this._notify();
+    }
+
+    _resolveTimeout(loserSeat) {
+      const winnerSeat = 1 - loserSeat;
+      const canMate = this.engine && typeof this.engine.canSeatCheckmate === 'function'
+        ? this.engine.canSeatCheckmate(winnerSeat)
+        : true;
+      this.endOverride = canMate
+        ? { winner: winnerSeat, draw: false, reason: 'timeout' }
+        : { winner: null, draw: true, reason: 'timeout_insufficient' };
+      this.phase = 'finished';
+      this.drawOfferBy = -1;
+      this._clearAiTimer();
+    }
+
+    reportTimeout(loserSeat) {
+      if (this.phase !== 'playing') return;
+      const loser = loserSeat === 0 ? 0 : 1;
+      this._resolveTimeout(loser);
+      if (this.mode === 'online') {
+        this._send('timeout', { loser: loser });
       }
       this._notify();
     }
@@ -395,6 +435,7 @@
         this.engine.reset(this.gameOpts);
         this.seq = 0;
         this.endOverride = null;
+        this.drawOfferBy = -1;
         this.phase = 'playing';
         this._notify();
         if (this.mode === 'ai' && this.engine.getTurn() !== this.mySeat) {
@@ -412,12 +453,13 @@
     }
 
     _hostStartRematch() {
-      this.mySeat = 1 - this.mySeat; // doi ben di truoc
+      this.mySeat = 1 - this.mySeat; // đổi bên đi trước
       this.engine.reset(this.gameOpts);
       this.seq = 0;
       this.endOverride = null;
       this.myRematch = false;
       this.oppRematch = false;
+      this.drawOfferBy = -1;
       this.phase = 'playing';
       this._send('rematch_start', { hostSeat: this.mySeat, gameOpts: this.gameOpts });
       this._notify();
@@ -447,66 +489,77 @@
       this.endOverride = null;
       this.myRematch = false;
       this.oppRematch = false;
+      this.drawOfferBy = -1;
       this._notify();
     }
 
     _handleEnvelope(env) {
       if (!env || env.v !== 1 || env.room !== this.roomCode || env.from === this.peerId) return;
-      this.lastOpponentSeen = Date.now();
       const p = env.payload || {};
 
-      switch (env.type) {
-        case 'join':
-          if (this.role !== 'host') return;
-          if (!this.guestId || this.guestId === env.from) {
-            this.guestId = env.from;
-            this.guestName = String(env.name || 'Khách').slice(0, 20);
-            if (this.phase === 'waiting') this.phase = 'playing';
-            this._send('welcome', {
-              to: env.from,
-              hostName: this.hostName,
-              guestName: this.guestName,
-              hostSeat: this.mySeat,
-              gameOpts: this.gameOpts,
-              state: this.engine.getState(),
-              seq: this.seq
-            });
-            this._emit('opponent_joined', { name: this.guestName });
-            this._notify();
-          } else {
-            this._send('room_full', { to: env.from });
-          }
-          break;
-
-        case 'welcome':
-          if (this.role !== 'guest' || p.to !== this.peerId) return;
-          this._clearJoinRetry();
-          this.hostId = env.from;
-          this.hostName = String(p.hostName || 'Chủ phòng').slice(0, 20);
-          this.guestName = String(p.guestName || this.playerName).slice(0, 20);
-          this.mySeat = p.hostSeat === 0 ? 1 : 0;
-          this.gameOpts = p.gameOpts || {};
-          this.engine.reset(this.gameOpts);
-          if (p.state != null) this.engine.loadState(p.state);
-          this.seq = p.seq || 0;
-          this.phase = this.engine.isFinished() ? 'finished' : 'playing';
-          this._emit('joined', { hostName: this.hostName });
+      if (env.type === 'join') {
+        if (this.role !== 'host') return;
+        if (!this.guestId || this.guestId === env.from) {
+          this.lastOpponentSeen = Date.now();
+          this.guestId = env.from;
+          this.guestName = String(env.name || 'Khách').slice(0, 20);
+          if (this.phase === 'waiting') this.phase = 'playing';
+          this._send('welcome', {
+            to: env.from,
+            hostName: this.hostName,
+            guestName: this.guestName,
+            hostSeat: this.mySeat,
+            gameOpts: this.gameOpts,
+            state: this.engine.getState(),
+            seq: this.seq,
+            drawOfferBy: this.drawOfferBy,
+            endOverride: this.endOverride
+          });
+          this._emit('opponent_joined', { name: this.guestName });
           this._notify();
-          break;
+        } else {
+          this._send('room_full', { to: env.from });
+        }
+        return;
+      }
 
-        case 'room_full':
-          if (this.role !== 'guest' || p.to !== this.peerId) return;
-          this._clearJoinRetry();
-          this._emit('error', { message: 'Phòng ' + this.roomCode + ' đã đủ 2 người!' });
-          this.leave();
-          break;
+      if (env.type === 'welcome') {
+        if (this.role !== 'guest' || p.to !== this.peerId) return;
+        this._clearJoinRetry();
+        this.lastOpponentSeen = Date.now();
+        this.hostId = env.from;
+        this.hostName = String(p.hostName || 'Chủ phòng').slice(0, 20);
+        this.guestName = String(p.guestName || this.playerName).slice(0, 20);
+        this.mySeat = p.hostSeat === 0 ? 1 : 0;
+        this.gameOpts = p.gameOpts || {};
+        this.engine.reset(this.gameOpts);
+        if (p.state != null) this.engine.loadState(p.state);
+        this.seq = p.seq || 0;
+        this.endOverride = p.endOverride || null;
+        this.drawOfferBy = typeof p.drawOfferBy === 'number' ? p.drawOfferBy : -1;
+        this.phase = (this.endOverride || this.engine.isFinished()) ? 'finished' : 'playing';
+        this._emit('joined', { hostName: this.hostName });
+        this._notify();
+        return;
+      }
 
+      if (env.type === 'room_full') {
+        if (this.role !== 'guest' || p.to !== this.peerId) return;
+        this._clearJoinRetry();
+        this._emit('error', { message: 'Phòng ' + this.roomCode + ' đã đủ 2 người!' });
+        this.leave();
+        return;
+      }
+
+      // Từ đây chỉ chấp nhận gói tin đúng từ đối thủ đã bắt tay
+      if (!this._isOpponent(env.from)) return;
+      this.lastOpponentSeen = Date.now();
+
+      switch (env.type) {
         case 'move': {
-          if (this.role === 'host' && env.from !== this.guestId) return;
-          if (this.role === 'guest' && env.from !== this.hostId) return;
           if (this.phase !== 'playing') return;
           const mSeq = Number(p.seq || 0);
-          if (mSeq <= this.seq) return; // trung goi tin
+          if (mSeq <= this.seq) return; // trùng gói tin
           if (mSeq > this.seq + 1) {
             this._send('sync_req', {});
             return;
@@ -518,6 +571,7 @@
           const res = this.engine.applyMove(p.move);
           if (res && res.ok) {
             this.seq = mSeq;
+            this.drawOfferBy = -1;
             if (this.engine.isFinished()) this.phase = 'finished';
             this._notify();
           } else {
@@ -527,7 +581,7 @@
         }
 
         case 'sync_req':
-          if (this.role === 'host' && env.from === this.guestId) {
+          if (this.role === 'host') {
             this._send('sync_res', {
               to: env.from,
               hostSeat: this.mySeat,
@@ -535,7 +589,9 @@
               guestName: this.guestName,
               gameOpts: this.gameOpts,
               state: this.engine.getState(),
-              seq: this.seq
+              seq: this.seq,
+              drawOfferBy: this.drawOfferBy,
+              endOverride: this.endOverride
             });
           }
           break;
@@ -546,7 +602,9 @@
           this.gameOpts = p.gameOpts || this.gameOpts;
           this.engine.loadState(p.state);
           this.seq = p.seq || 0;
-          this.phase = this.engine.isFinished() ? 'finished' : 'playing';
+          this.endOverride = p.endOverride || null;
+          this.drawOfferBy = typeof p.drawOfferBy === 'number' ? p.drawOfferBy : -1;
+          this.phase = (this.endOverride || this.engine.isFinished()) ? 'finished' : 'playing';
           this._notify();
           break;
 
@@ -554,10 +612,48 @@
           if (this.phase !== 'playing') return;
           this.endOverride = { winner: this.mySeat, draw: false, reason: 'opponent_resign' };
           this.phase = 'finished';
+          this.drawOfferBy = -1;
           this._notify();
           break;
 
+        case 'draw_offer':
+          if (this.phase !== 'playing' || this.mySeat < 0) return;
+          if (p.seq !== undefined && Number(p.seq) < this.seq) return; // bỏ qua lời mời trễ của nước trước
+          if (this.drawOfferBy === this.mySeat) {
+            // Hai bên cùng gửi cầu hòa gần như cùng lúc -> đồng ý hòa luôn
+            this.drawOfferBy = -1;
+            this.endOverride = { winner: null, draw: true, reason: 'agreement' };
+            this.phase = 'finished';
+            this._send('draw_resp', { accept: true });
+          } else {
+            this.drawOfferBy = 1 - this.mySeat;
+          }
+          this._notify();
+          break;
+
+        case 'draw_resp':
+          if (this.phase !== 'playing') return;
+          if (this.drawOfferBy !== this.mySeat) return;
+          this.drawOfferBy = -1;
+          if (p.accept) {
+            this.endOverride = { winner: null, draw: true, reason: 'agreement' };
+            this.phase = 'finished';
+          } else {
+            this._emit('info', { message: 'Đối thủ từ chối cầu hòa.' });
+          }
+          this._notify();
+          break;
+
+        case 'timeout': {
+          if (this.phase !== 'playing') return;
+          const loser = p.loser === 0 ? 0 : 1;
+          this._resolveTimeout(loser);
+          this._notify();
+          break;
+        }
+
         case 'rematch_req':
+          if (this.phase !== 'finished') return;
           this.oppRematch = true;
           if (this.role === 'host' && this.myRematch) {
             this._hostStartRematch();
@@ -575,6 +671,7 @@
           this.endOverride = null;
           this.myRematch = false;
           this.oppRematch = false;
+          this.drawOfferBy = -1;
           this.phase = 'playing';
           this._notify();
           break;
