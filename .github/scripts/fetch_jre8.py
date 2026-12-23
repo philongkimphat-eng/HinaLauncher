@@ -2501,6 +2501,46 @@ public final class HinaOpsuTrap {
         }
     }
 
+    private static void logAudioProbe(int tick) {
+        StringBuilder sb = new StringBuilder("[OPSU-AUDIO #").append(tick).append("]");
+        try {
+            Class<?> ssCls = Class.forName("org.newdawn.slick.openal.SoundStore");
+            Object ss = ssCls.getMethod("get").invoke(null);
+            for (String fn : new String[]{"inited", "soundWorks", "musicOn", "paused", "musicVolume", "lastCurrent"}) {
+                try {
+                    java.lang.reflect.Field f = ssCls.getDeclaredField(fn);
+                    f.setAccessible(true);
+                    sb.append(' ').append(fn).append('=').append(f.get(ss));
+                } catch (Throwable ignored) {}
+            }
+        } catch (Throwable t) {
+            sb.append(" ssErr=").append(t.getClass().getSimpleName());
+        }
+        try {
+            Class<?> mcCls = Class.forName("itdelatrisu.opsu.audio.MusicController");
+            boolean any = false;
+            for (String mn : new String[]{"isTrackPlaying", "isPaused", "isPlaying", "getPosition", "getDuration", "getPitch"}) {
+                try {
+                    java.lang.reflect.Method m = mcCls.getMethod(mn);
+                    sb.append(" mc.").append(mn).append('=').append(m.invoke(null));
+                    any = true;
+                } catch (Throwable ignored) {}
+            }
+            if (!any && tick == 1) {
+                sb.append(" mcMethods=[");
+                for (java.lang.reflect.Method m : mcCls.getDeclaredMethods()) {
+                    if (java.lang.reflect.Modifier.isStatic(m.getModifiers()) && m.getParameterTypes().length == 0) {
+                        sb.append(m.getName()).append(',');
+                    }
+                }
+                sb.append(']');
+            }
+        } catch (Throwable t) {
+            sb.append(" mcErr=").append(t.getClass().getSimpleName());
+        }
+        trapLog(sb.toString());
+    }
+
     private static void startRuntimeProbe() {
         Thread t = new Thread(new Runnable() {
             @Override
@@ -2553,7 +2593,7 @@ public final class HinaOpsuTrap {
 
                 try {
                     Class<?> mouse = Class.forName("org.lwjgl.input.Mouse", false, HinaOpsuTrap.class.getClassLoader());
-                    for (int s = 1; s <= 5; s++) {
+                    for (int s = 1; s <= 20; s++) {
                         boolean grabbed = Boolean.TRUE.equals(mouse.getMethod("isGrabbed").invoke(null));
                         if (grabbed) {
                             mouse.getMethod("setGrabbed", boolean.class).invoke(null, Boolean.FALSE);
@@ -2563,6 +2603,7 @@ public final class HinaOpsuTrap {
                         trapLog("[OPSU-PROBE] sample#" + s + " wasGrabbed=" + grabbed
                             + " nowGrabbed=" + mouse.getMethod("isGrabbed").invoke(null)
                             + " x=" + mx + " y=" + my);
+                        logAudioProbe(s);
                         Thread.sleep(1000L);
                     }
                     dumpOpsuFontsOnly("LATE");
