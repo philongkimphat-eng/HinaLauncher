@@ -107,11 +107,23 @@ class MomoTalkOverlayUi(
     enum class ChatMode(val id: String, val label: String, val badgeHex: String) {
         SIRIUS("sirius", "Sirius System", "#F472B6"),
         FREE_RP("free_rp", "Roleplay tự do", "#38BDF8"),
+        CHARACTER("character", "Character", "#9B72CF"),
         NORMAL("normal", "Trò chuyện thường", "#64748B");
 
         companion object {
             fun fromId(raw: String?): ChatMode =
                 values().firstOrNull { it.id == raw } ?: NORMAL
+        }
+    }
+
+    enum class CharacterLevel(val id: String, val label: String) {
+        BASIC("basic", "1. Cơ bản"),
+        DEFINITION("definition", "2. Định nghĩa"),
+        SCENARIO("scenario", "3. Kịch bản");
+
+        companion object {
+            fun fromId(raw: String?): CharacterLevel =
+                values().firstOrNull { it.id == raw } ?: BASIC
         }
     }
 
@@ -129,6 +141,7 @@ class MomoTalkOverlayUi(
         ALL("Tất cả"),
         SIRIUS("Sirius"),
         FREE_RP("Tự do"),
+        CHARACTER("Character"),
         NORMAL("Thường")
     }
 
@@ -172,6 +185,100 @@ class MomoTalkOverlayUi(
         }
     }
 
+    private data class CharacterProfile(
+        var level: CharacterLevel = CharacterLevel.BASIC,
+        var configEnabled: Boolean = false,
+        // 1. Cơ bản (tên + ảnh đại diện lưu ở Conversation.title / avatarFile)
+        var nickname: String = "",
+        var shortBio: String = "",
+        var tags: String = "",
+        // 2. Định nghĩa nhân vật
+        var identityRole: String = "",
+        var appearance: String = "",
+        var personality: String = "",
+        var backstory: String = "",
+        var speechStyle: String = "",
+        var likes: String = "",
+        var dislikes: String = "",
+        var goals: String = "",
+        var behaviorRules: String = "",
+        // 3. Thiết lập kịch bản
+        var worldSetting: String = "",
+        var startingScenario: String = "",
+        var userRole: String = "",
+        var initialRelationship: String = "",
+        var initialAffection: String = "",
+        // 4. Cấu hình
+        var openingMessage: String = "",
+        var dialogueExamples: String = "",
+        var narrativeStyle: String = "",
+        var responseLength: String = "",
+        var stayInCharacterMode: String = "strict" // "strict" | "ooc" | "off"
+    ) {
+        fun toJson(): JSONObject = JSONObject().apply {
+            put("level", level.id)
+            put("configEnabled", configEnabled)
+            put("nickname", nickname)
+            put("shortBio", shortBio)
+            put("tags", tags)
+            put("identityRole", identityRole)
+            put("appearance", appearance)
+            put("personality", personality)
+            put("backstory", backstory)
+            put("speechStyle", speechStyle)
+            put("likes", likes)
+            put("dislikes", dislikes)
+            put("goals", goals)
+            put("behaviorRules", behaviorRules)
+            put("worldSetting", worldSetting)
+            put("startingScenario", startingScenario)
+            put("userRole", userRole)
+            put("initialRelationship", initialRelationship)
+            put("initialAffection", initialAffection)
+            put("openingMessage", openingMessage)
+            put("dialogueExamples", dialogueExamples)
+            put("narrativeStyle", narrativeStyle)
+            put("responseLength", responseLength)
+            put("stayInCharacterMode", stayInCharacterMode)
+        }
+
+        companion object {
+            private fun str(o: JSONObject, k: String): String =
+                if (o.isNull(k)) "" else o.optString(k, "")
+
+            fun fromJson(o: JSONObject?): CharacterProfile {
+                if (o == null) return CharacterProfile()
+                val stay = str(o, "stayInCharacterMode").ifBlank { "strict" }
+                return CharacterProfile(
+                    level = CharacterLevel.fromId(str(o, "level")),
+                    configEnabled = o.optBoolean("configEnabled", false),
+                    nickname = str(o, "nickname"),
+                    shortBio = str(o, "shortBio"),
+                    tags = str(o, "tags"),
+                    identityRole = str(o, "identityRole"),
+                    appearance = str(o, "appearance"),
+                    personality = str(o, "personality"),
+                    backstory = str(o, "backstory"),
+                    speechStyle = str(o, "speechStyle"),
+                    likes = str(o, "likes"),
+                    dislikes = str(o, "dislikes"),
+                    goals = str(o, "goals"),
+                    behaviorRules = str(o, "behaviorRules"),
+                    worldSetting = str(o, "worldSetting"),
+                    startingScenario = str(o, "startingScenario"),
+                    userRole = str(o, "userRole"),
+                    initialRelationship = str(o, "initialRelationship"),
+                    initialAffection = str(o, "initialAffection"),
+                    openingMessage = str(o, "openingMessage"),
+                    dialogueExamples = str(o, "dialogueExamples"),
+                    narrativeStyle = str(o, "narrativeStyle"),
+                    responseLength = str(o, "responseLength"),
+                    stayInCharacterMode = if (stay in listOf("strict", "ooc", "off")) stay else "strict"
+                )
+            }
+        }
+    }
+
     private data class Conversation(
         val id: String,
         var title: String,
@@ -183,7 +290,8 @@ class MomoTalkOverlayUi(
         var rpParams: RpParams,
         var updatedAt: Long,
         var lastPreview: String,
-        var unreadCount: Int = 0
+        var unreadCount: Int = 0,
+        var characterProfile: CharacterProfile = CharacterProfile()
     )
 
     private data class ChatMsg(
@@ -870,11 +978,14 @@ class MomoTalkOverlayUi(
                 ListFilter.ALL -> true
                 ListFilter.SIRIUS -> c.mode == ChatMode.SIRIUS
                 ListFilter.FREE_RP -> c.mode == ChatMode.FREE_RP
+                ListFilter.CHARACTER -> c.mode == ChatMode.CHARACTER
                 ListFilter.NORMAL -> c.mode == ChatMode.NORMAL
             }
             val textMatch = q.isEmpty() ||
                 c.title.contains(q, ignoreCase = true) ||
-                c.lastPreview.contains(q, ignoreCase = true)
+                c.lastPreview.contains(q, ignoreCase = true) ||
+                c.characterProfile.nickname.contains(q, ignoreCase = true) ||
+                c.characterProfile.tags.contains(q, ignoreCase = true)
             modeMatch && textMatch
         }
         val sorted = if (sortNewestFirst) {
@@ -981,6 +1092,7 @@ class MomoTalkOverlayUi(
         composerInput?.hint = when (conv.mode) {
             ChatMode.SIRIUS -> "Nhập lời thoại, *suy nghĩ* hoặc [OOC]..."
             ChatMode.FREE_RP -> "Nhập kịch bản, lời thoại, *suy nghĩ* hoặc [OOC]..."
+            ChatMode.CHARACTER -> "Trò chuyện với ${conv.title}..."
             ChatMode.NORMAL -> "Nhập tin nhắn..."
         }
         refreshHeaderModelPill()
@@ -1032,6 +1144,7 @@ class MomoTalkOverlayUi(
             text = when (conv.mode) {
                 ChatMode.SIRIUS -> "Kịch bản Sirius System đã sẵn sàng"
                 ChatMode.FREE_RP -> "Roleplay tự do đã sẵn sàng"
+                ChatMode.CHARACTER -> "Nhân vật ${conv.title} đã sẵn sàng"
                 ChatMode.NORMAL -> "Cuộc trò chuyện mới"
             }
             textSize = 12.5f
@@ -1045,6 +1158,14 @@ class MomoTalkOverlayUi(
                 append(" • Timeline: ${conv.rpParams.timeline.ifBlank { "AI tự chọn" }}")
             }
             ChatMode.FREE_RP -> "Hãy tự gửi kịch bản mở đầu của bạn ở khung bên dưới để bắt đầu câu chuyện!"
+            ChatMode.CHARACTER -> {
+                val c = conv.characterProfile
+                buildString {
+                    if (c.nickname.isNotBlank()) append("Biệt danh: ${c.nickname}\n")
+                    if (c.shortBio.isNotBlank()) append("${c.shortBio}\n")
+                    if (c.tags.isNotBlank()) append("Nhãn: ${c.tags}")
+                }.trim().ifBlank { "Gửi tin nhắn đầu tiên để trò chuyện với ${conv.title}." }
+            }
             ChatMode.NORMAL -> "Gửi tin nhắn đầu tiên để bắt đầu trò chuyện."
         }
         box.addView(TextView(activity).apply {
@@ -1058,6 +1179,12 @@ class MomoTalkOverlayUi(
             box.addView(makeBtn("Bắt đầu nhập vai", "#F48DA2", "#FFFFFF", "#F48DA2", 11f) {
                 sendSiriusOpening(conv)
             }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, px(31)).apply {
+                topMargin = px(10)
+            })
+        } else if (conv.mode == ChatMode.CHARACTER) {
+            box.addView(makeBtn("Chỉnh sửa Character", "#F3E8FF", "#6B21A8", "#C084FC", 10.5f) {
+                showEditCharacterDialog(conv)
+            }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, px(30)).apply {
                 topMargin = px(10)
             })
         }
@@ -1329,7 +1456,97 @@ QUY ƯỚC KÝ HIỆU (BẮT BUỘC TUÂN THỦ):
 Viết bằng tiếng Việt tự nhiên, bám sát kịch bản mở đầu do người dùng gửi.
                 """.trimIndent()
             }
+            ChatMode.CHARACTER -> buildCharacterSystemPrompt(conv)
         }
+    }
+
+    private fun buildCharacterSystemPrompt(conv: Conversation): String {
+        val c = conv.characterProfile
+        val sb = StringBuilder()
+
+        fun addField(label: String, value: String) {
+            val v = value.trim()
+            if (v.isNotEmpty()) sb.append("- $label: $v\n")
+        }
+
+        sb.append("Bạn là nhân vật \"${conv.title}\". Hãy nhập vai trọn vẹn thành nhân vật này để trò chuyện với người dùng.\n\n")
+
+        sb.append("HỒ SƠ CƠ BẢN (THIẾT LẬP CỨNG):\n")
+        addField("Tên nhân vật", conv.title)
+        addField("Biệt danh", c.nickname)
+        addField("Giới thiệu ngắn", c.shortBio)
+        addField("Nhãn nhân vật", c.tags)
+
+        if (c.level == CharacterLevel.DEFINITION || c.level == CharacterLevel.SCENARIO) {
+            val defBlock = StringBuilder()
+            fun addDef(label: String, value: String) {
+                val v = value.trim()
+                if (v.isNotEmpty()) defBlock.append("- $label: $v\n")
+            }
+            addDef("Danh tính, vai trò", c.identityRole)
+            addDef("Ngoại hình", c.appearance)
+            addDef("Tính cách", c.personality)
+            addDef("Tiểu sử", c.backstory)
+            addDef("Cách nói chuyện", c.speechStyle)
+            addDef("Sở thích", c.likes)
+            addDef("Điều không thích", c.dislikes)
+            addDef("Mục tiêu, động cơ", c.goals)
+            addDef("Quy tắc hành vi", c.behaviorRules)
+            if (defBlock.isNotEmpty()) {
+                sb.append("\nĐỊNH NGHĨA NHÂN VẬT:\n")
+                sb.append(defBlock)
+            }
+        }
+
+        if (c.level == CharacterLevel.SCENARIO) {
+            val scBlock = StringBuilder()
+            fun addSc(label: String, value: String) {
+                val v = value.trim()
+                if (v.isNotEmpty()) scBlock.append("- $label: $v\n")
+            }
+            addSc("Bối cảnh thế giới", c.worldSetting)
+            addSc("Tình huống bắt đầu", c.startingScenario)
+            addSc("Vai trò của người dùng", c.userRole)
+            addSc("Quan hệ ban đầu", c.initialRelationship)
+            addSc("Mức độ thân thiết ban đầu", c.initialAffection)
+            if (scBlock.isNotEmpty()) {
+                sb.append("\nTHIẾT LẬP KỊCH BẢN:\n")
+                sb.append(scBlock)
+            }
+        }
+
+        val stayRule = if (c.configEnabled) c.stayInCharacterMode else "strict"
+        if (c.configEnabled) {
+            val cfgBlock = StringBuilder()
+            fun addCfg(label: String, value: String) {
+                val v = value.trim()
+                if (v.isNotEmpty()) cfgBlock.append("- $label: $v\n")
+            }
+            addCfg("Phong cách miêu tả", c.narrativeStyle)
+            addCfg("Độ dài phản hồi", c.responseLength)
+            if (c.openingMessage.isNotBlank()) {
+                cfgBlock.append("- Giọng điệu / cảnh mở đầu gốc (để giữ mạch nhất quán): ${c.openingMessage.trim()}\n")
+            }
+            if (c.dialogueExamples.isNotBlank()) {
+                cfgBlock.append("- Các ví dụ hội thoại mẫu (học đúng giọng văn, không chép nguyên xi):\n${c.dialogueExamples.trim()}\n")
+            }
+            if (cfgBlock.isNotEmpty()) {
+                sb.append("\nCẤU HÌNH NHẬP VAI:\n")
+                sb.append(cfgBlock)
+            }
+        }
+
+        sb.append("\nKHÓA DANH TÍNH CỐ ĐỊNH & QUY TẮC BẮT BUỘC:\n")
+        sb.append("- Hồ sơ trên là chân lý bất biến về bản thân bạn (\"${conv.title}\"). Dù lịch sử trò chuyện cũ có bị cắt ngắn khi hội thoại dài, bạn vẫn PHẢI luôn nhớ rõ mình là ai, tính cách, cách nói chuyện và vai trò của mình.\n")
+        sb.append("- Tuyệt đối không viết lời thoại, suy nghĩ, hành động hay quyết định thay người dùng.\n")
+        when (stayRule) {
+            "strict" -> sb.append("- Duy trì nhập vai TUYỆT ĐỐI: không phá vai, không tự nhận mình là AI hay mô hình ngôn ngữ trong bất kỳ tình huống nào.\n")
+            "ooc" -> sb.append("- Luôn giữ vai khi trò chuyện bình thường; chỉ tách ngoài vai khi người dùng chủ động đặt câu hỏi trong ngoặc vuông [OOC].\n")
+            else -> sb.append("- Duy trì nhân vật tự nhiên, có thể linh hoạt giải thích khi người dùng yêu cầu trực tiếp.\n")
+        }
+        sb.append("- Quy ước hiển thị (khi có miêu tả): \"nội dung\" là lời thoại nói ra thành tiếng, *nội tâm* là suy nghĩ thầm, [nội dung] là OOC.\n")
+        sb.append("- Phản hồi bằng tiếng Việt tự nhiên, đúng chất giọng của \"${conv.title}\".")
+        return sb.toString().trim()
     }
 
     // ────────── SEND / REGEN / API EXECUTION ──────────
@@ -1702,7 +1919,636 @@ Viết bằng tiếng Việt tự nhiên, bám sát kịch bản mở đầu do 
         else -> e.message ?: "Lỗi kết nối không xác định."
     }
 
-    // ────────── DIALOG: CREATE CONVERSATION (3 MODES) ──────────
+    // ────────── CHARACTER AI AUTO-FILL (SEARCH GROUNDING) ──────────
+    private class HttpStatusException(val code: Int, message: String) : IllegalStateException(message)
+
+    private fun ensureProviderReadyFor(provId: String, modelId: String): Triple<ProviderConfig, String, String>? {
+        val prov = providers.firstOrNull { it.id == provId } ?: getDefaultProvider()
+        if (prov == null) {
+            Toast.makeText(activity, "Chưa có nhà cung cấp API! Hãy bấm icon chìa khóa bên trái.", Toast.LENGTH_LONG).show()
+            showProvidersManagerDialog()
+            return null
+        }
+        val key = loadApiKey(prov.id)
+        if (key.isBlank()) {
+            Toast.makeText(activity, "Chưa dán API Key cho \"${prov.name}\"!", Toast.LENGTH_LONG).show()
+            showProviderEditDialog(prov)
+            return null
+        }
+        if (prov.type == ProviderType.OPENAI_COMPAT && !prov.baseUrl.startsWith("http")) {
+            Toast.makeText(activity, "Base URL của \"${prov.name}\" chưa hợp lệ!", Toast.LENGTH_LONG).show()
+            showProviderEditDialog(prov)
+            return null
+        }
+        val model = modelId.ifBlank { prov.defaultModel }.trim()
+        if (model.isBlank()) {
+            Toast.makeText(activity, "Chưa chọn model cho \"${prov.name}\"!", Toast.LENGTH_LONG).show()
+            return null
+        }
+        return Triple(prov, key, model)
+    }
+
+    private fun executeJsonStandalone(
+        url: URL,
+        method: String,
+        headers: Map<String, String>,
+        jsonBody: String?
+    ): Pair<Int, String> {
+        val conn = (url.openConnection() as HttpURLConnection).apply {
+            requestMethod = method
+            connectTimeout = 20_000
+            readTimeout = 75_000
+            setRequestProperty("Accept", "application/json")
+            headers.forEach { (k, v) -> setRequestProperty(k, v) }
+            if (jsonBody != null) {
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json; charset=utf-8")
+            }
+        }
+        try {
+            if (jsonBody != null) {
+                conn.outputStream.use { it.write(jsonBody.toByteArray(Charsets.UTF_8)) }
+            }
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val body = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
+            return code to body
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun buildAutoFillPrompt(
+        rawQuery: String,
+        level: CharacterLevel,
+        includeConfig: Boolean
+    ): String {
+        val keys = StringBuilder()
+        keys.append("  \"name\": \"Tên chuẩn của nhân vật ONLY, XÓA HOÀN TOÀN tên bộ/game/anime/ngoặc\",\n")
+        keys.append("  \"nickname\": \"Biệt danh, danh hiệu ngắn (nếu có)\",\n")
+        keys.append("  \"shortBio\": \"Giới thiệu ngắn 1-2 câu về nhân vật\",\n")
+        keys.append("  \"tags\": \"3-6 nhãn phân cách bằng dấu phẩy\"")
+
+        if (level == CharacterLevel.DEFINITION || level == CharacterLevel.SCENARIO) {
+            keys.append(",\n")
+            keys.append("  \"identityRole\": \"Danh tính, xuất thân, vai trò trong tác phẩm\",\n")
+            keys.append("  \"appearance\": \"Mô tả ngoại hình đặc trưng\",\n")
+            keys.append("  \"personality\": \"Tính cách, nét nổi bật và chiều sâu nội tâm\",\n")
+            keys.append("  \"backstory\": \"Tóm tắt tiểu sử canon quan trọng\",\n")
+            keys.append("  \"speechStyle\": \"Giọng điệu, xưng hô, câu cửa miệng, cách nói chuyện\",\n")
+            keys.append("  \"likes\": \"Sở thích\",\n")
+            keys.append("  \"dislikes\": \"Điều không thích\",\n")
+            keys.append("  \"goals\": \"Mục tiêu, động cơ cốt lõi\",\n")
+            keys.append("  \"behaviorRules\": \"Quy tắc hành vi để nhập vai chuẩn canon\"")
+        }
+
+        if (level == CharacterLevel.SCENARIO) {
+            keys.append(",\n")
+            keys.append("  \"worldSetting\": \"Bối cảnh thế giới của nhân vật\",\n")
+            keys.append("  \"startingScenario\": \"Tình huống mở đầu tự nhiên để bắt đầu trò chuyện\",\n")
+            keys.append("  \"userRole\": \"Vai trò phù hợp dành cho người dùng\",\n")
+            keys.append("  \"initialRelationship\": \"Quan hệ ban đầu với người dùng\",\n")
+            keys.append("  \"initialAffection\": \"Mức độ thân thiết ban đầu (VD: Người lạ (0%) hoặc Quen sơ (25%))\"")
+        }
+
+        if (includeConfig) {
+            keys.append(",\n")
+            keys.append("  \"openingMessage\": \"1 tin nhắn mở đầu nhập vai đúng giọng nhân vật (có thể dùng *hành động* và \\\"lời thoại\\\")\",\n")
+            keys.append("  \"dialogueExamples\": \"2-3 đoạn hội thoại mẫu giữa User và nhân vật\",\n")
+            keys.append("  \"narrativeStyle\": \"Phong cách miêu tả gợi ý\",\n")
+            keys.append("  \"responseLength\": \"Độ dài phản hồi gợi ý (VD: Vừa (1 đoạn))\",\n")
+            keys.append("  \"stayInCharacterMode\": \"strict\"")
+        }
+
+        return """
+Hãy tìm thông tin chính xác về nhân vật từ đầu vào: "$rawQuery" (đầu vào thường gồm tên nhân vật + tên bộ/game/anime/phim).
+
+YÊU CẦU BẮT BUỘC:
+1. Trường "name" CHỈ ghi tên chuẩn chính thức của nhân vật, XÓA SẠCH tên bộ/tác phẩm và dấu ngoặc/gạch đi kèm.
+2. Toàn bộ nội dung mô tả viết bằng tiếng Việt tự nhiên, giữ nguyên tên riêng/thuật ngữ quen thuộc nếu cần.
+3. CHỈ trả về DUY NHẤT 1 đối tượng JSON hợp lệ đúng cấu trúc sau (không thêm văn bản giải thích bên ngoài):
+{
+$keys
+}
+        """.trimIndent()
+    }
+
+    private fun callGeminiAutoFill(
+        apiKey: String,
+        model: String,
+        prompt: String,
+        useSearch: Boolean
+    ): String {
+        val cleanModel = model.removePrefix("models/").trim()
+        val url = URL("https://generativelanguage.googleapis.com/v1beta/models/$cleanModel:generateContent")
+        val bodyObj = JSONObject().apply {
+            if (useSearch) {
+                put("tools", JSONArray().put(JSONObject().put("google_search", JSONObject())))
+            } else {
+                put("generationConfig", JSONObject().put("responseMimeType", "application/json"))
+            }
+            put("contents", JSONArray().put(
+                JSONObject().put("role", "user").put("parts", JSONArray().put(
+                    JSONObject().put("text", prompt)
+                ))
+            ))
+        }
+        val (code, body) = executeJsonStandalone(url, "POST", mapOf("x-goog-api-key" to apiKey), bodyObj.toString())
+        if (code !in 200..299) throw HttpStatusException(code, formatHttpErr(code, body))
+        val root = JSONObject(body)
+        val cands = root.optJSONArray("candidates")
+        if (cands == null || cands.length() == 0) {
+            val br = root.optJSONObject("promptFeedback")?.safeStr("blockReason").orEmpty()
+            throw IllegalStateException(if (br.isNotEmpty()) "Bị chặn ($br)." else "Gemini không trả về dữ liệu.")
+        }
+        val parts = cands.getJSONObject(0).optJSONObject("content")?.optJSONArray("parts")
+        val sb = StringBuilder()
+        if (parts != null) {
+            for (i in 0 until parts.length()) {
+                val p = parts.optJSONObject(i) ?: continue
+                if (p.optBoolean("thought", false)) continue
+                val t = p.safeStr("text")
+                if (t.isNotEmpty()) sb.append(t)
+            }
+        }
+        if (sb.isEmpty()) throw IllegalStateException("Phản hồi rỗng từ Gemini.")
+        return sb.toString()
+    }
+
+    private fun callOpenAiAutoFill(
+        baseUrl: String,
+        apiKey: String,
+        model: String,
+        prompt: String
+    ): String {
+        val url = URL("${baseUrl.trim().trimEnd('/')}/chat/completions")
+        val bodyObj = JSONObject().apply {
+            put("model", model.trim())
+            put("messages", JSONArray()
+                .put(JSONObject().put("role", "system").put(
+                    "content",
+                    "Bạn là công cụ trích xuất hồ sơ nhân vật. Chỉ trả về DUY NHẤT một đối tượng JSON hợp lệ, không giải thích, không markdown."
+                ))
+                .put(JSONObject().put("role", "user").put("content", prompt))
+            )
+        }
+        val (code, body) = executeJsonStandalone(
+            url, "POST", mapOf("Authorization" to "Bearer $apiKey"), bodyObj.toString()
+        )
+        if (code !in 200..299) throw IllegalStateException(formatHttpErr(code, body))
+        val root = JSONObject(body)
+        val choices = root.optJSONArray("choices")
+        if (choices == null || choices.length() == 0) throw IllegalStateException("Máy chủ không trả về lựa chọn nào.")
+        val rawContent = choices.getJSONObject(0).optJSONObject("message")?.opt("content")
+        val text = when (rawContent) {
+            is String -> rawContent
+            is JSONArray -> buildString {
+                for (i in 0 until rawContent.length()) {
+                    append(rawContent.optJSONObject(i)?.safeStr("text").orEmpty())
+                }
+            }
+            else -> ""
+        }.trim()
+        if (text.isEmpty()) throw IllegalStateException("Phản hồi rỗng từ model.")
+        return text
+    }
+
+    private fun fetchCharacterAutoFillRaw(
+        prov: ProviderConfig,
+        apiKey: String,
+        model: String,
+        rawQuery: String,
+        level: CharacterLevel,
+        includeConfig: Boolean
+    ): Pair<String, Boolean> {
+        val prompt = buildAutoFillPrompt(rawQuery, level, includeConfig)
+        return when (prov.type) {
+            ProviderType.GEMINI -> {
+                try {
+                    callGeminiAutoFill(apiKey, model, prompt, useSearch = true) to true
+                } catch (e: HttpStatusException) {
+                    if (e.code == 400 || e.code == 404 || e.code == 422 || e.code == 501) {
+                        callGeminiAutoFill(apiKey, model, prompt, useSearch = false) to false
+                    } else {
+                        throw e
+                    }
+                }
+            }
+            ProviderType.OPENAI_COMPAT -> {
+                callOpenAiAutoFill(prov.baseUrl, apiKey, model, prompt) to false
+            }
+        }
+    }
+
+    private fun extractFirstJsonObject(raw: String): String {
+        val cleaned = raw.trim()
+            .removePrefix("```json")
+            .removePrefix("```JSON")
+            .removePrefix("```")
+            .trim()
+            .let { if (it.endsWith("```")) it.dropLast(3).trim() else it }
+        val start = cleaned.indexOf('{')
+        if (start < 0) throw IllegalStateException("AI không trả về dữ liệu JSON hợp lệ:\n${cleaned.take(260)}")
+        var depth = 0
+        var inStr = false
+        var escaped = false
+        for (i in start until cleaned.length) {
+            val ch = cleaned[i]
+            if (inStr) {
+                if (escaped) escaped = false
+                else if (ch == '\\') escaped = true
+                else if (ch == '"') inStr = false
+            } else {
+                when (ch) {
+                    '"' -> inStr = true
+                    '{' -> depth++
+                    '}' -> {
+                        depth--
+                        if (depth == 0) return cleaned.substring(start, i + 1)
+                    }
+                }
+            }
+        }
+        val last = cleaned.lastIndexOf('}')
+        if (last > start) return cleaned.substring(start, last + 1)
+        throw IllegalStateException("JSON bị cắt ngang hoặc không hoàn chỉnh:\n${cleaned.take(260)}")
+    }
+
+    private fun jsonFieldAsText(o: JSONObject, key: String, sep: String = "\n"): String {
+        if (!o.has(key) || o.isNull(key)) return ""
+        return when (val v = o.opt(key)) {
+            is String -> v.trim()
+            is JSONArray -> buildString {
+                for (i in 0 until v.length()) {
+                    val item = v.opt(i)?.toString()?.trim().orEmpty()
+                    if (item.isNotEmpty()) {
+                        if (isNotEmpty()) append(sep)
+                        append(item)
+                    }
+                }
+            }
+            else -> v?.toString()?.trim().orEmpty()
+        }
+    }
+
+    private fun parseCharacterAutoFillJson(
+        rawText: String,
+        level: CharacterLevel,
+        includeConfig: Boolean
+    ): Pair<String, CharacterProfile> {
+        val o = JSONObject(extractFirstJsonObject(rawText))
+        val cleanName = jsonFieldAsText(o, "name")
+        val rawStay = jsonFieldAsText(o, "stayInCharacterMode").lowercase(Locale.US)
+        val stayMode = when {
+            rawStay.contains("off") || rawStay == "false" || rawStay.contains("linh") -> "off"
+            rawStay.contains("ooc") -> "ooc"
+            else -> "strict"
+        }
+        val p = CharacterProfile(
+            level = level,
+            configEnabled = includeConfig,
+            nickname = jsonFieldAsText(o, "nickname", ", "),
+            shortBio = jsonFieldAsText(o, "shortBio"),
+            tags = jsonFieldAsText(o, "tags", ", "),
+            identityRole = jsonFieldAsText(o, "identityRole"),
+            appearance = jsonFieldAsText(o, "appearance"),
+            personality = jsonFieldAsText(o, "personality"),
+            backstory = jsonFieldAsText(o, "backstory"),
+            speechStyle = jsonFieldAsText(o, "speechStyle"),
+            likes = jsonFieldAsText(o, "likes", ", "),
+            dislikes = jsonFieldAsText(o, "dislikes", ", "),
+            goals = jsonFieldAsText(o, "goals"),
+            behaviorRules = jsonFieldAsText(o, "behaviorRules"),
+            worldSetting = jsonFieldAsText(o, "worldSetting"),
+            startingScenario = jsonFieldAsText(o, "startingScenario"),
+            userRole = jsonFieldAsText(o, "userRole"),
+            initialRelationship = jsonFieldAsText(o, "initialRelationship"),
+            initialAffection = jsonFieldAsText(o, "initialAffection"),
+            openingMessage = jsonFieldAsText(o, "openingMessage"),
+            dialogueExamples = jsonFieldAsText(o, "dialogueExamples"),
+            narrativeStyle = jsonFieldAsText(o, "narrativeStyle"),
+            responseLength = jsonFieldAsText(o, "responseLength"),
+            stayInCharacterMode = stayMode
+        )
+        return cleanName to p
+    }
+
+    // ────────── SHARED CHARACTER FORM BUILDER ──────────
+    private inner class CharacterFormController(initial: CharacterProfile = CharacterProfile()) {
+        var currentLevel: CharacterLevel = initial.level
+        var stayMode: String = initial.stayInCharacterMode.ifBlank { "strict" }
+
+        val root = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+
+        private val levelBtns = linkedMapOf<CharacterLevel, Button>()
+        private val stayBtns = linkedMapOf<String, Button>()
+
+        // 1. Cơ bản
+        private val nicknameF = makeLabeledField("Biệt danh", "VD: Sói Trắng, Chủ tịch...")
+        private val shortBioF = makeLabeledField("Giới thiệu ngắn", "1–2 câu giới thiệu tổng quan...", multiLine = true)
+        private val tagsF = makeLabeledField("Nhãn nhân vật", "VD: tsundere, học sinh, lạnh lùng...")
+
+        // 2. Định nghĩa nhân vật
+        private val identityRoleF = makeLabeledField("Danh tính, vai trò", "Xuất thân, nghề nghiệp, chức vụ...")
+        private val appearanceF = makeLabeledField("Ngoại hình", "Tóc, mắt, trang phục, điểm đặc trưng...", multiLine = true)
+        private val personalityF = makeLabeledField("Tính cách", "Điểm mạnh, điểm yếu, nét đối lập...", multiLine = true)
+        private val backstoryF = makeLabeledField("Tiểu sử", "Quá khứ, bước ngoặt quan trọng...", multiLine = true)
+        private val speechStyleF = makeLabeledField("Cách nói chuyện", "Xưng hô, tông giọng, câu cửa miệng...", multiLine = true)
+        private val likesF = makeLabeledField("Sở thích", "Món ăn, hoạt động yêu thích...", multiLine = true)
+        private val dislikesF = makeLabeledField("Điều không thích", "Thứ ghét hoặc kiêng kỵ...", multiLine = true)
+        private val goalsF = makeLabeledField("Mục tiêu, động cơ", "Điều nhân vật luôn theo đuổi...", multiLine = true)
+        private val behaviorRulesF = makeLabeledField("Quy tắc hành vi", "Những nguyên tắc phải tuân thủ khi phản ứng...", multiLine = true)
+
+        // 3. Thiết lập kịch bản
+        private val worldSettingF = makeLabeledField("Bối cảnh thế giới", "Thời đại, địa điểm, quy luật thế giới...", multiLine = true)
+        private val startingScenarioF = makeLabeledField("Tình huống bắt đầu", "Điều gì đang xảy ra khi bắt đầu chat...", multiLine = true)
+        private val userRoleF = makeLabeledField("Vai trò của user", "VD: Sensei, bạn cùng lớp, người lạ...", multiLine = true)
+        private val initialRelationshipF = makeLabeledField("Quan hệ ban đầu", "VD: Tiền bối - hậu bối, kẻ thù cũ...")
+        private val initialAffectionF = makeLabeledField("Mức độ thân thiết ban đầu", "VD: Người lạ (0%), Quen sơ (25%)...")
+
+        // 4. Cấu hình
+        val configCheck = CheckBox(activity).apply {
+            text = "4. Cấu hình nâng cao (Tin mở đầu, ví dụ thoại, phong cách...)"
+            textSize = 10.5f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.parseColor("#5B21B6"))
+            isChecked = initial.configEnabled
+        }
+        private val openingMsgF = makeLabeledField("Tin nhắn mở đầu", "AI sẽ tự gửi tin này đầu tiên khi tạo đoạn chat...", multiLine = true)
+        private val dialogueExamplesF = makeLabeledField("Các ví dụ hội thoại", "VD:\nUser: ...\nNhân vật: ...", multiLine = true)
+        private val narrativeStyleF = makeLabeledField("Phong cách miêu tả", "VD: Kiểu tin nhắn đời thường, hoặc ngôi thứ ba giàu cảm xúc...", multiLine = true)
+        private val responseLengthF = makeLabeledField("Độ dài phản hồi", "VD: Ngắn (1–2 câu), Vừa (1 đoạn), Dài chi tiết...")
+
+        private val defGroup = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+        private val scenarioGroup = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+        private val configGroup = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+
+        init {
+            // 3 level tabs
+            val levelRow = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
+            CharacterLevel.values().forEachIndexed { idx, lv ->
+                val b = makeBtn(lv.label, "#F1F5F9", "#475569", "#CBD5E1", 9.8f) {
+                    currentLevel = lv
+                    syncVisibility()
+                }
+                levelBtns[lv] = b
+                levelRow.addView(b, LinearLayout.LayoutParams(0, px(29), 1f).apply {
+                    if (idx < CharacterLevel.values().size - 1) marginEnd = px(5)
+                })
+            }
+            root.addView(levelRow, fullWidthParams(7))
+
+            // Basic group (always shown in Character mode)
+            root.addView(makeSectionHeader("1. Cơ bản", "#6D28D9"))
+            root.addView(nicknameF.first)
+            root.addView(shortBioF.first)
+            root.addView(tagsF.first)
+
+            // Definition group
+            defGroup.addView(makeSectionHeader("2. Định nghĩa nhân vật", "#6D28D9"))
+            defGroup.addView(identityRoleF.first)
+            defGroup.addView(appearanceF.first)
+            defGroup.addView(personalityF.first)
+            defGroup.addView(backstoryF.first)
+            defGroup.addView(speechStyleF.first)
+            defGroup.addView(likesF.first)
+            defGroup.addView(dislikesF.first)
+            defGroup.addView(goalsF.first)
+            defGroup.addView(behaviorRulesF.first)
+            root.addView(defGroup)
+
+            // Scenario group
+            scenarioGroup.addView(makeSectionHeader("3. Thiết lập kịch bản", "#6D28D9"))
+            scenarioGroup.addView(worldSettingF.first)
+            scenarioGroup.addView(startingScenarioF.first)
+            scenarioGroup.addView(userRoleF.first)
+            scenarioGroup.addView(initialRelationshipF.first)
+            scenarioGroup.addView(initialAffectionF.first)
+            scenarioGroup.addView(makeChipStrip(
+                listOf("Người lạ (0%)", "Quen sơ (25%)", "Bạn bè (50%)", "Thân thiết (80%)")
+            ) { initialAffectionF.second.setText(it) }, fullWidthParams(6))
+            root.addView(scenarioGroup)
+
+            // Config toggle + group (always at bottom of 1, 2, 3)
+            root.addView(makeDivider("#E2E8F0", 1))
+            configCheck.setOnCheckedChangeListener { _, _ -> syncVisibility() }
+            root.addView(configCheck, fullWidthParams(4))
+
+            configGroup.addView(openingMsgF.first)
+            configGroup.addView(dialogueExamplesF.first)
+            configGroup.addView(narrativeStyleF.first)
+            configGroup.addView(responseLengthF.first)
+            configGroup.addView(makeChipStrip(
+                listOf("Ngắn (1–2 câu)", "Vừa (1 đoạn)", "Dài chi tiết")
+            ) { responseLengthF.second.setText(it) }, fullWidthParams(6))
+
+            configGroup.addView(TextView(activity).apply {
+                text = "Duy trì nhập vai"
+                textSize = 10f
+                setTypeface(null, Typeface.BOLD)
+                setTextColor(Color.parseColor("#3E5066"))
+                setPadding(px(1), 0, 0, px(3))
+            })
+            val stayRow = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
+            val stayOpts = listOf("strict" to "Tuyệt đối", "ooc" to "Cho phép [OOC]", "off" to "Linh hoạt")
+            stayOpts.forEachIndexed { idx, (key, lbl) ->
+                val b = makeBtn(lbl, "#F1F5F9", "#475569", "#CBD5E1", 9.6f) {
+                    stayMode = key
+                    syncStayButtons()
+                }
+                stayBtns[key] = b
+                stayRow.addView(b, LinearLayout.LayoutParams(0, px(28), 1f).apply {
+                    if (idx < stayOpts.size - 1) marginEnd = px(5)
+                })
+            }
+            configGroup.addView(stayRow, fullWidthParams(6))
+            root.addView(configGroup)
+
+            applyProfile(initial, overwriteEmpty = true)
+            syncStayButtons()
+            syncVisibility()
+        }
+
+        private fun makeSectionHeader(text: String, hex: String): TextView = TextView(activity).apply {
+            this.text = text
+            textSize = 10.5f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.parseColor(hex))
+            setPadding(px(1), px(4), 0, px(4))
+        }
+
+        private fun makeChipStrip(items: List<String>, onPick: (String) -> Unit): android.widget.HorizontalScrollView {
+            val row = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
+            items.forEach { label ->
+                row.addView(TextView(activity).apply {
+                    text = label
+                    textSize = 9.2f
+                    setTypeface(null, Typeface.BOLD)
+                    setTextColor(Color.parseColor("#5B21B6"))
+                    background = cardBg("#F5F3FF", 8f, "#DDD6FE", 1f)
+                    setPadding(px(8), px(3), px(8), px(3))
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply { marginEnd = px(5) }
+                    setOnClickListener { onPick(label) }
+                })
+            }
+            return android.widget.HorizontalScrollView(activity).apply {
+                isHorizontalScrollBarEnabled = false
+                addView(row)
+            }
+        }
+
+        private fun syncStayButtons() {
+            stayBtns.forEach { (k, btn) ->
+                val active = k == stayMode
+                btn.background = cardBg(
+                    if (active) "#9B72CF" else "#F1F5F9",
+                    7f,
+                    if (active) "#9B72CF" else "#CBD5E1",
+                    1f
+                )
+                btn.setTextColor(Color.parseColor(if (active) "#FFFFFF" else "#475569"))
+            }
+        }
+
+        fun syncVisibility() {
+            levelBtns.forEach { (lv, btn) ->
+                val active = lv == currentLevel
+                btn.background = cardBg(
+                    if (active) "#9B72CF" else "#F1F5F9",
+                    7f,
+                    if (active) "#9B72CF" else "#CBD5E1",
+                    1f
+                )
+                btn.setTextColor(Color.parseColor(if (active) "#FFFFFF" else "#475569"))
+            }
+            defGroup.visibility = if (currentLevel == CharacterLevel.DEFINITION || currentLevel == CharacterLevel.SCENARIO) {
+                View.VISIBLE
+            } else View.GONE
+            scenarioGroup.visibility = if (currentLevel == CharacterLevel.SCENARIO) View.VISIBLE else View.GONE
+            configGroup.visibility = if (configCheck.isChecked) View.VISIBLE else View.GONE
+        }
+
+        private fun EditText.fill(value: String, overwriteEmpty: Boolean) {
+            if (overwriteEmpty || value.isNotBlank()) setText(value)
+        }
+
+        fun applyProfile(p: CharacterProfile, overwriteEmpty: Boolean = false) {
+            nicknameF.second.fill(p.nickname, overwriteEmpty)
+            shortBioF.second.fill(p.shortBio, overwriteEmpty)
+            tagsF.second.fill(p.tags, overwriteEmpty)
+
+            if (overwriteEmpty || currentLevel != CharacterLevel.BASIC) {
+                identityRoleF.second.fill(p.identityRole, overwriteEmpty)
+                appearanceF.second.fill(p.appearance, overwriteEmpty)
+                personalityF.second.fill(p.personality, overwriteEmpty)
+                backstoryF.second.fill(p.backstory, overwriteEmpty)
+                speechStyleF.second.fill(p.speechStyle, overwriteEmpty)
+                likesF.second.fill(p.likes, overwriteEmpty)
+                dislikesF.second.fill(p.dislikes, overwriteEmpty)
+                goalsF.second.fill(p.goals, overwriteEmpty)
+                behaviorRulesF.second.fill(p.behaviorRules, overwriteEmpty)
+            }
+            if (overwriteEmpty || currentLevel == CharacterLevel.SCENARIO) {
+                worldSettingF.second.fill(p.worldSetting, overwriteEmpty)
+                startingScenarioF.second.fill(p.startingScenario, overwriteEmpty)
+                userRoleF.second.fill(p.userRole, overwriteEmpty)
+                initialRelationshipF.second.fill(p.initialRelationship, overwriteEmpty)
+                initialAffectionF.second.fill(p.initialAffection, overwriteEmpty)
+            }
+            if (overwriteEmpty || configCheck.isChecked) {
+                openingMsgF.second.fill(p.openingMessage, overwriteEmpty)
+                dialogueExamplesF.second.fill(p.dialogueExamples, overwriteEmpty)
+                narrativeStyleF.second.fill(p.narrativeStyle, overwriteEmpty)
+                responseLengthF.second.fill(p.responseLength, overwriteEmpty)
+                if (p.stayInCharacterMode in listOf("strict", "ooc", "off")) {
+                    stayMode = p.stayInCharacterMode
+                    syncStayButtons()
+                }
+            }
+        }
+
+        fun readProfile(): CharacterProfile = CharacterProfile(
+            level = currentLevel,
+            configEnabled = configCheck.isChecked,
+            nickname = nicknameF.second.text.toString().trim(),
+            shortBio = shortBioF.second.text.toString().trim(),
+            tags = tagsF.second.text.toString().trim(),
+            identityRole = identityRoleF.second.text.toString().trim(),
+            appearance = appearanceF.second.text.toString().trim(),
+            personality = personalityF.second.text.toString().trim(),
+            backstory = backstoryF.second.text.toString().trim(),
+            speechStyle = speechStyleF.second.text.toString().trim(),
+            likes = likesF.second.text.toString().trim(),
+            dislikes = dislikesF.second.text.toString().trim(),
+            goals = goalsF.second.text.toString().trim(),
+            behaviorRules = behaviorRulesF.second.text.toString().trim(),
+            worldSetting = worldSettingF.second.text.toString().trim(),
+            startingScenario = startingScenarioF.second.text.toString().trim(),
+            userRole = userRoleF.second.text.toString().trim(),
+            initialRelationship = initialRelationshipF.second.text.toString().trim(),
+            initialAffection = initialAffectionF.second.text.toString().trim(),
+            openingMessage = openingMsgF.second.text.toString().trim(),
+            dialogueExamples = dialogueExamplesF.second.text.toString().trim(),
+            narrativeStyle = narrativeStyleF.second.text.toString().trim(),
+            responseLength = responseLengthF.second.text.toString().trim(),
+            stayInCharacterMode = stayMode
+        )
+    }
+
+    private fun triggerCharacterAutoFill(
+        btn: Button,
+        titleInput: EditText,
+        charForm: CharacterFormController,
+        provId: String,
+        modelId: String,
+        isDialogAlive: () -> Boolean
+    ) {
+        val rawQuery = titleInput.text.toString().trim()
+        if (rawQuery.isEmpty()) {
+            Toast.makeText(activity, "Nhập 'Tên nhân vật + tên bộ' vào ô tên trước nhé!", Toast.LENGTH_LONG).show()
+            return
+        }
+        val ready = ensureProviderReadyFor(provId, modelId) ?: return
+        val (prov, apiKey, model) = ready
+        val lvSnap = charForm.currentLevel
+        val cfgSnap = charForm.configCheck.isChecked
+
+        btn.isEnabled = false
+        btn.text = "Đang tìm..."
+        Thread {
+            try {
+                val (rawReply, usedSearch) = fetchCharacterAutoFillRaw(prov, apiKey, model, rawQuery, lvSnap, cfgSnap)
+                val (cleanName, filledProfile) = parseCharacterAutoFillJson(rawReply, lvSnap, cfgSnap)
+                activity.runOnUiThread {
+                    if (isReleased || activity.isFinishing || activity.isDestroyed || !isDialogAlive()) return@runOnUiThread
+                    btn.isEnabled = true
+                    btn.text = "AI tự thêm"
+                    if (cleanName.isNotBlank()) {
+                        titleInput.setText(cleanName)
+                        titleInput.setSelection(cleanName.length)
+                    }
+                    charForm.applyProfile(filledProfile, overwriteEmpty = false)
+                    val srcNote = if (usedSearch) "có tìm kiếm web" else "dữ liệu mô hình"
+                    Toast.makeText(
+                        activity,
+                        "Đã điền hồ sơ \"${cleanName.ifBlank { rawQuery }}\" ($srcNote)! Bạn cứ chỉnh sửa thoải mái.",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+            } catch (e: Exception) {
+                activity.runOnUiThread {
+                    if (isReleased || activity.isFinishing || activity.isDestroyed || !isDialogAlive()) return@runOnUiThread
+                    btn.isEnabled = true
+                    btn.text = "AI tự thêm"
+                    showSimpleError("Lỗi AI tự thêm", humanizeError(e))
+                }
+            }
+        }.start()
+    }
+
+    // ────────── DIALOG: CREATE CONVERSATION (4 MODES) ──────────
     private fun showCreateConversationDialog() {
         var chosenMode = ChatMode.SIRIUS
         var chosenColor = AVATAR_PALETTE[conversations.size % AVATAR_PALETTE.size]
@@ -1715,27 +2561,27 @@ Viết bằng tiếng Việt tự nhiên, bám sát kịch bản mở đầu do 
         lateinit var dialog: AlertDialog
         val shell = makeDialogShell("Tạo cuộc trò chuyện mới", "Chọn chế độ, đặt tên, avatar và model.")
 
-        // 3 mode tabs
-        val modeRow = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
+        // 4 mode tabs arranged in clean 2x2 grid for landscape screens
+        val modeGrid = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
         val modeBtns = linkedMapOf<ChatMode, Button>()
 
-        // Avatar + Title row
+        // Avatar + Title + optional AI auto-fill row
         val identityRow = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
+        val titleInput = makeEditText("", "Tên cuộc trò chuyện (tự do)...", singleLine = true)
         val avatarPreview = CircleAvatarView(activity, null, "N", chosenColor)
         val pickAvatarAction = {
             requestAvatarPick { bmp ->
                 pickedAvatar = bmp
-                avatarPreview.update(bmp, nameHint(nameEditOrNull = null), chosenColor)
+                avatarPreview.update(bmp, titleInput.text.toString().ifBlank { "N" }, chosenColor)
             }
         }
         avatarPreview.setOnClickListener { pickAvatarAction() }
         identityRow.addView(avatarPreview, LinearLayout.LayoutParams(px(46), px(46)).apply { marginEnd = px(10) })
 
         val nameCol = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
-        val titleInput = makeEditText("", "Tên cuộc trò chuyện (tự do)...", singleLine = true)
         titleInput.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
@@ -1743,7 +2589,33 @@ Viết bằng tiếng Việt tự nhiên, bám sát kịch bản mở đầu do 
             }
             override fun afterTextChanged(s: Editable?) {}
         })
-        nameCol.addView(titleInput, fullWidthParams(4))
+
+        val charForm = CharacterFormController()
+        val aiFillBtn = makeBtn("AI tự thêm", "#9B72CF", "#FFFFFF", "#9B72CF", 9.6f) {}
+        aiFillBtn.setOnClickListener {
+            triggerCharacterAutoFill(aiFillBtn, titleInput, charForm, chosenProvId, chosenModel) {
+                dialog.isShowing
+            }
+        }
+        aiFillBtn.visibility = View.GONE
+
+        val titleLine = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        titleLine.addView(titleInput, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        titleLine.addView(aiFillBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, px(34)).apply {
+            marginStart = px(6)
+        })
+        nameCol.addView(titleLine, fullWidthParams(4))
+
+        val aiFillHint = TextView(activity).apply {
+            text = "Mẹo: Nhập \"Tên + tên bộ\" (VD: Shiroko Blue Archive) rồi bấm AI tự thêm để tự điền & chuẩn hóa tên."
+            textSize = 9.0f
+            setTextColor(Color.parseColor("#6D28D9"))
+            visibility = View.GONE
+        }
+        nameCol.addView(aiFillHint, fullWidthParams(3))
 
         val avatarMiniRow = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -1803,7 +2675,7 @@ Viết bằng tiếng Việt tự nhiên, bám sát kịch bản mở đầu do 
         }
         syncModelBtnLabel()
 
-        // Dynamic fields for { } placeholders
+        // Dynamic fields for Sirius / Free RP
         val seriesWrap = makeLabeledField("Bộ muốn roleplay (game / anime / phim...)", "VD: Fate, Genshin, Blue Archive...")
         val ocWrap = makeLabeledField("Miêu tả Chân Danh / OC của bạn", "Ngoại hình, tính cách, sơ lược năng lực...", multiLine = true)
         val masterWrap = makeLabeledField("Linh Chủ (để trống = AI tự chọn)", "Tên nhân vật canon muốn làm Linh Chủ...")
@@ -1822,7 +2694,6 @@ Viết bằng tiếng Việt tự nhiên, bám sát kịch bản mở đầu do 
             setTextColor(Color.parseColor("#334155"))
             isChecked = true
         }
-
         val dynamicHint = TextView(activity).apply {
             textSize = 9.5f
             setTextColor(Color.parseColor("#64748B"))
@@ -1832,14 +2703,21 @@ Viết bằng tiếng Việt tự nhiên, bám sát kịch bản mở đầu do 
             chosenMode = mode
             modeBtns.forEach { (m, btn) ->
                 val active = m == mode
+                val activeHex = if (m == ChatMode.CHARACTER) "#9B72CF" else "#F48DA2"
                 btn.background = cardBg(
-                    if (active) "#F48DA2" else "#F1F5F9",
+                    if (active) activeHex else "#F1F5F9",
                     8f,
-                    if (active) "#F48DA2" else "#CBD5E1",
+                    if (active) activeHex else "#CBD5E1",
                     1f
                 )
                 btn.setTextColor(Color.parseColor(if (active) "#FFFFFF" else "#475569"))
             }
+            val isChar = mode == ChatMode.CHARACTER
+            titleInput.hint = if (isChar) "Tên nhân vật (VD: Shiroko Blue Archive)..." else "Tên cuộc trò chuyện (tự do)..."
+            aiFillBtn.visibility = if (isChar) View.VISIBLE else View.GONE
+            aiFillHint.visibility = if (isChar) View.VISIBLE else View.GONE
+            charForm.root.visibility = if (isChar) View.VISIBLE else View.GONE
+
             when (mode) {
                 ChatMode.SIRIUS -> {
                     seriesWrap.first.visibility = View.VISIBLE
@@ -1863,6 +2741,17 @@ Viết bằng tiếng Việt tự nhiên, bám sát kịch bản mở đầu do 
                     dynamicHint.visibility = View.VISIBLE
                     dynamicHint.text = "Sau khi tạo, bạn sẽ tự nhắn kịch bản mở đầu để bắt đầu câu chuyện."
                 }
+                ChatMode.CHARACTER -> {
+                    seriesWrap.first.visibility = View.GONE
+                    ocWrap.first.visibility = View.GONE
+                    masterWrap.first.visibility = View.GONE
+                    timelineWrap.first.visibility = View.GONE
+                    extraWrap.first.visibility = View.GONE
+                    remindCheck.visibility = View.GONE
+                    autoStartCheck.visibility = View.GONE
+                    dynamicHint.visibility = View.VISIBLE
+                    dynamicHint.text = "Thiết lập Character được ghim cứng trong system prompt — dù chat dài đến đâu AI vẫn luôn nhớ bản thân là ai."
+                }
                 ChatMode.NORMAL -> {
                     seriesWrap.first.visibility = View.GONE
                     ocWrap.first.visibility = View.GONE
@@ -1877,17 +2766,25 @@ Viết bằng tiếng Việt tự nhiên, bám sát kịch bản mở đầu do 
             }
         }
 
-        ChatMode.values().forEachIndexed { idx, m ->
-            val b = makeBtn(m.label, "#F1F5F9", "#475569", "#CBD5E1", 10f) {
-                syncModeUI(m)
+        val rows = listOf(
+            listOf(ChatMode.SIRIUS, ChatMode.FREE_RP),
+            listOf(ChatMode.CHARACTER, ChatMode.NORMAL)
+        )
+        rows.forEachIndexed { rIdx, pair ->
+            val r = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
+            pair.forEachIndexed { cIdx, m ->
+                val b = makeBtn(m.label, "#F1F5F9", "#475569", "#CBD5E1", 10f) { syncModeUI(m) }
+                modeBtns[m] = b
+                r.addView(b, LinearLayout.LayoutParams(0, px(30), 1f).apply {
+                    if (cIdx == 0) marginEnd = px(5)
+                })
             }
-            modeBtns[m] = b
-            modeRow.addView(b, LinearLayout.LayoutParams(0, px(30), 1f).apply {
-                if (idx < ChatMode.values().size - 1) marginEnd = px(5)
-            })
+            modeGrid.addView(r, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { if (rIdx == 0) bottomMargin = px(5) })
         }
 
-        shell.addView(modeRow, fullWidthParams(8))
+        shell.addView(modeGrid, fullWidthParams(8))
         shell.addView(identityRow, fullWidthParams(8))
         shell.addView(modelSelectBtn, fullWidthParams(8))
         shell.addView(seriesWrap.first)
@@ -1895,6 +2792,7 @@ Viết bằng tiếng Việt tự nhiên, bám sát kịch bản mở đầu do 
         shell.addView(masterWrap.first)
         shell.addView(timelineWrap.first)
         shell.addView(extraWrap.first)
+        shell.addView(charForm.root, fullWidthParams(6))
         shell.addView(remindCheck)
         shell.addView(autoStartCheck)
         shell.addView(dynamicHint, fullWidthParams(9))
@@ -1908,23 +2806,30 @@ Viết bằng tiếng Việt tự nhiên, bám sát kịch bản mở đầu do 
 
         btnRow.addView(makeBtn("Tạo cuộc trò chuyện", "#F48DA2", "#FFFFFF", "#F48DA2") {
             val seriesText = seriesWrap.second.text.toString().trim()
+            val rawTitle = titleInput.text.toString().trim()
+
             if ((chosenMode == ChatMode.SIRIUS || chosenMode == ChatMode.FREE_RP) && seriesText.isEmpty()) {
                 Toast.makeText(activity, "Nhập tên bộ muốn roleplay trước nhé!", Toast.LENGTH_SHORT).show()
                 return@makeBtn
             }
-            val rawTitle = titleInput.text.toString().trim()
+            if (chosenMode == ChatMode.CHARACTER && rawTitle.isEmpty()) {
+                Toast.makeText(activity, "Nhập tên nhân vật trước nhé!", Toast.LENGTH_SHORT).show()
+                return@makeBtn
+            }
+
             val finalTitle = rawTitle.ifBlank {
                 when (chosenMode) {
                     ChatMode.SIRIUS -> "Sirius • $seriesText"
                     ChatMode.FREE_RP -> seriesText
+                    ChatMode.CHARACTER -> "Character"
                     ChatMode.NORMAL -> "Chat mới"
                 }
             }
             val id = "conv_" + UUID.randomUUID().toString().replace("-", "").take(10)
             var savedAvatarName = ""
-            pickedAvatar?.let { bmp ->
-                savedAvatarName = saveAvatarBitmap(id, bmp)
-            }
+            pickedAvatar?.let { bmp -> savedAvatarName = saveAvatarBitmap(id, bmp) }
+
+            val now = System.currentTimeMillis()
             val rp = RpParams(
                 series = seriesText,
                 master = masterWrap.second.text.toString().trim(),
@@ -1933,6 +2838,11 @@ Viết bằng tiếng Việt tự nhiên, bám sát kịch bản mở đầu do 
                 ocDesc = ocWrap.second.text.toString().trim(),
                 extraNote = extraWrap.second.text.toString().trim()
             )
+            val charProfile = if (chosenMode == ChatMode.CHARACTER) charForm.readProfile() else CharacterProfile()
+            val openingText = if (chosenMode == ChatMode.CHARACTER && charProfile.configEnabled) {
+                charProfile.openingMessage.trim()
+            } else ""
+
             val conv = Conversation(
                 id = id,
                 title = finalTitle,
@@ -1942,15 +2852,22 @@ Viết bằng tiếng Việt tự nhiên, bám sát kịch bản mở đầu do 
                 avatarColorHex = chosenColor,
                 avatarFile = savedAvatarName,
                 rpParams = rp,
-                updatedAt = System.currentTimeMillis(),
+                updatedAt = now,
                 lastPreview = when (chosenMode) {
                     ChatMode.SIRIUS -> "Sirius • $seriesText"
                     ChatMode.FREE_RP -> "Gửi kịch bản mở đầu..."
+                    ChatMode.CHARACTER -> openingText.ifBlank {
+                        charProfile.shortBio.ifBlank { charProfile.tags.ifBlank { "Character • $finalTitle" } }
+                    }.replace('\n', ' ')
                     ChatMode.NORMAL -> "Cuộc trò chuyện mới"
-                }
+                },
+                characterProfile = charProfile
             )
             conversations.add(0, conv)
             saveConversations()
+            if (openingText.isNotEmpty()) {
+                saveMessages(id, listOf(ChatMsg("assistant", openingText, now)))
+            }
             dialog.dismiss()
 
             listFilter = ListFilter.ALL
@@ -1972,22 +2889,162 @@ Viết bằng tiếng Việt tự nhiên, bám sát kịch bản mở đầu do 
         dialog = showStyledDialog(wrapScroll(shell))
     }
 
+    // ────────── DIALOG: EDIT EXISTING CHARACTER ──────────
+    private fun showEditCharacterDialog(conv: Conversation) {
+        var chosenColor = conv.avatarColorHex
+        var pickedAvatar: Bitmap? = null
+        var avatarCleared = false
+        val existingBmp = resolveAvatarBitmap(conv)
+
+        lateinit var dialog: AlertDialog
+        val shell = makeDialogShell("Chỉnh sửa Character", "Mọi thay đổi áp dụng ngay vào thiết lập cứng của đoạn chat.")
+
+        val titleInput = makeEditText(conv.title, "Tên nhân vật (VD: Shiroko Blue Archive)...", singleLine = true)
+        val preview = CircleAvatarView(activity, existingBmp, conv.title, chosenColor)
+        val charForm = CharacterFormController(conv.characterProfile)
+
+        val aiFillBtn = makeBtn("AI tự thêm", "#9B72CF", "#FFFFFF", "#9B72CF", 9.6f) {}
+        aiFillBtn.setOnClickListener {
+            triggerCharacterAutoFill(aiFillBtn, titleInput, charForm, conv.providerId, conv.modelId) {
+                dialog.isShowing
+            }
+        }
+
+        val identityRow = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        preview.setOnClickListener {
+            requestAvatarPick { bmp ->
+                pickedAvatar = bmp
+                avatarCleared = false
+                preview.update(bmp, titleInput.text.toString().ifBlank { "?" }, chosenColor)
+            }
+        }
+        identityRow.addView(preview, LinearLayout.LayoutParams(px(46), px(46)).apply { marginEnd = px(10) })
+
+        val nameCol = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+        val titleLine = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        titleLine.addView(titleInput, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        titleLine.addView(aiFillBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, px(34)).apply {
+            marginStart = px(6)
+        })
+        nameCol.addView(titleLine, fullWidthParams(4))
+
+        val paletteRow = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        paletteRow.addView(makeBtn("Chọn ảnh", "#EBF3FA", "#2A3B4F", "#CBD5E1", 9.5f) {
+            requestAvatarPick { bmp ->
+                pickedAvatar = bmp
+                avatarCleared = false
+                preview.update(bmp, titleInput.text.toString().ifBlank { "?" }, chosenColor)
+            }
+        }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, px(24)).apply { marginEnd = px(6) })
+        AVATAR_PALETTE.forEach { hex ->
+            val dot = View(activity).apply {
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(Color.parseColor(hex))
+                }
+                setOnClickListener {
+                    chosenColor = hex
+                    pickedAvatar = null
+                    avatarCleared = true
+                    preview.update(null, titleInput.text.toString().ifBlank { "?" }, chosenColor)
+                }
+            }
+            paletteRow.addView(dot, LinearLayout.LayoutParams(px(18), px(18)).apply { marginEnd = px(5) })
+        }
+        nameCol.addView(paletteRow)
+        identityRow.addView(nameCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+
+        shell.addView(identityRow, fullWidthParams(8))
+        shell.addView(charForm.root, fullWidthParams(6))
+
+        val syncOpeningCheck = CheckBox(activity).apply {
+            text = "Cập nhật tin nhắn mở đầu (nếu tin đầu là của AI)"
+            textSize = 10f
+            setTextColor(Color.parseColor("#475569"))
+            isChecked = false
+        }
+        shell.addView(syncOpeningCheck, fullWidthParams(8))
+
+        val actions = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
+        actions.addView(makeBtn("Hủy", "#F1F5F9", "#475569", "#CBD5E1") {
+            dialog.dismiss()
+        }, LinearLayout.LayoutParams(0, px(34), 1f).apply { marginEnd = px(6) })
+        actions.addView(makeBtn("Lưu Character", "#9B72CF", "#FFFFFF", "#9B72CF") {
+            val newTitle = titleInput.text.toString().trim()
+            if (newTitle.isEmpty()) {
+                Toast.makeText(activity, "Tên nhân vật không được để trống!", Toast.LENGTH_SHORT).show()
+                return@makeBtn
+            }
+            conv.title = newTitle
+            conv.avatarColorHex = chosenColor
+            if (pickedAvatar != null) {
+                conv.avatarFile = saveAvatarBitmap(conv.id, pickedAvatar!!)
+            } else if (avatarCleared && conv.avatarFile.isNotEmpty()) {
+                File(avatarsDir, conv.avatarFile).delete()
+                conv.avatarFile = ""
+                avatarCache.remove(conv.id)
+            }
+            val updatedProfile = charForm.readProfile()
+            conv.characterProfile = updatedProfile
+
+            if (syncOpeningCheck.isChecked && updatedProfile.configEnabled && updatedProfile.openingMessage.isNotBlank()) {
+                val list = if (activeConvId == conv.id) activeMessages else loadMessagesFromDisk(conv.id).toMutableList()
+                val newOpening = updatedProfile.openingMessage.trim()
+                if (list.isEmpty()) {
+                    list.add(ChatMsg("assistant", newOpening, System.currentTimeMillis()))
+                } else if (list.first().role == "assistant") {
+                    list[0].text = newOpening
+                }
+                saveMessages(conv.id, list)
+                conv.lastPreview = list.last().text.replace('\n', ' ')
+            }
+
+            saveConversations()
+            rebuildConversationList()
+            if (activeConvId == conv.id) renderActiveChat(scrollToBottom = false, animateLast = false)
+            Toast.makeText(activity, "Đã cập nhật ${conv.title}!", Toast.LENGTH_SHORT).show()
+            dialog.dismiss()
+        }, LinearLayout.LayoutParams(0, px(34), 1.3f))
+        shell.addView(actions)
+
+        dialog = showStyledDialog(wrapScroll(shell))
+    }
+
     private fun nameHint(nameHint: String? = null, nameEditOrNull: EditText?): String =
         nameEditOrNull?.text?.toString()?.trim()?.ifBlank { "N" } ?: (nameHint ?: "N")
 
     // ────────── CONVERSATION MENU / EDIT IDENTITY ──────────
     private fun showConversationMenuDialog(conv: Conversation) {
-        val options = arrayOf(
-            "Đổi tên & avatar",
-            "Đổi mô hình (provider / model)",
-            "Làm mới tin nhắn",
-            "Xóa cuộc trò chuyện"
-        )
+        val isChar = conv.mode == ChatMode.CHARACTER
+        val options = if (isChar) {
+            arrayOf(
+                "Chỉnh sửa Character (prompt)",
+                "Đổi mô hình (provider / model)",
+                "Làm mới tin nhắn",
+                "Xóa cuộc trò chuyện"
+            )
+        } else {
+            arrayOf(
+                "Đổi tên & avatar",
+                "Đổi mô hình (provider / model)",
+                "Làm mới tin nhắn",
+                "Xóa cuộc trò chuyện"
+            )
+        }
         AlertDialog.Builder(activity)
             .setTitle(conv.title)
             .setItems(options) { _, which ->
                 when (which) {
-                    0 -> showEditIdentityDialog(conv)
+                    0 -> if (isChar) showEditCharacterDialog(conv) else showEditIdentityDialog(conv)
                     1 -> showQuickModelPickerDialog(conv)
                     2 -> {
                         AlertDialog.Builder(activity)
@@ -2555,7 +3612,7 @@ Viết bằng tiếng Việt tự nhiên, bám sát kịch bản mở đầu do 
                 "• [nội dung] : Tin nhắn ngoài roleplay (OOC)\n" +
                 "• \"nội dung\" : Lời thoại nhân vật nói ra\n" +
                 "• *nội tâm* : Suy nghĩ thầm của nhân vật\n\n" +
-                "• Thanh bên trái: icon trần + tạo đoạn chat mới (Sirius / Tự do / Thường), icon tầng để đổi nhanh model cho đoạn chat hiện tại, icon chìa khóa để gắn API Key riêng (BYOK)."
+                "• Thanh bên trái: icon trần + tạo đoạn chat mới (Sirius / Tự do / Character / Thường), icon tầng để đổi nhanh model cho đoạn chat hiện tại, icon chìa khóa để gắn API Key riêng (BYOK)."
             )
             .setPositiveButton("Đã hiểu", null)
             .show()
@@ -2684,7 +3741,8 @@ Viết bằng tiếng Việt tự nhiên, bám sát kịch bản mở đầu do 
                         rpParams = RpParams.fromJson(o.optJSONObject("rpParams")),
                         updatedAt = o.optLong("updatedAt", 0L),
                         lastPreview = o.safeStr("lastPreview"),
-                        unreadCount = o.optInt("unreadCount", 0)
+                        unreadCount = o.optInt("unreadCount", 0),
+                        characterProfile = CharacterProfile.fromJson(o.optJSONObject("characterProfile"))
                     )
                 )
             }
@@ -2707,6 +3765,7 @@ Viết bằng tiếng Việt tự nhiên, bám sát kịch bản mở đầu do 
                     put("updatedAt", c.updatedAt)
                     put("lastPreview", c.lastPreview)
                     put("unreadCount", c.unreadCount)
+                    put("characterProfile", c.characterProfile.toJson())
                 })
             }
             convsFile.writeText(arr.toString(), Charsets.UTF_8)
