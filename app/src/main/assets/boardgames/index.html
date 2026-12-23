@@ -132,6 +132,7 @@
     background: rgba(239,68,68,0.18); color: #fecaca;
     font-size: 10.5px; font-weight: 700; cursor: pointer;
   }
+  button:disabled { opacity: 0.55; cursor: not-allowed; }
   .btn-primary:active, .btn-pink:active, .btn-soft:active, .btn-danger:active { transform: scale(0.96); }
   .row { display: flex; gap: 7px; align-items: center; }
   .preset-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
@@ -348,7 +349,7 @@
         <div class="game-ico">♛</div>
         <div>
           <h4>Cờ Vua</h4>
-          <p>FIDE • AI 4 cấp • Online</p>
+          <p>FIDE (chess.js) • AI 4 cấp</p>
         </div>
       </div>
       <div class="game-card locked">
@@ -580,6 +581,7 @@
 <script src="core/net_mqtt.js"></script>
 <script src="core/game_core.js"></script>
 <script src="chess_pieces.js"></script>
+<script src="vendor/chess_lib.js"></script>
 <script src="games/chess.js"></script>
 <script>
 (function () {
@@ -587,6 +589,14 @@
   const Core = window.HinaBoardCore;
   const Pieces = window.HinaChessPieces;
   const Meta = window.HinaChessMeta;
+  const $ = (id) => document.getElementById(id);
+
+  // Chốt an toàn nếu chưa chép vendor/chess_lib.js
+  if (!Core || !window.ChessJS || !Meta) {
+    if ($('btnTopBack')) $('btnTopBack').onclick = () => { if (Core && Core.closeHub) Core.closeHub(); };
+    if (Core && Core.toast) Core.toast('Thiếu vendor/chess_lib.js hoặc lỗi nạp games/chess.js!');
+    return;
+  }
 
   const THEMES = [
     { id: 'hina',    label: 'Xanh Hina', l: '#e6f0fb', d: '#6d9bc3', cl: '#456d91', cd: '#e6f0fb' },
@@ -596,11 +606,11 @@
   ];
 
   const TIME_CONTROLS = [
-    { id: 'none', label: '∞', baseMs: 0, incMs: 0 },
-    { id: '1+0',  label: '1+0', baseMs: 60000, incMs: 0 },
-    { id: '3+2',  label: '3+2', baseMs: 180000, incMs: 2000 },
-    { id: '5+0',  label: '5+0', baseMs: 300000, incMs: 0 },
-    { id: '10+0', label: '10+0', baseMs: 600000, incMs: 0 },
+    { id: 'none',  label: '∞',     baseMs: 0,      incMs: 0 },
+    { id: '1+0',   label: '1+0',   baseMs: 60000,  incMs: 0 },
+    { id: '3+2',   label: '3+2',   baseMs: 180000, incMs: 2000 },
+    { id: '5+0',   label: '5+0',   baseMs: 300000, incMs: 0 },
+    { id: '10+0',  label: '10+0',  baseMs: 600000, incMs: 0 },
     { id: '15+10', label: '15+10', baseMs: 900000, incMs: 10000 }
   ];
 
@@ -632,12 +642,12 @@
     legalTargets: [],
     premove: null,       // { from, to, promo }
     hintMove: null,      // { from, to }
-    replayIdx: -1,       // -1 = live (hiện tại), 0 = startpos, 1..N = sau nước thứ i
+    replayIdx: -1,       // -1 = live, 0 = startpos, 1..N = sau nước thứ i
     lastSeqRendered: -1,
     lastResultShown: false,
     lastPhase: 'idle',
     lastSnap: null,
-    pendingPromo: null,  // { from, to, isPremove }
+    pendingPromo: null,  // { from, to }
     drag: null           // { fromSq, startX, startY, moved, piece }
   };
 
@@ -661,16 +671,15 @@
         o.connect(g); g.connect(audioCtx.destination);
         o.start(now + (offset || 0)); o.stop(now + (offset || 0) + dur + 0.02);
       };
-      if (kind === 'move')    { tone(320, 0.055, 0.16, 'triangle'); }
-      else if (kind === 'cap') { tone(190, 0.08, 0.24, 'square'); tone(120, 0.09, 0.16, 'triangle', 0.02); }
+      if (kind === 'move')       { tone(320, 0.055, 0.16, 'triangle'); }
+      else if (kind === 'cap')   { tone(190, 0.08, 0.24, 'square'); tone(120, 0.09, 0.16, 'triangle', 0.02); }
       else if (kind === 'check') { tone(580, 0.09, 0.18, 'sine'); tone(780, 0.14, 0.16, 'sine', 0.07); }
-      else if (kind === 'end') { tone(440, 0.14, 0.16, 'triangle', 0); tone(554, 0.14, 0.16, 'triangle', 0.1); tone(660, 0.25, 0.18, 'triangle', 0.2); }
+      else if (kind === 'end')   { tone(440, 0.14, 0.16, 'triangle', 0); tone(554, 0.14, 0.16, 'triangle', 0.1); tone(660, 0.25, 0.18, 'triangle', 0.2); }
       else if (kind === 'start') { tone(392, 0.09, 0.14, 'sine', 0); tone(523, 0.15, 0.16, 'sine', 0.08); }
     } catch (_) {}
   }
 
   // DOM refs
-  const $ = (id) => document.getElementById(id);
   const lobbyView = $('lobbyView');
   const matchView = $('matchView');
   const boardZone = $('boardZone');
@@ -857,7 +866,8 @@
     $('btnJoinRoom').onclick = () => startJoinOnline();
     $('btnLoadFen').onclick = () => {
       const fen = $('inpFen').value.trim();
-      if (!Meta.validateFen(fen)) { Core.toast('Chuỗi FEN không hợp lệ!'); return; }
+      const v = Meta.validateFenDetail ? Meta.validateFenDetail(fen) : { ok: Meta.validateFen(fen) };
+      if (!v.ok) { Core.toast('FEN lỗi: ' + (v.error || 'không hợp lệ')); return; }
       startAiGame(fen);
     };
 
@@ -1000,17 +1010,17 @@
     ui.lastSnap = snap;
     if (snap.mode === 'lobby') return;
 
-    // Guest tu xoay ban khi vua nhan ghe
+    // Guest tự xoay bàn khi vừa nhận ghế
     if (snap.mode === 'online' && snap.role === 'guest' && snap.mySeat >= 0 && ui.lastPhase === 'joining' && snap.phase === 'playing') {
       ui.flipped = snap.mySeat === 1;
     }
 
-    // Tu xoay khi 2 nguoi chung may
+    // Tự xoay khi 2 người chung máy
     if (snap.mode === 'local_2p' && ui.autoFlipLocal && snap.seq !== ui.lastSeqRendered) {
       ui.flipped = snap.turn === 1;
     }
 
-    // Phat am thanh khi co nuoc moi
+    // Phát âm thanh khi có nước mới
     if (snap.seq > ui.lastSeqRendered && ui.lastSeqRendered >= 0 && ctrl.engine) {
       const hist = ctrl.engine.getHistory();
       const last = hist[hist.length - 1];
@@ -1037,7 +1047,7 @@
     ui.lastPhase = snap.phase;
     renderAll();
 
-    // Premove tu dong di khi den luot minh
+    // Premove tự động đi khi đến lượt mình
     if (ui.premove && snap.phase === 'playing' && (snap.mode === 'online' || snap.mode === 'ai') && snap.turn === snap.mySeat) {
       const pm = ui.premove;
       ui.premove = null;
@@ -1052,7 +1062,7 @@
       }, 45);
     }
 
-    // Hien modal ket thuc van
+    // Hiện modal kết thúc ván
     if (snap.phase === 'finished' && snap.result && !ui.lastResultShown) {
       ui.lastResultShown = true;
       showResultModal(snap);
@@ -1085,6 +1095,8 @@
       insufficient: 'Hòa do thiếu quân chiếu bí.',
       agreement: 'Hai bên đồng ý hòa.',
       timeout: 'Hết thời gian!',
+      timeout_insufficient: 'Hết giờ, nhưng đối thủ không đủ quân chiếu bí — Hòa!',
+      draw: 'Ván cờ hòa.',
       resign: 'Đã đầu hàng.',
       opponent_resign: 'Đối thủ đã đầu hàng.'
     };
@@ -1135,14 +1147,14 @@
     roomBanner.classList.remove('show');
     if (snap.mode === 'online' && snap.phase === 'waiting') {
       roomBanner.classList.add('show');
-      roomBanner.innerHTML = '<span>Đang chờ đối thủ • Mã: <b>' + snap.roomCode + '</b></span><div class="spacer"></div>';
+      roomBanner.innerHTML = '<span>Đang chờ đối thủ • Mã: <b>' + escapeHtml(snap.roomCode) + '</b></span><div class="spacer"></div>';
       const b = document.createElement('button');
       b.className = 'btn-soft'; b.textContent = 'Chép mã';
       b.onclick = () => Core.copyText(snap.roomCode);
       roomBanner.appendChild(b);
     } else if (snap.mode === 'online' && snap.phase === 'joining') {
       roomBanner.classList.add('show');
-      roomBanner.innerHTML = '<span>Đang kết nối phòng <b>' + snap.roomCode + '</b>...</span>';
+      roomBanner.innerHTML = '<span>Đang kết nối phòng <b>' + escapeHtml(snap.roomCode) + '</b>...</span>';
     } else if (snap.mode === 'online' && snap.drawOfferBy >= 0 && snap.phase === 'playing') {
       roomBanner.classList.add('show');
       if (snap.drawOfferBy === snap.mySeat) {
@@ -1377,15 +1389,22 @@
   function renderActionBar(snap) {
     const bar = $('actionBar');
     bar.innerHTML = '';
-    const mk = (lbl, cls, fn) => {
+    const mk = (lbl, cls, fn, disabled) => {
       const b = document.createElement('button');
       b.className = cls; b.textContent = lbl; b.onclick = fn;
+      if (disabled) b.disabled = true;
       bar.appendChild(b);
     };
 
     if (snap.mode === 'online') {
       if (snap.phase === 'playing') {
-        mk('Cầu hòa', 'btn-soft', () => ctrl.offerDraw && ctrl.offerDraw());
+        if (snap.drawOfferBy === snap.mySeat) {
+          mk('Đã gửi hòa', 'btn-soft', () => {}, true);
+        } else if (snap.drawOfferBy >= 0) {
+          mk('Nhận hòa', 'btn-primary', () => ctrl.respondDraw && ctrl.respondDraw(true));
+        } else {
+          mk('Cầu hòa', 'btn-soft', () => ctrl.offerDraw && ctrl.offerDraw());
+        }
         mk('Đầu hàng', 'btn-danger', () => { if (confirm('Bạn chắc chắn muốn đầu hàng?')) ctrl.resign(); });
       } else if (snap.phase === 'finished') {
         mk(snap.myRematch ? 'Chờ...' : 'Đấu lại', 'btn-primary', () => ctrl.requestRematch());
@@ -1521,7 +1540,7 @@
         attemptMoveOrPromo(ui.selectedSq, sq);
         return;
       }
-      if (!isMyTurnNow() && ui.allowPremove && pCol !== ui.lastSnap.mySeat) {
+      if (!isMyTurnNow() && ui.allowPremove && ui.lastSnap && pCol !== ui.lastSnap.mySeat) {
         attemptMoveOrPromo(ui.selectedSq, sq);
         return;
       }
