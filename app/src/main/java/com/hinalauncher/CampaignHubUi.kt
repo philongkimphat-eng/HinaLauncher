@@ -54,6 +54,8 @@ class CampaignHubUi(
         fun onOpenOpsu()
         fun onOpenPs1()
         fun onOpenVn(): Boolean = false
+        fun onOpenBoardGame(): Boolean = false
+        fun onLaunchBoardGame(gameId: String): Boolean = false
         fun onOpenStats()
         fun onRefreshStorage()
         fun onOpenRam()
@@ -97,6 +99,7 @@ class CampaignHubUi(
     private var videoH = 0
 
     private var overlayRoot: FrameLayout? = null
+    private var intellectualHub: IntellectualGamesHubUi? = null
     private var bgImageView: ImageView? = null
     private var scrimView: View? = null
     private var topBarWrap: FrameLayout? = null
@@ -144,8 +147,7 @@ class CampaignHubUi(
             isFocusableInTouchMode = true
             setOnKeyListener { _, keyCode, event ->
                 if (keyCode == KeyEvent.KEYCODE_BACK && event.action == KeyEvent.ACTION_UP) {
-                    dismiss()
-                    true
+                    handleBack()
                 } else false
             }
         }
@@ -235,17 +237,33 @@ class CampaignHubUi(
         playEnterAnim()
     }
 
+    fun handleBack(): Boolean {
+        if (!isShowing) return false
+        if (intellectualHub?.handleBack() == true) return true
+        dismiss()
+        return true
+    }
+
     fun onPause() {
         isHostPaused = true
+        pauseBgVideo()
+    }
+
+    fun onResume() {
+        isHostPaused = false
+        resumeBgVideoIfAllowed()
+    }
+
+    private fun pauseBgVideo() {
         try {
             val mp = bgVideoPlayer
             if (mp != null && isVideoPrepared && mp.isPlaying) mp.pause()
         } catch (_: Exception) {}
     }
 
-    fun onResume() {
-        isHostPaused = false
-        if (!isShowing || isClosing) return
+    private fun resumeBgVideoIfAllowed() {
+        if (isHostPaused || !isShowing || isClosing) return
+        if (intellectualHub?.isShowing() == true) return
         try {
             val mp = bgVideoPlayer
             if (mp != null && isVideoPrepared && !mp.isPlaying) mp.start()
@@ -257,6 +275,10 @@ class CampaignHubUi(
         if (!isShowing || isClosing) return
         isClosing = true
 
+        if (intellectualHub?.isShowing() == true) {
+            intellectualHub?.dismiss(notifyClose = false)
+        }
+
         val accel = AccelerateInterpolator(1.5f)
         bgVideoView?.animate()?.alpha(0f)?.setDuration(190L)?.start()
         bgImageView?.animate()?.alpha(0f)?.setDuration(190L)?.start()
@@ -266,6 +288,8 @@ class CampaignHubUi(
         gridCanvas?.animate()?.translationX(dpF(52f))?.alpha(0f)
             ?.setDuration(190L)?.setInterpolator(accel)
             ?.withEndAction {
+                intellectualHub?.destroy()
+                intellectualHub = null
                 releaseVideoPlayer()
                 bgImageView?.setImageBitmap(null)
                 hostRoot.removeView(root)
@@ -291,6 +315,8 @@ class CampaignHubUi(
     }
 
     fun release() {
+        intellectualHub?.destroy()
+        intellectualHub = null
         releaseVideoPlayer()
         overlayRoot?.let {
             bgImageView?.setImageBitmap(null)
@@ -327,6 +353,32 @@ class CampaignHubUi(
                 skewPx = dpF(4f)
             )
         }
+    }
+
+    // ────────── HUB CO TRI TUE (BLUE ARCHIVE) ──────────
+    private fun openIntellectualHub() {
+        if (isClosing) return
+        val hub = intellectualHub ?: IntellectualGamesHubUi(
+            context = context,
+            onLaunchGame = { gameId ->
+                if (!callbacks.onLaunchBoardGame(gameId)) {
+                    resumeBgVideoIfAllowed()
+                    Toast.makeText(
+                        context,
+                        "Đã chọn $gameId — hãy nối callbacks.onLaunchBoardGame(\"$gameId\") tới bàn cờ!",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                    overlayRoot?.requestFocus()
+                }
+            },
+            onClose = {
+                resumeBgVideoIfAllowed()
+                overlayRoot?.requestFocus()
+            }
+        ).also { intellectualHub = it }
+
+        pauseBgVideo()
+        hub.show(hostRoot)
     }
 
     // ────────── VIDEO BACKGROUND TU ASSETS/LOPPY_ICONS ──────────
@@ -430,7 +482,7 @@ class CampaignHubUi(
                     videoW,
                     videoH
                 )
-                if (!isHostPaused) {
+                if (!isHostPaused && intellectualHub?.isShowing() != true) {
                     try { player.start() } catch (_: Exception) {}
                 }
                 bgVideoView?.let { tv ->
@@ -827,11 +879,9 @@ class CampaignHubUi(
             fallbackStart = "#0EA5E9",
             fallbackEnd = "#1E3A8A"
         ) {
-            Toast.makeText(
-                context,
-                "Cờ Trí Tuệ (Cờ vua, Cờ tướng, Cờ vây...) sẽ sớm cập nhật!",
-                Toast.LENGTH_SHORT
-            ).show()
+            if (!callbacks.onOpenBoardGame()) {
+                openIntellectualHub()
+            }
         }
         placeSlanted(boardGameCard, padX, botY + padY, slimW, slimH)
         animatedCards.add(boardGameCard)
@@ -858,7 +908,7 @@ class CampaignHubUi(
         placeSlanted(lockScrim, padX, botY + padY + (slimH + slimGap) * 2f, slimW, slimH)
         animatedCards.add(lockScrim)
 
-        // ── DUOI PHAI: Hang 1 (3 the doc: Retro PS1 | Hina VN | Khoa) ──
+        // ── DUOI PHAI: Hang 1 (3 the doc: Retro PS1 | Visual Novel | Khoa) ──
         val rightX0 = leftPanelW + panelGap + padX
         val rightInnerW = rightPanelW - padX * 2f
         val rGapY = dpF(5.5f)
@@ -888,14 +938,14 @@ class CampaignHubUi(
 
         val vnCard = buildFooterCard(
             iconKey = "campaign_vn",
-            title = "Hina VN",
+            title = "Visual Novel",
             subtitle = null,
             heightPx = r1H,
             footerRatio = 0.27f,
             locked = false,
             fallbackStart = "#EC4899",
             fallbackEnd = "#4C1D95",
-            titleSizeSp = 9.2f,
+            titleSizeSp = 8.2f,
             subSizeSp = 0f,
             showDot = true
         ) {
@@ -1176,7 +1226,7 @@ class CampaignHubUi(
         }.onFailure {
             Toast.makeText(
                 context,
-                "Không mở được Hina VN (${it.javaClass.simpleName}) — kiểm tra khai báo VnLibraryActivity trong AndroidManifest.xml.",
+                "Không mở được Visual Novel (${it.javaClass.simpleName}) — kiểm tra khai báo VnLibraryActivity trong AndroidManifest.xml.",
                 Toast.LENGTH_LONG
             ).show()
         }
