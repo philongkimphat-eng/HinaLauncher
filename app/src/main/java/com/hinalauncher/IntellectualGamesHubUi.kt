@@ -1,4 +1,4 @@
-package com.example.hinalauncher // <-- Đổi dòng này cho khớp đúng package của CampaignHubUi.kt
+package com.hinalauncher // <-- Đổi dòng này cho khớp đúng package của CampaignHubUi.kt
 
 import android.animation.AnimatorSet
 import android.animation.ObjectAnimator
