@@ -2,6 +2,7 @@ package com.hinalauncher
 
 import android.animation.ObjectAnimator
 import android.animation.ValueAnimator
+import android.app.Activity
 import android.app.AlertDialog
 import android.content.Context
 import android.content.Intent
@@ -52,6 +53,7 @@ import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import java.io.File
 import java.io.FileOutputStream
@@ -99,6 +101,18 @@ class MainActivity : AppCompatActivity() {
     private var campaignHub: CampaignHubUi? = null
     private var momoTalk: MomoTalkOverlayUi? = null
     private var browserOverlay: HinaBrowserOverlay? = null
+
+    // 1. Khai báo Launcher nhận file nhạc từ máy (dùng API AndroidX sẵn có)
+    private val boardBgmPicker = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            boardFloating.handleAudioPickerResult(result.data)
+        }
+    }
+
+    // 2. Khởi tạo bong bóng hỗ trợ
+    private lateinit var boardFloating: BoardGameFloatingSupport
 
     private val statsTicker = object : Runnable {
         override fun run() {
@@ -196,6 +210,19 @@ class MainActivity : AppCompatActivity() {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
             )
         }
+
+        boardFloating = BoardGameFloatingSupport(
+            context = this,
+            hostRoot = rootFrame, // FrameLayout gốc chứa WebView bàn cờ
+            onRequestPickAudio = {
+                runCatching { boardBgmPicker.launch(boardFloating.createAudioPickerIntent()) }
+                    .onFailure { Toast.makeText(this, "Máy không có trình chọn âm thanh", Toast.LENGTH_SHORT).show() }
+            },
+            onExitGame = {
+                // Đóng overlay WebView Cờ Vua của bạn ở đây
+                // VD: boardGameOverlay.dismiss()
+            }
+        )
 
         customBgView = ImageView(this).apply {
             scaleType = ImageView.ScaleType.CENTER_CROP
@@ -1167,6 +1194,14 @@ class MainActivity : AppCompatActivity() {
                     musicPlayer.onPause()
                     startActivity(Intent(this@MainActivity, RetroActivity::class.java))
                 }
+                override fun onLaunchBoardGame(gameId: String): Boolean {
+                    if (gameId == "chess") {
+                        // Gọi hàm mở BoardGameOverlayUi của bạn ở đây
+                        // VD: boardGameOverlay.show()
+                        return true
+                    }
+                    return false
+                }
                 override fun onOpenStats() {
                     showAppStatsDialog()
                 }
@@ -1865,6 +1900,9 @@ class MainActivity : AppCompatActivity() {
 
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
+        if (campaignHub?.handleBack() == true) {
+            return
+        }
         if (browserOverlay?.handleBack() == true) {
             return
         }
