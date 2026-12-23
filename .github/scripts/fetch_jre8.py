@@ -2541,6 +2541,192 @@ public final class HinaOpsuTrap {
         trapLog(sb.toString());
     }
 
+    private static java.lang.reflect.Method mGlTexImage2D, mGlBindTexture, mGlTexParamI, mGlTexParamF, mGlEnable, mGlDisable, mGlGetError;
+    private static boolean gl1dInitDone = false;
+    private static boolean gl1dBindLogged = false;
+    private static int gl1dImgLogCount = 0;
+
+    private static void initGl1DMethods() {
+        if (gl1dInitDone) return;
+        gl1dInitDone = true;
+        try {
+            Class<?> gl = Class.forName("org.lwjgl.opengl.GL11");
+            mGlTexImage2D = gl.getMethod("glTexImage2D", int.class, int.class, int.class, int.class, int.class, int.class, int.class, int.class, java.nio.ByteBuffer.class);
+            mGlBindTexture = gl.getMethod("glBindTexture", int.class, int.class);
+            mGlTexParamI = gl.getMethod("glTexParameteri", int.class, int.class, int.class);
+            mGlTexParamF = gl.getMethod("glTexParameterf", int.class, int.class, float.class);
+            mGlEnable = gl.getMethod("glEnable", int.class);
+            mGlDisable = gl.getMethod("glDisable", int.class);
+            mGlGetError = gl.getMethod("glGetError");
+        } catch (Throwable t) {
+            trapLog("[GL1D-FIX] init ERR: " + t);
+        }
+    }
+
+    public static void glTexImage1D(int target, int level, int internalFormat, int width,
+                                    int border, int format, int type, java.nio.ByteBuffer pixels) {
+        initGl1DMethods();
+        if (target == 0x0DE0) target = 0x0DE1; // GL_TEXTURE_1D -> GL_TEXTURE_2D (cao 1 px)
+        try {
+            int errPre = ((Integer) mGlGetError.invoke(null)).intValue();
+            mGlTexImage2D.invoke(null, target, level, internalFormat, width, 1, border, format, type, pixels);
+            int errPost = ((Integer) mGlGetError.invoke(null)).intValue();
+            if (gl1dImgLogCount < 4) {
+                gl1dImgLogCount++;
+                trapLog("[GL1D-FIX] tex1D->2D w=" + width + " ifmt=0x" + Integer.toHexString(internalFormat)
+                        + " fmt=0x" + Integer.toHexString(format) + " type=0x" + Integer.toHexString(type)
+                        + " bytes=" + (pixels != null ? pixels.remaining() : -1)
+                        + " err=0x" + Integer.toHexString(errPre) + "->0x" + Integer.toHexString(errPost));
+            }
+        } catch (Throwable t) {
+            trapLog("[GL1D-FIX] texImage1D ERR: " + t);
+        }
+    }
+
+    public static void glBindTexture(int target, int texture) {
+        initGl1DMethods();
+        if (target == 0x0DE0) {
+            target = 0x0DE1;
+            if (!gl1dBindLogged) {
+                gl1dBindLogged = true;
+                trapLog("[GL1D-FIX] glBindTexture(1D->2D) tex=" + texture);
+            }
+        }
+        try { mGlBindTexture.invoke(null, target, texture); } catch (Throwable ignored) {}
+    }
+
+    public static void glTexParameteri(int target, int pname, int param) {
+        initGl1DMethods();
+        if (target == 0x0DE0) {
+            target = 0x0DE1;
+            // GL_CLAMP / GL_CLAMP_TO_BORDER -> GL_CLAMP_TO_EDGE
+            if ((pname == 0x2802 || pname == 0x2803) && (param == 0x2900 || param == 0x812D)) {
+                param = 0x812F;
+            }
+        }
+        try { mGlTexParamI.invoke(null, target, pname, param); } catch (Throwable ignored) {}
+    }
+
+    public static void glTexParameterf(int target, int pname, float param) {
+        initGl1DMethods();
+        if (target == 0x0DE0) target = 0x0DE1;
+        try { mGlTexParamF.invoke(null, target, pname, param); } catch (Throwable ignored) {}
+    }
+
+    public static void glEnable(int cap) {
+        if (cap == 0x0DE0) return;
+        initGl1DMethods();
+        try { mGlEnable.invoke(null, cap); } catch (Throwable ignored) {}
+    }
+
+    public static void glDisable(int cap) {
+        if (cap == 0x0DE0) return;
+        initGl1DMethods();
+        try { mGlDisable.invoke(null, cap); } catch (Throwable ignored) {}
+    }
+
+    private static void logDeepProbe(int tick) {
+        StringBuilder sb = new StringBuilder("[DEEP #").append(tick).append("]");
+        try {
+            Class<?> mcCls = Class.forName("itdelatrisu.opsu.audio.MusicController");
+            if (tick == 1) {
+                StringBuilder ms = new StringBuilder("[DEEP-MC-META] fields=");
+                for (java.lang.reflect.Field f : mcCls.getDeclaredFields()) {
+                    ms.append(f.getName()).append(':').append(f.getType().getSimpleName()).append(',');
+                }
+                ms.append(" methods=");
+                for (java.lang.reflect.Method m : mcCls.getDeclaredMethods()) {
+                    ms.append(m.getName()).append('(').append(m.getParameterTypes().length).append("),");
+                }
+                trapLog(ms.toString());
+            }
+            for (String mn : new String[]{"getPosition"}) {
+                try {
+                    sb.append(" pos(T)=").append(mcCls.getMethod(mn, boolean.class).invoke(null, true));
+                } catch (Throwable ignored) {}
+                try {
+                    sb.append(" pos(F)=").append(mcCls.getMethod(mn, boolean.class).invoke(null, false));
+                } catch (Throwable ignored) {}
+                try {
+                    sb.append(" pos()=").append(mcCls.getMethod(mn).invoke(null));
+                } catch (Throwable ignored) {}
+            }
+            for (java.lang.reflect.Field f : mcCls.getDeclaredFields()) {
+                if (!java.lang.reflect.Modifier.isStatic(f.getModifiers())) continue;
+                f.setAccessible(true);
+                Object v = f.get(null);
+                String n = f.getName();
+                if (v == null || v instanceof Boolean || v instanceof Number) {
+                    sb.append(' ').append(n).append('=').append(v);
+                } else if (v.getClass().getName().endsWith("Music")) {
+                    sb.append(" musicObj=").append(v.getClass().getSimpleName());
+                    try {
+                        java.lang.reflect.Field pf = v.getClass().getDeclaredField("music");
+                        pf.setAccessible(true);
+                        Object ap = pf.get(v);
+                        if (ap != null) {
+                            for (String fn : new String[]{"playing", "done", "loop", "sourceIndex", "positionOffset"}) {
+                                try {
+                                    java.lang.reflect.Field sf = ap.getClass().getDeclaredField(fn);
+                                    sf.setAccessible(true);
+                                    sb.append(" ap.").append(fn).append('=').append(sf.get(ap));
+                                } catch (Throwable ignored) {}
+                            }
+                        }
+                    } catch (Throwable ignored) {}
+                }
+            }
+        } catch (Throwable t) {
+            sb.append(" mcErr=").append(t.getClass().getSimpleName());
+        }
+        try {
+            Class<?> ssCls = Class.forName("org.newdawn.slick.openal.SoundStore");
+            Object ss = ssCls.getMethod("get").invoke(null);
+            if (tick == 1) {
+                StringBuilder sMeta = new StringBuilder("[DEEP-SS-META] ");
+                for (java.lang.reflect.Field f : ssCls.getDeclaredFields()) {
+                    sMeta.append(f.getName()).append(':').append(f.getType().getSimpleName()).append(',');
+                }
+                trapLog(sMeta.toString());
+            }
+            int src = -1;
+            try {
+                java.lang.reflect.Field fSrc = ssCls.getDeclaredField("source");
+                fSrc.setAccessible(true);
+                Object val = fSrc.get(ss);
+                if (val instanceof Integer) src = ((Integer) val).intValue();
+            } catch (Throwable ignored) {}
+            if (src < 0) {
+                try {
+                    java.lang.reflect.Method gm = ssCls.getMethod("getSource", int.class);
+                    Object val = gm.invoke(ss, 0);
+                    if (val instanceof Integer) src = ((Integer) val).intValue();
+                } catch (Throwable ignored) {}
+            }
+            if (src >= 0) {
+                Class<?> al = Class.forName("org.lwjgl.openal.AL10");
+                int st = ((Integer) al.getMethod("alGetSourcei", int.class, int.class).invoke(null, src, 0x1010)).intValue();
+                float sec = ((Float) al.getMethod("alGetSourcef", int.class, int.class).invoke(null, src, 0x1024)).floatValue();
+                int err = ((Integer) al.getMethod("alGetError").invoke(null)).intValue();
+                sb.append(" alSrc=").append(src).append(" alState=0x").append(Integer.toHexString(st))
+                  .append(" alSec=").append(sec).append(" alErr=0x").append(Integer.toHexString(err));
+            }
+        } catch (Throwable t) {
+            sb.append(" alErr=").append(t.getClass().getSimpleName());
+        }
+        if (tick == 1 || tick == 5) {
+            try {
+                Class<?> optCls = Class.forName("itdelatrisu.opsu.options.Options");
+                StringBuilder ob = new StringBuilder("[DEEP-OPT #").append(tick).append("]");
+                for (String mn : new String[]{"getWidth", "getHeight", "isFullscreen", "getScreenResolution"}) {
+                    try { ob.append(' ').append(mn).append('=').append(optCls.getMethod(mn).invoke(null)); } catch (Throwable ignored) {}
+                }
+                trapLog(ob.toString());
+            } catch (Throwable ignored) {}
+        }
+        trapLog(sb.toString());
+    }
+
     private static void startRuntimeProbe() {
         Thread t = new Thread(new Runnable() {
             @Override
@@ -2604,6 +2790,7 @@ public final class HinaOpsuTrap {
                             + " nowGrabbed=" + mouse.getMethod("isGrabbed").invoke(null)
                             + " x=" + mx + " y=" + my);
                         logAudioProbe(s);
+                        logDeepProbe(s);
                         Thread.sleep(1000L);
                     }
                     dumpOpsuFontsOnly("LATE");
