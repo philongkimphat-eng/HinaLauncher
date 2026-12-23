@@ -199,6 +199,7 @@ jobs:
           javap -c -p -cp "$JAR" org.lwjgl.opengl.Display | grep -n -E "Initial mode|mGLFWWindow|windowWidth|physicalWidth|getVideoMode|desktopDisplayMode|initial_mode" -C 6 | head -n 120 || true
           echo "=== GLFW mutable static fields ==="
           javap -p -cp "$JAR" org.lwjgl.glfw.GLFW | grep "static " | grep -v "final " || true
+          javap -c -p -cp "$JAR" org.lwjgl.glfw.GLFW | grep -n -E "internalChangeMonitorSize|glfwGetVideoMode|mGLFWVideoMode" -A 18 || true
 
       - name: Upload Generated Keystore (One-Time Setup)
         if: env.GENERATED_KEYSTORE == 'true'
