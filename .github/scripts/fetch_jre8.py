@@ -2625,6 +2625,74 @@ public final class HinaOpsuTrap {
         try { mGlDisable.invoke(null, cap); } catch (Throwable ignored) {}
     }
 
+    public static volatile int opsuSurfW = 0;
+    public static volatile int opsuSurfH = 0;
+    public static volatile float opsuLogicW = 0.0f;
+    public static volatile float opsuLogicH = 0.0f;
+
+    private static java.lang.reflect.Method mGlScissor;
+    private static boolean scisInitDone = false;
+    private static int scisLogCount = 0;
+    private static boolean scisNoDimsLogged = false;
+
+    private static int scaleScisCoord(int v, float s) {
+        float fv = v * s;
+        return (fv >= 0.0f) ? (int)(fv + 0.5f) : (int)(fv - 0.5f);
+    }
+
+    public static void glScissor(int x, int y, int width, int height) {
+        if (!scisInitDone) {
+            scisInitDone = true;
+            try {
+                Class<?> gl = Class.forName("org.lwjgl.opengl.GL11");
+                mGlScissor = gl.getMethod("glScissor", int.class, int.class, int.class, int.class);
+            } catch (Throwable t) {
+                trapLog("[SCIS-TRAP] init ERR: " + t);
+            }
+        }
+        if (mGlScissor == null) return;
+
+        int swSurf = opsuSurfW;
+        int shSurf = opsuSurfH;
+        float lw = opsuLogicW;
+        float lh = opsuLogicH;
+
+        int ox = x, oy = y, ow = width, oh = height;
+        if (swSurf <= 0 || shSurf <= 0 || lw <= 1.0f || lh <= 1.0f) {
+            if (!scisNoDimsLogged) {
+                scisNoDimsLogged = true;
+                trapLog("[SCIS-TRAP] chua co dims tu C, pass-through (" + x + "," + y + "," + width + "," + height + ")");
+            }
+        } else {
+            float dw = swSurf - lw;
+            float dh = shSurf - lh;
+            boolean sameSize = (dw > -1.0f && dw < 1.0f && dh > -1.0f && dh < 1.0f);
+            boolean alreadyFull = (x == 0 && y == 0 && width == swSurf && height == shSurf);
+            if (!sameSize && !alreadyFull) {
+                float fx = (float) swSurf / lw;
+                float fy = (float) shSurf / lh;
+                ox = scaleScisCoord(x, fx);
+                oy = scaleScisCoord(y, fy);
+                ow = scaleScisCoord(x + width, fx) - ox;
+                oh = scaleScisCoord(y + height, fy) - oy;
+                if (ow < 0) ow = 0;
+                if (oh < 0) oh = 0;
+                if (scisLogCount < 10) {
+                    scisLogCount++;
+                    trapLog("[SCIS-TRAP #" + scisLogCount + "] in=(" + x + "," + y + "," + width + "," + height
+                            + ") out=(" + ox + "," + oy + "," + ow + "," + oh
+                            + ") logic=" + lw + "x" + lh + " surf=" + swSurf + "x" + shSurf);
+                }
+            }
+        }
+
+        try {
+            mGlScissor.invoke(null, ox, oy, ow, oh);
+        } catch (Throwable t) {
+            trapLog("[SCIS-TRAP] invoke ERR: " + t);
+        }
+    }
+
     private static void logDeepProbe(int tick) {
         StringBuilder sb = new StringBuilder("[DEEP #").append(tick).append("]");
         try {
