@@ -47,10 +47,17 @@ import android.widget.ProgressBar
 import android.widget.TextView
 import android.widget.Toast
 import org.json.JSONArray
+import org.json.JSONObject
 import java.io.ByteArrayInputStream
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
 import java.io.IOException
 import java.io.InputStream
+import java.net.HttpURLConnection
+import java.net.URL
 import java.util.Locale
+import java.util.concurrent.Executors
 
 class BoardGameOverlayUi(
     private val context: Context,
@@ -77,6 +84,12 @@ class BoardGameOverlayUi(
         private const val FADE_IN_MS = 200L
         private const val FADE_OUT_MS = 170L
         const val REQUEST_PICK_IMAGE = 9412
+        private const val ALLOWED_ASSET_ROOT_3 = "assets/sfx/"
+        private const val ALLOWED_ASSET_ROOT_4 = "assets/Music2/"
+        private const val SFX_DIR = "sfx"
+        private const val MUSIC_DIR = "Music2"
+        private const val MAX_MUSIC_BYTES = 35L * 1024L * 1024L
+        private val MUSIC_FILE_RE = Regex("^[a-zA-Z0-9_.-]+\\.(mp3|ogg|m4a|wav)$")
     }
 
     var isShowing: Boolean = false
@@ -96,6 +109,12 @@ class BoardGameOverlayUi(
     private var errorMsgView: TextView? = null
     private var activeDialog: AlertDialog? = null
     private var pendingFileCallback: ValueCallback<Array<Uri>>? = null
+
+    private val downloadExecutor = Executors.newSingleThreadExecutor()
+    @Volatile private var cancelDownloads = false
+    private val musicStorageDir: File by lazy {
+        File(context.filesDir, MUSIC_DIR).apply { if (!exists()) mkdirs() }
+    }
 
     fun show(initialGame: String = "chess") {
         currentGameId = initialGame
@@ -276,7 +295,7 @@ class BoardGameOverlayUi(
                     ) {
                         return null
                     }
-                    return serveVirtualAsset(uri.path)
+                    return serveVirtualAsset(uri.path, request.requestHeaders)
                 }
 
                 override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
@@ -342,7 +361,7 @@ class BoardGameOverlayUi(
         return wv
     }
 
-    private fun serveVirtualAsset(rawPath: String?): WebResourceResponse {
+    private fun serveVirtualAsset(rawPath: String?, requestHeaders: Map<String, String>?): WebResourceResponse {
         val normalized = rawPath?.removePrefix("/") ?: return notFoundResponse()
         if (normalized.isEmpty() ||
             normalized.contains("..") ||
@@ -351,13 +370,25 @@ class BoardGameOverlayUi(
         ) {
             return notFoundResponse()
         }
-        if (!normalized.startsWith(ALLOWED_ASSET_ROOT_1) &&
-            !normalized.startsWith(ALLOWED_ASSET_ROOT_2)
-        ) {
-            return notFoundResponse()
-        }
+        val allowed = normalized.startsWith(ALLOWED_ASSET_ROOT_1) ||
+            normalized.startsWith(ALLOWED_ASSET_ROOT_2) ||
+            normalized.startsWith(ALLOWED_ASSET_ROOT_3) ||
+            normalized.startsWith(ALLOWED_ASSET_ROOT_4)
+        if (!allowed) return notFoundResponse()
 
         val assetPath = normalized.removePrefix("assets/")
+
+        // Ưu tiên phục vụ nhạc đã tải từ Release trong filesDir/Music2/ (hỗ trợ Range 206 cho <audio loop>)
+        if (normalized.startsWith(ALLOWED_ASSET_ROOT_4)) {
+            val fileName = assetPath.removePrefix("$MUSIC_DIR/")
+            if (fileName.isNotEmpty() && !fileName.contains('/')) {
+                val downloaded = File(musicStorageDir, fileName)
+                if (downloaded.isFile && downloaded.length() > 0L) {
+                    return serveLocalFile(downloaded, guessMimeType(fileName), requestHeaders)
+                }
+            }
+        }
+
         return try {
             val stream = context.assets.open(assetPath)
             val mime = guessMimeType(assetPath)
@@ -365,6 +396,7 @@ class BoardGameOverlayUi(
             val headers = HashMap<String, String>().apply {
                 put("Cache-Control", "no-cache")
                 put("Access-Control-Allow-Origin", VIRTUAL_ORIGIN)
+                if (mime.startsWith("audio/")) put("Accept-Ranges", "none")
             }
             makeResponse(mime, encoding, 200, "OK", headers, stream)
         } catch (_: IOException) {
@@ -372,6 +404,75 @@ class BoardGameOverlayUi(
         } catch (_: SecurityException) {
             notFoundResponse()
         }
+    }
+
+    private fun serveLocalFile(
+        file: File,
+        mime: String,
+        requestHeaders: Map<String, String>?
+    ): WebResourceResponse {
+        val total = file.length()
+        if (total <= 0L) return notFoundResponse()
+        val rangeHeader = requestHeaders?.entries
+            ?.firstOrNull { it.key.equals("Range", ignoreCase = true) }
+            ?.value?.trim()
+
+        var start = 0L
+        var end = total - 1L
+        var isPartial = false
+        if (!rangeHeader.isNullOrEmpty()) {
+            val m = Regex("^bytes=(\\d*)-(\\d*)$").matchEntire(rangeHeader)
+            if (m != null) {
+                val sStr = m.groupValues[1]
+                val eStr = m.groupValues[2]
+                if (sStr.isNotEmpty()) {
+                    start = sStr.toLongOrNull()?.coerceIn(0L, total - 1L) ?: 0L
+                    end = if (eStr.isNotEmpty()) eStr.toLongOrNull()?.coerceIn(start, total - 1L) ?: (total - 1L) else (total - 1L)
+                    isPartial = true
+                } else if (eStr.isNotEmpty()) {
+                    val suffix = eStr.toLongOrNull()?.coerceIn(1L, total) ?: total
+                    start = total - suffix
+                    end = total - 1L
+                    isPartial = true
+                }
+            }
+        }
+
+        val length = (end - start + 1L).coerceAtLeast(0L)
+        val fis = FileInputStream(file)
+        if (start > 0L) {
+            try { fis.channel.position(start) } catch (_: IOException) {}
+        }
+        val headers = HashMap<String, String>().apply {
+            put("Cache-Control", "no-cache")
+            put("Access-Control-Allow-Origin", VIRTUAL_ORIGIN)
+            put("Accept-Ranges", "bytes")
+            put("Content-Length", length.toString())
+            if (isPartial) put("Content-Range", "bytes $start-$end/$total")
+        }
+        val code = if (isPartial) 206 else 200
+        val reason = if (isPartial) "Partial Content" else "OK"
+        return makeResponse(mime, null, code, reason, headers, BoundedInputStream(fis, length))
+    }
+
+    private class BoundedInputStream(
+        private val src: InputStream,
+        private var remaining: Long
+    ) : InputStream() {
+        override fun read(): Int {
+            if (remaining <= 0L) return -1
+            val b = src.read()
+            if (b >= 0) remaining--
+            return b
+        }
+        override fun read(b: ByteArray, off: Int, len: Int): Int {
+            if (remaining <= 0L) return -1
+            val maxRead = minOf(len.toLong(), remaining).toInt()
+            val n = src.read(b, off, maxRead)
+            if (n > 0) remaining -= n.toLong()
+            return n
+        }
+        override fun close() = src.close()
     }
 
     private fun notFoundResponse(): WebResourceResponse = makeResponse(
@@ -414,6 +515,9 @@ class BoardGameOverlayUi(
             "mp3" -> "audio/mpeg"
             "ogg" -> "audio/ogg"
             "wav" -> "audio/wav"
+            "m4a" -> "audio/mp4"
+            "aac" -> "audio/aac"
+            "flac" -> "audio/flac"
             "ttf" -> "font/ttf"
             "woff2" -> "font/woff2"
             else -> "application/octet-stream"
@@ -667,6 +771,8 @@ class BoardGameOverlayUi(
     }
 
     fun release() {
+        cancelDownloads = true
+        downloadExecutor.shutdownNow()
         val root = overlayRoot ?: return
         isClosing = true
         root.animate().cancel()
@@ -854,6 +960,155 @@ class BoardGameOverlayUi(
         }
 
         @JavascriptInterface
+        fun listSfx(): String {
+            return try {
+                val arr = JSONArray()
+                (context.assets.list(SFX_DIR) ?: emptyArray()).forEach { arr.put(it) }
+                arr.toString()
+            } catch (_: Exception) { "[]" }
+        }
+
+        @JavascriptInterface
+        fun listMusic(): String {
+            return try {
+                val set = LinkedHashSet<String>()
+                musicStorageDir.listFiles()?.forEach { f ->
+                    if (f.isFile && f.length() > 0L && !f.name.endsWith(".tmp")) set.add(f.name)
+                }
+                (context.assets.list(MUSIC_DIR) ?: emptyArray()).forEach { set.add(it) }
+                JSONArray(set.toList()).toString()
+            } catch (_: Exception) { "[]" }
+        }
+
+        @JavascriptInterface
+        fun getMusicStorageBytes(): Long {
+            return try {
+                musicStorageDir.listFiles()?.filter { it.isFile }?.sumOf { it.length() } ?: 0L
+            } catch (_: Exception) { 0L }
+        }
+
+        @JavascriptInterface
+        fun deleteDownloadedMusic(): Boolean {
+            return try {
+                cancelDownloads = true
+                musicStorageDir.listFiles()?.forEach { it.delete() }
+                true
+            } catch (_: Exception) { false }
+        }
+
+        @JavascriptInterface
+        fun downloadBotMusic(fileName: String?, urlStr: String?) {
+            val safeName = fileName?.trim().orEmpty()
+            val safeUrl = urlStr?.trim().orEmpty()
+            if (!MUSIC_FILE_RE.matches(safeName) || safeName.contains("..") || !safeUrl.startsWith("https://")) {
+                emitMusicEvent(safeName, "error", 0, "Tên file hoặc đường dẫn không hợp lệ")
+                return
+            }
+            cancelDownloads = false
+            downloadExecutor.execute {
+                val dest = File(musicStorageDir, safeName)
+                if (dest.isFile && dest.length() > 0L) {
+                    emitMusicEvent(safeName, "done", 100, "")
+                    return@execute
+                }
+                val tmp = File(musicStorageDir, "$safeName.tmp")
+                var conn: HttpURLConnection? = null
+                try {
+                    var currentUrl = safeUrl
+                    var hops = 0
+                    while (hops < 6) {
+                        val u = URL(currentUrl)
+                        if (!u.protocol.equals("https", ignoreCase = true)) {
+                            throw IOException("Chỉ hỗ trợ liên kết HTTPS")
+                        }
+                        conn = (u.openConnection() as HttpURLConnection).apply {
+                            instanceFollowRedirects = false
+                            connectTimeout = 10000
+                            readTimeout = 20000
+                            requestMethod = "GET"
+                            setRequestProperty("User-Agent", "HinaLauncher-Android")
+                        }
+                        val code = conn.responseCode
+                        if (code in 300..399) {
+                            val loc = conn.getHeaderField("Location") ?: throw IOException("Chuyển hướng rỗng")
+                            val nextUrl = URL(u, loc).toString()
+                            conn.disconnect()
+                            conn = null
+                            currentUrl = nextUrl
+                            hops++
+                            continue
+                        }
+                        if (code != HttpURLConnection.HTTP_OK) {
+                            throw IOException("HTTP $code")
+                        }
+                        break
+                    }
+                    val activeConn = conn ?: throw IOException("Quá số lần chuyển hướng")
+                    val total = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                        activeConn.contentLengthLong
+                    } else {
+                        activeConn.contentLength.toLong()
+                    }
+                    if (total > MAX_MUSIC_BYTES) throw IOException("File quá lớn (>35MB)")
+
+                    emitMusicEvent(safeName, "progress", 0, "")
+                    var downloaded = 0L
+                    var lastPct = -1
+                    activeConn.inputStream.use { input ->
+                        FileOutputStream(tmp).use { output ->
+                            val buf = ByteArray(16 * 1024)
+                            while (true) {
+                                if (cancelDownloads) throw IOException("Đã hủy tải")
+                                val n = input.read(buf)
+                                if (n < 0) break
+                                downloaded += n.toLong()
+                                if (downloaded > MAX_MUSIC_BYTES) throw IOException("File vượt giới hạn 35MB")
+                                output.write(buf, 0, n)
+                                if (total > 0L) {
+                                    val pct = ((downloaded * 100L) / total).toInt().coerceIn(0, 100)
+                                    if (pct != lastPct && (pct - lastPct >= 10 || pct == 100)) {
+                                        lastPct = pct
+                                        emitMusicEvent(safeName, "progress", pct, "")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (downloaded <= 0L) throw IOException("File tải về rỗng")
+                    if (dest.exists()) dest.delete()
+                    if (!tmp.renameTo(dest)) {
+                        tmp.copyTo(dest, overwrite = true)
+                        tmp.delete()
+                    }
+                    emitMusicEvent(safeName, "done", 100, "")
+                } catch (e: Exception) {
+                    try { if (tmp.exists()) tmp.delete() } catch (_: Exception) {}
+                    emitMusicEvent(safeName, "error", 0, e.message ?: "Lỗi tải nhạc")
+                } finally {
+                    try { conn?.disconnect() } catch (_: Exception) {}
+                }
+            }
+        }
+
+        private fun emitMusicEvent(fileName: String, state: String, pct: Int, error: String) {
+            val payload = JSONObject().apply {
+                put("file", fileName)
+                put("state", state)
+                put("pct", pct)
+                put("error", error)
+            }.toString()
+            mainHandler.post {
+                if (isClosing) return@post
+                try {
+                    webView?.evaluateJavascript(
+                        "try{window.dispatchEvent(new CustomEvent('hina:music_dl',{detail:$payload}));}catch(e){}",
+                        null
+                    )
+                } catch (_: Exception) {}
+            }
+        }
+
+        @JavascriptInterface
         fun hasAsset(relPath: String?): Boolean {
             val clean = relPath?.trim()?.removePrefix("/") ?: return false
             if (clean.isEmpty() ||
@@ -863,8 +1118,18 @@ class BoardGameOverlayUi(
             ) {
                 return false
             }
-            if (!clean.startsWith("boardgames/") && !clean.startsWith("intellectualIcons/")) {
+            if (!clean.startsWith("boardgames/") &&
+                !clean.startsWith("intellectualIcons/") &&
+                !clean.startsWith("sfx/") &&
+                !clean.startsWith("Music2/")
+            ) {
                 return false
+            }
+            if (clean.startsWith("Music2/")) {
+                val fName = clean.removePrefix("Music2/")
+                if (fName.isNotEmpty() && !fName.contains('/') && File(musicStorageDir, fName).let { it.isFile && it.length() > 0L }) {
+                    return true
+                }
             }
             return try {
                 context.assets.open(clean).use { true }
