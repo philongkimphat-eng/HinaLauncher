@@ -1208,4 +1208,39 @@
     }
 
     _clearAiTimer() {
-      if (this._aiTimer) {
+      if (this._aiTimer) { clearTimeout(this._aiTimer); this._aiTimer = null; }
+    }
+
+    _teardownNet() {
+      if (this.adapter) {
+        try { this.adapter.disconnect(); } catch (_) {}
+        this.adapter = null;
+      }
+    }
+  }
+
+  let backHandler = null;
+  let destroyHandler = null;
+
+  global.HinaBoardCore = {
+    registerGame: registerGame,
+    listGames: listGames,
+    getGame: getGame,
+    RoomController: RoomController,
+    AI_LEVEL_LABELS: AI_LEVEL_LABELS,
+    sanitizeAvatar: sanitizeAvatar,
+    sanitizeRankInfo: sanitizeRankInfo,
+    prefs: { load: loadPref, save: savePref, remove: removePref },
+    copyText: copyText,
+    toast: toast,
+    haptic: haptic,
+    isOnline: isOnline,
+    listChessIcons: listChessIcons,
+    hasAsset: hasAsset,
+    closeHub: () => { if (bridge && bridge.closeHub) bridge.closeHub(); },
+    setBackHandler: (fn) => { backHandler = fn; },
+    handleBack: () => (typeof backHandler === 'function' ? Boolean(backHandler()) : false),
+    setDestroyHandler: (fn) => { destroyHandler = fn; },
+    destroy: () => { if (typeof destroyHandler === 'function') destroyHandler(); }
+  };
+})(window);
