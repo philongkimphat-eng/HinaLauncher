@@ -810,10 +810,45 @@
         }
       }
 
+      const flags = mv.flags || '';
+      const isEp = flags.indexOf('e') >= 0;
+      const isCastleK = flags.indexOf('k') >= 0;
+      const isCastleQ = flags.indexOf('q') >= 0;
+      const fromSq = algToSq(mv.from);
+      const toSq = algToSq(mv.to);
+      const rawType = TYPE_MAP[mv.piece] || 0;
+      let capSq = -1;
+      if (mv.captured) {
+        capSq = isEp ? (moverColor === 0 ? toSq + 8 : toSq - 8) : toSq;
+      }
+      let rookFrom = -1, rookTo = -1;
+      if (isCastleK) {
+        rookFrom = moverColor === 0 ? 63 : 7;
+        rookTo = moverColor === 0 ? 61 : 5;
+      } else if (isCastleQ) {
+        rookFrom = moverColor === 0 ? 56 : 0;
+        rookTo = moverColor === 0 ? 59 : 3;
+      }
+
       return {
         ok: true,
         san: mv.san,
-        check: this.isInCheck(this.getTurn())
+        from: fromSq,
+        to: toSq,
+        fromAlg: mv.from,
+        toAlg: mv.to,
+        color: moverColor,
+        piece: moverColor === 0 ? rawType : -rawType,
+        cap: mv.captured ? (TYPE_MAP[mv.captured] || 0) : 0,
+        capSq: capSq,
+        promo: mv.promotion ? (PROMO_TYPES[mv.promotion] || 0) : 0,
+        flags: flags,
+        ep: isEp,
+        castle: isCastleK ? 'k' : (isCastleQ ? 'q' : ''),
+        rookFrom: rookFrom,
+        rookTo: rookTo,
+        check: this.isInCheck(this.getTurn()),
+        checkmate: this.chess.isCheckmate()
       };
     }
 
