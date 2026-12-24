@@ -2580,6 +2580,9 @@ class MainActivity : AppCompatActivity() {
 
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (boardGameOverlay?.handleActivityResult(requestCode, resultCode, data) == true) {
+            return
+        }
         super.onActivityResult(requestCode, resultCode, data)
         enableImmersiveMode()
         if (HinaBackupUi.handleActivityResult(this, requestCode, resultCode, data)) return
