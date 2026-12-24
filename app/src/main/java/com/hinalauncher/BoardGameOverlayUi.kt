@@ -2,10 +2,12 @@ package com.hinalauncher
 
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.content.ActivityNotFoundException
 import android.app.AlertDialog
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.content.res.ColorStateList
 import android.graphics.Bitmap
 import android.graphics.Color
@@ -13,6 +15,7 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -29,6 +32,7 @@ import android.webkit.ConsoleMessage
 import android.webkit.JavascriptInterface
 import android.webkit.JsResult
 import android.webkit.RenderProcessGoneDetail
+import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
@@ -61,6 +65,7 @@ class BoardGameOverlayUi(
         private const val PANEL_COLOR = "#162238"
         private const val FADE_IN_MS = 200L
         private const val FADE_OUT_MS = 170L
+        const val REQUEST_PICK_IMAGE = 9412
     }
 
     var isShowing: Boolean = false
@@ -79,6 +84,9 @@ class BoardGameOverlayUi(
     private var errorOverlay: LinearLayout? = null
     private var errorMsgView: TextView? = null
     private var activeDialog: AlertDialog? = null
+
+    // Khai báo ngay dưới activeDialog
+    private var pendingFileCallback: ValueCallback<Array<Uri>>? = null
 
     fun show(initialGame: String = "chess") {
         currentGameId = initialGame
@@ -200,6 +208,43 @@ class BoardGameOverlayUi(
                         }
                     }
                     return true
+                }
+
+                override fun onShowFileChooser(
+                    webView: WebView?,
+                    filePathCallback: ValueCallback<Array<Uri>>?,
+                    fileChooserParams: FileChooserParams?
+                ): Boolean {
+                    clearPendingFileCallback()
+                    if (filePathCallback == null) return false
+
+                    val act = context as? Activity
+                    if (act == null || !canShowDialog()) {
+                        filePathCallback.onReceiveValue(null)
+                        return true
+                    }
+
+                    pendingFileCallback = filePathCallback
+                    val pickIntent = Intent(Intent.ACTION_GET_CONTENT).apply {
+                        addCategory(Intent.CATEGORY_OPENABLE)
+                        type = "image/*"
+                    }
+
+                    return try {
+                        @Suppress("DEPRECATION")
+                        act.startActivityForResult(
+                            Intent.createChooser(pickIntent, "Chọn ảnh từ thư viện"),
+                            REQUEST_PICK_IMAGE
+                        )
+                        true
+                    } catch (_: ActivityNotFoundException) {
+                        clearPendingFileCallback()
+                        Toast.makeText(context, "Không tìm thấy ứng dụng chọn ảnh", Toast.LENGTH_SHORT).show()
+                        true
+                    } catch (_: Exception) {
+                        clearPendingFileCallback()
+                        true
+                    }
                 }
             }
 
@@ -544,7 +589,37 @@ class BoardGameOverlayUi(
         } catch (_: Exception) {}
     }
 
+    fun handleActivityResult(requestCode: Int, resultCode: Int, data: Intent?): Boolean {
+        if (requestCode != REQUEST_PICK_IMAGE) return false
+        val cb = pendingFileCallback
+        pendingFileCallback = null
+        if (cb == null) return true
+
+        val uris: Array<Uri>? = if (resultCode == Activity.RESULT_OK && data != null) {
+            val single = data.data
+            val clip = data.clipData
+            when {
+                single != null -> arrayOf(single)
+                clip != null && clip.itemCount > 0 -> arrayOf(clip.getItemAt(0).uri)
+                else -> null
+            }
+        } else {
+            null
+        }
+        cb.onReceiveValue(uris)
+        return true
+    }
+
+    private fun clearPendingFileCallback() {
+        val cb = pendingFileCallback
+        pendingFileCallback = null
+        try {
+            cb?.onReceiveValue(null)
+        } catch (_: Exception) {}
+    }
+
     private fun teardownWebView(root: FrameLayout, callJsDestroy: Boolean) {
+        clearPendingFileCallback()
         val wv = webView
         webView = null
         overlayRoot = null
