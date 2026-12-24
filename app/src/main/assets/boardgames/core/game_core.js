@@ -3,6 +3,25 @@
 
   const bridge = global.HinaBridge || null;
 
+  const AI_LEVEL_LABELS = {
+    easy: 'Tập sự',
+    medium: 'Trung bình',
+    hard: 'Khó',
+    master: 'Bậc thầy'
+  };
+
+  const MAX_AVATAR_LEN = 40000;
+  const AVATAR_DATA_RE = /^data:image\/(png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$/i;
+  const AVATAR_PRESET_RE = /^preset:[a-z0-9_-]{1,24}$/i;
+
+  function sanitizeAvatar(raw) {
+    const s = String(raw || '').trim();
+    if (!s) return '';
+    if (AVATAR_PRESET_RE.test(s)) return s;
+    if (s.length <= MAX_AVATAR_LEN && AVATAR_DATA_RE.test(s)) return s;
+    return '';
+  }
+
   function loadPref(key, fallback) {
     try {
       if (bridge && typeof bridge.loadPref === 'function') {
@@ -24,6 +43,13 @@
     } catch (_) {}
   }
 
+  function removePref(key) {
+    try {
+      if (bridge && typeof bridge.removePref === 'function') bridge.removePref(key);
+      if (global.localStorage) global.localStorage.removeItem('hina_bg_' + key);
+    } catch (_) {}
+  }
+
   function copyText(text) {
     if (bridge && typeof bridge.copyText === 'function') {
       bridge.copyText(String(text));
@@ -40,6 +66,23 @@
     if (bridge && typeof bridge.toast === 'function') bridge.toast(String(msg));
   }
 
+  function haptic(kind) {
+    try {
+      if (bridge && typeof bridge.haptic === 'function') {
+        bridge.haptic(String(kind || 'tap'));
+      }
+    } catch (_) {}
+  }
+
+  function isOnline() {
+    try {
+      if (bridge && typeof bridge.isOnline === 'function') {
+        return Boolean(bridge.isOnline());
+      }
+    } catch (_) {}
+    return typeof navigator !== 'undefined' ? navigator.onLine !== false : true;
+  }
+
   function getOrCreatePeerId() {
     let id = loadPref('peer_id', '');
     if (!id) {
@@ -47,6 +90,10 @@
       savePref('peer_id', id);
     }
     return id;
+  }
+
+  function newMatchId() {
+    return 'm_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 7);
   }
 
   function sanitizeCode(raw) {
@@ -63,7 +110,7 @@
     return out;
   }
 
-  // ────────── GAME REGISTRY (HOP DONG CHUNG CHO MOI TRO CO) ──────────
+  // ────────── GAME REGISTRY (HỢP ĐỒNG CHUNG CHO MỌI TRÒ CỜ) ──────────
   const registry = new Map();
 
   function registerGame(spec) {
@@ -86,10 +133,12 @@
     constructor(opts) {
       const o = opts || {};
       this.peerId = getOrCreatePeerId();
-      this.playerName = loadPref('player_name', 'Người chơi');
+      this.playerName = loadPref('player_name', 'Sensei');
+      this.playerAvatar = sanitizeAvatar(loadPref('player_avatar', ''));
       this.adapterFactory = o.adapterFactory || (() => new global.HinaNet.MqttWssAdapter());
       this.onUpdate = o.onUpdate || (() => {});
       this.onEvent = o.onEvent || (() => {});
+      this.aiDelayMs = typeof o.aiDelayMs === 'number' ? Math.max(0, o.aiDelayMs) : 440;
 
       this.adapter = null;
       this.spec = null;
@@ -99,21 +148,28 @@
       this.phase = 'idle';      // 'idle' | 'waiting' | 'joining' | 'playing' | 'finished'
       this.role = null;         // 'host' | 'guest' | null
       this.roomCode = '';
-      this.mySeat = 0;          // 0 = di truoc, 1 = di sau
+      this.mySeat = 0;          // 0 = đi trước, 1 = đi sau
       this.hostId = '';
       this.guestId = '';
       this.hostName = '';
       this.guestName = '';
+      this.hostAvatar = '';
+      this.guestAvatar = '';
       this.aiLevel = 'medium';
+      this.aiThinking = false;
       this.gameOpts = {};
+      this.matchId = '';
+      this.startedAt = 0;
       this.seq = 0;
       this.netStatus = 'idle';
       this.endOverride = null;  // { winner, draw, reason }
       this.myRematch = false;
       this.oppRematch = false;
-      this.drawOfferBy = -1;    // -1 = khong co, 0|1 = ghe vua cau hoa
+      this.drawOfferBy = -1;    // -1 = không có, 0|1 = ghế vừa cầu hòa
       this.lastOpponentSeen = 0;
       this.chatLog = [];
+      this.lastAction = 'init';
+      this.lastMoveInfo = null;
 
       this._joinRetryTimer = null;
       this._joinAttempts = 0;
@@ -121,22 +177,67 @@
       this._aiTimer = null;
     }
 
-    setPlayerName(name) {
-      const clean = String(name || '').trim().slice(0, 20) || 'Người chơi';
+    setAiDelay(ms) {
+      this.aiDelayMs = Math.max(0, Math.min(2000, Number(ms) || 0));
+    }
+
+    setPlayerName(name, notifyRoom) {
+      const clean = String(name || '').trim().slice(0, 20) || 'Sensei';
       this.playerName = clean;
       savePref('player_name', clean);
+      if (this.mode === 'online') {
+        if (this.role === 'host') this.hostName = clean;
+        else if (this.role === 'guest') this.guestName = clean;
+        if (notifyRoom !== false && this.netStatus === 'connected') {
+          this._send('profile', { name: clean, avatar: this.playerAvatar });
+        }
+      }
+      if (notifyRoom !== false) {
+        this.lastAction = 'profile';
+        this._notify();
+      }
+    }
+
+    setPlayerAvatar(avatar, notifyRoom) {
+      const clean = sanitizeAvatar(avatar);
+      this.playerAvatar = clean;
+      if (clean) savePref('player_avatar', clean);
+      else removePref('player_avatar');
+
+      if (this.mode === 'online') {
+        if (this.role === 'host') this.hostAvatar = clean;
+        else if (this.role === 'guest') this.guestAvatar = clean;
+        if (notifyRoom !== false && this.netStatus === 'connected') {
+          this._send('profile', { name: this.playerName, avatar: clean });
+        }
+      }
+      if (notifyRoom !== false) {
+        this.lastAction = 'profile';
+        this._notify();
+      }
+      return clean;
     }
 
     getSnapshot() {
       const engineResult = this.engine && this.engine.isFinished() ? this.engine.getResult() : null;
       const result = this.endOverride || engineResult;
+      const aiLabel = AI_LEVEL_LABELS[this.aiLevel] || this.aiLevel;
+
       const seatNames = this.mode === 'online'
         ? (this.role === 'host'
             ? (this.mySeat === 0 ? [this.hostName, this.guestName] : [this.guestName, this.hostName])
             : (this.mySeat === 0 ? [this.guestName, this.hostName] : [this.hostName, this.guestName]))
         : (this.mode === 'ai'
-            ? (this.mySeat === 0 ? [this.playerName, 'Máy (' + this.aiLevel + ')'] : ['Máy (' + this.aiLevel + ')', this.playerName])
+            ? (this.mySeat === 0 ? [this.playerName, 'Máy (' + aiLabel + ')'] : ['Máy (' + aiLabel + ')', this.playerName])
             : ['Người 1', 'Người 2']);
+
+      const seatAvatars = this.mode === 'online'
+        ? (this.role === 'host'
+            ? (this.mySeat === 0 ? [this.hostAvatar, this.guestAvatar] : [this.guestAvatar, this.hostAvatar])
+            : (this.mySeat === 0 ? [this.guestAvatar, this.hostAvatar] : [this.hostAvatar, this.guestAvatar]))
+        : (this.mode === 'ai'
+            ? (this.mySeat === 0 ? [this.playerAvatar, 'preset:ai_' + this.aiLevel] : ['preset:ai_' + this.aiLevel, this.playerAvatar])
+            : ['preset:p1', 'preset:p2']);
 
       return {
         gameId: this.spec ? this.spec.id : '',
@@ -148,13 +249,21 @@
         mySeat: this.mySeat,
         turn: this.engine ? this.engine.getTurn() : 0,
         seatNames: seatNames,
+        seatAvatars: seatAvatars,
+        aiLevel: this.aiLevel,
+        aiLevelLabel: aiLabel,
+        aiThinking: this.aiThinking,
+        matchId: this.matchId,
+        startedAt: this.startedAt,
         seq: this.seq,
         netStatus: this.netStatus,
         result: result,
         myRematch: this.myRematch,
         oppRematch: this.oppRematch,
         drawOfferBy: this.drawOfferBy,
-        opponentOnline: this.mode !== 'online' || (Date.now() - this.lastOpponentSeen < 22000),
+        opponentOnline: this.mode !== 'online' || (this.lastOpponentSeen > 0 && (Date.now() - this.lastOpponentSeen < 22000)),
+        lastAction: this.lastAction,
+        lastMoveInfo: this.lastMoveInfo,
         state: this.engine ? this.engine.getState() : null,
         chatLog: this.chatLog.slice(-40)
       };
@@ -180,6 +289,7 @@
       adapter.onStatus = (st, detail) => {
         this.netStatus = st;
         this._emit('net_status', { status: st, detail: detail });
+        this.lastAction = 'status';
         this._notify();
       };
       adapter.onMessage = (env) => this._handleEnvelope(env);
@@ -187,7 +297,7 @@
         if (this.mode === 'online' && this.role === 'guest' && (this.phase === 'playing' || this.phase === 'finished')) {
           this._send('sync_req', {});
         } else if (this.mode === 'online' && this.role === 'guest' && this.phase === 'joining') {
-          this._send('join', {});
+          this._send('join', { avatar: this.playerAvatar });
         }
       };
     }
@@ -207,8 +317,8 @@
 
     startLocal(gameId, mode, opts) {
       const spec = getGame(gameId);
-      if (!spec) return { ok: false, reason: 'Khong tim thay tro choi: ' + gameId };
-      this.leave();
+      if (!spec) return { ok: false, reason: 'Không tìm thấy trò chơi: ' + gameId };
+      this.leave(true);
 
       const o = opts || {};
       this.spec = spec;
@@ -220,7 +330,10 @@
       this.role = null;
       this.roomCode = '';
       this.aiLevel = o.aiLevel || 'medium';
+      this.aiThinking = false;
       this.mySeat = this.mode === 'ai' ? (o.humanSeat === 1 ? 1 : 0) : 0;
+      this.matchId = newMatchId();
+      this.startedAt = Date.now();
       this.seq = 0;
       this.phase = 'playing';
       this.netStatus = 'local';
@@ -229,6 +342,8 @@
       this.oppRematch = false;
       this.drawOfferBy = -1;
       this.chatLog = [];
+      this.lastMoveInfo = null;
+      this.lastAction = 'reset';
 
       this._notify();
       if (this.mode === 'ai' && this.engine.getTurn() !== this.mySeat) {
@@ -239,9 +354,9 @@
 
     createOnlineRoom(gameId, playerName, opts) {
       const spec = getGame(gameId);
-      if (!spec) return { ok: false, reason: 'Khong tim thay tro choi: ' + gameId };
-      this.leave();
-      if (playerName) this.setPlayerName(playerName);
+      if (!spec) return { ok: false, reason: 'Không tìm thấy trò chơi: ' + gameId };
+      this.leave(true);
+      if (playerName) this.setPlayerName(playerName, false);
 
       const o = opts || {};
       this.spec = spec;
@@ -255,8 +370,13 @@
       this.mySeat = o.hostSeat === 1 ? 1 : 0;
       this.hostId = this.peerId;
       this.hostName = this.playerName;
+      this.hostAvatar = this.playerAvatar;
       this.guestId = '';
       this.guestName = 'Đang chờ...';
+      this.guestAvatar = '';
+      this.matchId = newMatchId();
+      this.startedAt = Date.now();
+      this.lastOpponentSeen = 0;
       this.seq = 0;
       this.phase = 'waiting';
       this.endOverride = null;
@@ -264,6 +384,8 @@
       this.oppRematch = false;
       this.drawOfferBy = -1;
       this.chatLog = [];
+      this.lastMoveInfo = null;
+      this.lastAction = 'reset';
 
       const adapter = this.adapterFactory();
       this._bindAdapter(adapter);
@@ -276,10 +398,10 @@
     joinOnlineRoom(gameId, roomCode, playerName) {
       const spec = getGame(gameId);
       const code = sanitizeCode(roomCode);
-      if (!spec) return { ok: false, reason: 'Khong tim thay tro choi: ' + gameId };
-      if (code.length < 4) return { ok: false, reason: 'Ma phong phai tu 4 ky tu tro len' };
-      this.leave();
-      if (playerName) this.setPlayerName(playerName);
+      if (!spec) return { ok: false, reason: 'Không tìm thấy trò chơi: ' + gameId };
+      if (code.length < 4) return { ok: false, reason: 'Mã phòng phải từ 4 ký tự trở lên' };
+      this.leave(true);
+      if (playerName) this.setPlayerName(playerName, false);
 
       this.spec = spec;
       this.engine = spec.createEngine();
@@ -292,7 +414,12 @@
       this.hostId = '';
       this.guestId = this.peerId;
       this.guestName = this.playerName;
+      this.guestAvatar = this.playerAvatar;
       this.hostName = 'Chủ phòng';
+      this.hostAvatar = '';
+      this.matchId = newMatchId();
+      this.startedAt = Date.now();
+      this.lastOpponentSeen = 0;
       this.seq = 0;
       this.phase = 'joining';
       this.endOverride = null;
@@ -300,6 +427,8 @@
       this.oppRematch = false;
       this.drawOfferBy = -1;
       this.chatLog = [];
+      this.lastMoveInfo = null;
+      this.lastAction = 'reset';
 
       const adapter = this.adapterFactory();
       this._bindAdapter(adapter);
@@ -313,7 +442,7 @@
         }
         if (this.netStatus === 'connected') {
           this._joinAttempts++;
-          this._send('join', {});
+          this._send('join', { avatar: this.playerAvatar });
           if (this._joinAttempts >= 8) {
             this._clearJoinRetry();
             this._emit('error', { message: 'Không thấy chủ phòng phản hồi mã ' + this.roomCode });
@@ -328,16 +457,18 @@
 
     submitMove(move) {
       if (!this.engine || this.phase !== 'playing') {
-        return { ok: false, reason: 'Van dau chua bat dau hoac da ket thuc' };
+        return { ok: false, reason: 'Ván đấu chưa bắt đầu hoặc đã kết thúc' };
       }
       if ((this.mode === 'online' || this.mode === 'ai') && this.engine.getTurn() !== this.mySeat) {
-        return { ok: false, reason: 'Chua toi luot cua ban' };
+        return { ok: false, reason: 'Chưa tới lượt của bạn' };
       }
       const res = this.engine.applyMove(move);
-      if (!res || !res.ok) return res || { ok: false, reason: 'Nuoc di khong hop le' };
+      if (!res || !res.ok) return res || { ok: false, reason: 'Nước đi không hợp lệ' };
 
       this.seq++;
-      this.drawOfferBy = -1; // Đi nước mới tự động hủy lời cầu hòa đang treo
+      this.drawOfferBy = -1;
+      this.lastMoveInfo = res;
+      this.lastAction = 'move';
       if (this.engine.isFinished()) {
         this.phase = 'finished';
       }
@@ -349,7 +480,7 @@
       if (this.mode === 'ai' && this.phase === 'playing' && this.engine.getTurn() !== this.mySeat) {
         this._scheduleAiTurn();
       }
-      return { ok: true };
+      return { ok: true, moveInfo: res };
     }
 
     undo() {
@@ -358,16 +489,40 @@
       }
       if (this.mode === 'ai') {
         this._clearAiTimer();
-        const u1 = this.engine.undo();
-        if (this.engine.getTurn() !== this.mySeat) this.engine.undo();
-        if (!u1) return false;
+        this.aiThinking = false;
+        const histLen = typeof this.engine.getHistory === 'function' ? this.engine.getHistory().length : -1;
+        if (this.engine.getTurn() === this.mySeat) {
+          if (histLen >= 0 && histLen < 2) return false;
+          const u1 = this.engine.undo();
+          if (!u1) return false;
+          const u2 = this.engine.undo();
+          if (!u2) {
+            this.seq = Math.max(0, this.seq - 1);
+            this.endOverride = null;
+            this.drawOfferBy = -1;
+            this.phase = 'playing';
+            this.lastMoveInfo = null;
+            this.lastAction = 'undo';
+            this._notify();
+            if (this.engine.getTurn() !== this.mySeat) this._scheduleAiTurn();
+            return true;
+          }
+          this.seq = Math.max(0, this.seq - 2);
+        } else {
+          const u1 = this.engine.undo();
+          if (!u1) return false;
+          this.seq = Math.max(0, this.seq - 1);
+        }
       } else {
         if (!this.engine.undo()) return false;
+        this.seq = Math.max(0, this.seq - 1);
       }
+
       this.endOverride = null;
       this.drawOfferBy = -1;
       this.phase = this.engine.isFinished() ? 'finished' : 'playing';
-      this.seq = Math.max(0, this.seq - 1);
+      this.lastMoveInfo = null;
+      this.lastAction = 'undo';
       this._notify();
       return true;
     }
@@ -378,10 +533,12 @@
       this.endOverride = { winner: 1 - loser, draw: false, reason: 'resign' };
       this.phase = 'finished';
       this.drawOfferBy = -1;
+      this.aiThinking = false;
       this._clearAiTimer();
       if (this.mode === 'online') {
         this._send('resign', { seat: this.mySeat });
       }
+      this.lastAction = 'result';
       this._notify();
     }
 
@@ -390,6 +547,7 @@
       if (this.mySeat < 0 || this.drawOfferBy !== -1) return;
       this.drawOfferBy = this.mySeat;
       this._send('draw_offer', { seat: this.mySeat, seq: this.seq });
+      this.lastAction = 'draw';
       this._notify();
     }
 
@@ -401,7 +559,11 @@
       if (accept) {
         this.endOverride = { winner: null, draw: true, reason: 'agreement' };
         this.phase = 'finished';
+        this.aiThinking = false;
         this._clearAiTimer();
+        this.lastAction = 'result';
+      } else {
+        this.lastAction = 'draw';
       }
       this._notify();
     }
@@ -416,6 +578,7 @@
         : { winner: null, draw: true, reason: 'timeout_insufficient' };
       this.phase = 'finished';
       this.drawOfferBy = -1;
+      this.aiThinking = false;
       this._clearAiTimer();
     }
 
@@ -426,28 +589,38 @@
       if (this.mode === 'online') {
         this._send('timeout', { loser: loser });
       }
+      this.lastAction = 'result';
       this._notify();
     }
 
     requestRematch() {
-      if (this.phase !== 'finished' || !this.engine) return;
+      if (!this.engine) return;
       if (this.mode !== 'online') {
+        if (this.phase !== 'playing' && this.phase !== 'finished') return;
+        this._clearAiTimer();
+        this.aiThinking = false;
         this.engine.reset(this.gameOpts);
+        this.matchId = newMatchId();
+        this.startedAt = Date.now();
         this.seq = 0;
         this.endOverride = null;
         this.drawOfferBy = -1;
         this.phase = 'playing';
+        this.lastMoveInfo = null;
+        this.lastAction = 'reset';
         this._notify();
         if (this.mode === 'ai' && this.engine.getTurn() !== this.mySeat) {
           this._scheduleAiTurn();
         }
         return;
       }
+      if (this.phase !== 'finished') return;
       this.myRematch = true;
       if (this.role === 'host' && this.oppRematch) {
         this._hostStartRematch();
       } else {
         this._send('rematch_req', {});
+        this.lastAction = 'status';
         this._notify();
       }
     }
@@ -455,13 +628,22 @@
     _hostStartRematch() {
       this.mySeat = 1 - this.mySeat; // đổi bên đi trước
       this.engine.reset(this.gameOpts);
+      this.matchId = newMatchId();
+      this.startedAt = Date.now();
       this.seq = 0;
       this.endOverride = null;
       this.myRematch = false;
       this.oppRematch = false;
       this.drawOfferBy = -1;
       this.phase = 'playing';
-      this._send('rematch_start', { hostSeat: this.mySeat, gameOpts: this.gameOpts });
+      this.lastMoveInfo = null;
+      this.lastAction = 'reset';
+      this._send('rematch_start', {
+        hostSeat: this.mySeat,
+        gameOpts: this.gameOpts,
+        matchId: this.matchId,
+        startedAt: this.startedAt
+      });
       this._notify();
     }
 
@@ -471,10 +653,11 @@
       const item = { fromName: this.playerName, text: clean, mine: true, ts: Date.now() };
       this.chatLog.push(item);
       if (this.mode === 'online') this._send('chat', { text: clean });
+      this.lastAction = 'chat';
       this._notify();
     }
 
-    leave() {
+    leave(silent) {
       if (this.mode === 'online' && this.adapter && this.netStatus === 'connected') {
         this._send('leave', {});
       }
@@ -486,11 +669,23 @@
       this.phase = 'idle';
       this.role = null;
       this.roomCode = '';
+      this.hostId = '';
+      this.guestId = '';
+      this.hostName = '';
+      this.guestName = '';
+      this.hostAvatar = '';
+      this.guestAvatar = '';
+      this.aiThinking = false;
+      this.matchId = '';
+      this.startedAt = 0;
+      this.lastOpponentSeen = 0;
       this.endOverride = null;
       this.myRematch = false;
       this.oppRematch = false;
       this.drawOfferBy = -1;
-      this._notify();
+      this.lastMoveInfo = null;
+      this.lastAction = 'leave';
+      if (!silent) this._notify();
     }
 
     _handleEnvelope(env) {
@@ -503,19 +698,28 @@
           this.lastOpponentSeen = Date.now();
           this.guestId = env.from;
           this.guestName = String(env.name || 'Khách').slice(0, 20);
-          if (this.phase === 'waiting') this.phase = 'playing';
+          this.guestAvatar = sanitizeAvatar(p.avatar);
+          if (this.phase === 'waiting') {
+            this.phase = 'playing';
+            this.startedAt = Date.now();
+          }
           this._send('welcome', {
             to: env.from,
             hostName: this.hostName,
             guestName: this.guestName,
+            hostAvatar: this.hostAvatar,
+            guestAvatar: this.guestAvatar,
             hostSeat: this.mySeat,
             gameOpts: this.gameOpts,
+            matchId: this.matchId,
+            startedAt: this.startedAt,
             state: this.engine.getState(),
             seq: this.seq,
             drawOfferBy: this.drawOfferBy,
             endOverride: this.endOverride
           });
           this._emit('opponent_joined', { name: this.guestName });
+          this.lastAction = 'status';
           this._notify();
         } else {
           this._send('room_full', { to: env.from });
@@ -530,14 +734,20 @@
         this.hostId = env.from;
         this.hostName = String(p.hostName || 'Chủ phòng').slice(0, 20);
         this.guestName = String(p.guestName || this.playerName).slice(0, 20);
+        this.hostAvatar = sanitizeAvatar(p.hostAvatar);
+        this.guestAvatar = sanitizeAvatar(p.guestAvatar || this.playerAvatar);
         this.mySeat = p.hostSeat === 0 ? 1 : 0;
         this.gameOpts = p.gameOpts || {};
+        this.matchId = p.matchId || newMatchId();
+        this.startedAt = p.startedAt || Date.now();
         this.engine.reset(this.gameOpts);
         if (p.state != null) this.engine.loadState(p.state);
         this.seq = p.seq || 0;
         this.endOverride = p.endOverride || null;
         this.drawOfferBy = typeof p.drawOfferBy === 'number' ? p.drawOfferBy : -1;
         this.phase = (this.endOverride || this.engine.isFinished()) ? 'finished' : 'playing';
+        this.lastMoveInfo = null;
+        this.lastAction = 'sync';
         this._emit('joined', { hostName: this.hostName });
         this._notify();
         return;
@@ -559,12 +769,8 @@
         case 'move': {
           if (this.phase !== 'playing') return;
           const mSeq = Number(p.seq || 0);
-          if (mSeq <= this.seq) return; // trùng gói tin
-          if (mSeq > this.seq + 1) {
-            this._send('sync_req', {});
-            return;
-          }
-          if (this.engine.getTurn() === this.mySeat) {
+          if (mSeq <= this.seq) return;
+          if (mSeq > this.seq + 1 || this.engine.getTurn() === this.mySeat) {
             this._send('sync_req', {});
             return;
           }
@@ -572,6 +778,8 @@
           if (res && res.ok) {
             this.seq = mSeq;
             this.drawOfferBy = -1;
+            this.lastMoveInfo = res;
+            this.lastAction = 'move';
             if (this.engine.isFinished()) this.phase = 'finished';
             this._notify();
           } else {
@@ -587,7 +795,11 @@
               hostSeat: this.mySeat,
               hostName: this.hostName,
               guestName: this.guestName,
+              hostAvatar: this.hostAvatar,
+              guestAvatar: this.guestAvatar,
               gameOpts: this.gameOpts,
+              matchId: this.matchId,
+              startedAt: this.startedAt,
               state: this.engine.getState(),
               seq: this.seq,
               drawOfferBy: this.drawOfferBy,
@@ -599,47 +811,73 @@
         case 'sync_res':
           if (this.role !== 'guest' || p.to !== this.peerId) return;
           this.mySeat = p.hostSeat === 0 ? 1 : 0;
+          this.hostName = String(p.hostName || this.hostName).slice(0, 20);
+          this.guestName = String(p.guestName || this.guestName).slice(0, 20);
+          this.hostAvatar = sanitizeAvatar(p.hostAvatar);
+          this.guestAvatar = sanitizeAvatar(p.guestAvatar || this.playerAvatar);
           this.gameOpts = p.gameOpts || this.gameOpts;
+          this.matchId = p.matchId || this.matchId || newMatchId();
+          this.startedAt = p.startedAt || this.startedAt || Date.now();
           this.engine.loadState(p.state);
           this.seq = p.seq || 0;
           this.endOverride = p.endOverride || null;
           this.drawOfferBy = typeof p.drawOfferBy === 'number' ? p.drawOfferBy : -1;
           this.phase = (this.endOverride || this.engine.isFinished()) ? 'finished' : 'playing';
+          this.lastMoveInfo = null;
+          this.lastAction = 'sync';
           this._notify();
           break;
+
+        case 'profile': {
+          const oppName = String(p.name || env.name || '').trim().slice(0, 20);
+          const oppAv = sanitizeAvatar(p.avatar);
+          if (this.role === 'host') {
+            if (oppName) this.guestName = oppName;
+            this.guestAvatar = oppAv;
+          } else {
+            if (oppName) this.hostName = oppName;
+            this.hostAvatar = oppAv;
+          }
+          this.lastAction = 'profile';
+          this._notify();
+          break;
+        }
 
         case 'resign':
           if (this.phase !== 'playing') return;
           this.endOverride = { winner: this.mySeat, draw: false, reason: 'opponent_resign' };
           this.phase = 'finished';
           this.drawOfferBy = -1;
+          this.lastAction = 'result';
           this._notify();
           break;
 
         case 'draw_offer':
           if (this.phase !== 'playing' || this.mySeat < 0) return;
-          if (p.seq !== undefined && Number(p.seq) < this.seq) return; // bỏ qua lời mời trễ của nước trước
+          if (p.seq !== undefined && Number(p.seq) < this.seq) return;
           if (this.drawOfferBy === this.mySeat) {
-            // Hai bên cùng gửi cầu hòa gần như cùng lúc -> đồng ý hòa luôn
             this.drawOfferBy = -1;
             this.endOverride = { winner: null, draw: true, reason: 'agreement' };
             this.phase = 'finished';
             this._send('draw_resp', { accept: true });
+            this.lastAction = 'result';
           } else {
             this.drawOfferBy = 1 - this.mySeat;
+            this.lastAction = 'draw';
           }
           this._notify();
           break;
 
         case 'draw_resp':
-          if (this.phase !== 'playing') return;
-          if (this.drawOfferBy !== this.mySeat) return;
+          if (this.phase !== 'playing' || this.drawOfferBy !== this.mySeat) return;
           this.drawOfferBy = -1;
           if (p.accept) {
             this.endOverride = { winner: null, draw: true, reason: 'agreement' };
             this.phase = 'finished';
+            this.lastAction = 'result';
           } else {
             this._emit('info', { message: 'Đối thủ từ chối cầu hòa.' });
+            this.lastAction = 'draw';
           }
           this._notify();
           break;
@@ -648,6 +886,7 @@
           if (this.phase !== 'playing') return;
           const loser = p.loser === 0 ? 0 : 1;
           this._resolveTimeout(loser);
+          this.lastAction = 'result';
           this._notify();
           break;
         }
@@ -658,6 +897,7 @@
           if (this.role === 'host' && this.myRematch) {
             this._hostStartRematch();
           } else {
+            this.lastAction = 'status';
             this._notify();
           }
           break;
@@ -666,6 +906,8 @@
           if (this.role !== 'guest') return;
           this.mySeat = p.hostSeat === 0 ? 1 : 0;
           this.gameOpts = p.gameOpts || this.gameOpts;
+          this.matchId = p.matchId || newMatchId();
+          this.startedAt = p.startedAt || Date.now();
           this.engine.reset(this.gameOpts);
           this.seq = 0;
           this.endOverride = null;
@@ -673,6 +915,8 @@
           this.oppRematch = false;
           this.drawOfferBy = -1;
           this.phase = 'playing';
+          this.lastMoveInfo = null;
+          this.lastAction = 'reset';
           this._notify();
           break;
 
@@ -683,11 +927,13 @@
             mine: false,
             ts: env.ts || Date.now()
           });
+          this.lastAction = 'chat';
           this._notify();
           break;
 
         case 'leave':
           this._emit('opponent_left', { name: env.name || 'Đối thủ' });
+          this.lastAction = 'status';
           this._notify();
           break;
 
@@ -696,6 +942,7 @@
           break;
 
         case 'pong':
+          this.lastAction = 'pong';
           this._notify();
           break;
       }
@@ -703,20 +950,41 @@
 
     _scheduleAiTurn() {
       this._clearAiTimer();
+      this.aiThinking = true;
+      this.lastAction = 'status';
+      this._notify();
+
       this._aiTimer = setTimeout(() => {
-        if (this.mode !== 'ai' || this.phase !== 'playing' || !this.engine) return;
-        if (this.engine.getTurn() === this.mySeat) return;
+        this._aiTimer = null;
+        if (this.mode !== 'ai' || this.phase !== 'playing' || !this.engine) {
+          this.aiThinking = false;
+          return;
+        }
+        if (this.engine.getTurn() === this.mySeat) {
+          this.aiThinking = false;
+          return;
+        }
         const move = typeof this.engine.computeAiMove === 'function'
           ? this.engine.computeAiMove(this.aiLevel)
           : null;
-        if (!move) return;
+        this.aiThinking = false;
+        if (!move) {
+          this.lastAction = 'status';
+          this._notify();
+          return;
+        }
         const res = this.engine.applyMove(move);
         if (res && res.ok) {
           this.seq++;
+          this.lastMoveInfo = res;
+          this.lastAction = 'move';
           if (this.engine.isFinished()) this.phase = 'finished';
           this._notify();
+        } else {
+          this.lastAction = 'status';
+          this._notify();
         }
-      }, 280);
+      }, this.aiDelayMs);
     }
 
     _startPingLoop() {
@@ -756,9 +1024,13 @@
     listGames: listGames,
     getGame: getGame,
     RoomController: RoomController,
-    prefs: { load: loadPref, save: savePref },
+    AI_LEVEL_LABELS: AI_LEVEL_LABELS,
+    sanitizeAvatar: sanitizeAvatar,
+    prefs: { load: loadPref, save: savePref, remove: removePref },
     copyText: copyText,
     toast: toast,
+    haptic: haptic,
+    isOnline: isOnline,
     closeHub: () => { if (bridge && bridge.closeHub) bridge.closeHub(); },
     setBackHandler: (fn) => { backHandler = fn; },
     handleBack: () => (typeof backHandler === 'function' ? Boolean(backHandler()) : false),
