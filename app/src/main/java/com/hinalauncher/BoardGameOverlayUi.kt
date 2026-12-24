@@ -2,8 +2,8 @@ package com.hinalauncher
 
 import android.annotation.SuppressLint
 import android.app.Activity
-import android.content.ActivityNotFoundException
 import android.app.AlertDialog
+import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -36,6 +36,7 @@ import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -45,6 +46,11 @@ import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.TextView
 import android.widget.Toast
+import org.json.JSONArray
+import java.io.ByteArrayInputStream
+import java.io.IOException
+import java.io.InputStream
+import java.util.Locale
 
 class BoardGameOverlayUi(
     private val context: Context,
@@ -58,8 +64,13 @@ class BoardGameOverlayUi(
     companion object {
         private const val TAG = "HinaBoardGame"
         private const val PREF_NAME = "hina_boardgame_prefs"
-        private const val ENTRY_URL = "file:///android_asset/boardgames/index.html"
-        private const val ALLOWED_PREFIX = "file:///android_asset/boardgames/"
+        private const val VIRTUAL_HOST = "appassets.androidplatform.net"
+        private const val VIRTUAL_ORIGIN = "https://$VIRTUAL_HOST"
+        private const val ENTRY_URL = "$VIRTUAL_ORIGIN/assets/boardgames/index.html"
+        private const val ALLOWED_PREFIX = "$VIRTUAL_ORIGIN/assets/boardgames/"
+        private const val ALLOWED_ASSET_ROOT_1 = "assets/boardgames/"
+        private const val ALLOWED_ASSET_ROOT_2 = "assets/intellectualIcons/"
+        private const val CHESS_ICONS_DIR = "intellectualIcons/Chess_Icons"
         private const val BG_COLOR = "#0F172A"
         private const val ACCENT_COLOR = "#38BDF8"
         private const val PANEL_COLOR = "#162238"
@@ -84,8 +95,6 @@ class BoardGameOverlayUi(
     private var errorOverlay: LinearLayout? = null
     private var errorMsgView: TextView? = null
     private var activeDialog: AlertDialog? = null
-
-    // Khai báo ngay dưới activeDialog
     private var pendingFileCallback: ValueCallback<Array<Uri>>? = null
 
     fun show(initialGame: String = "chess") {
@@ -151,7 +160,7 @@ class BoardGameOverlayUi(
             settings.apply {
                 javaScriptEnabled = true
                 domStorageEnabled = true
-                allowFileAccess = true
+                allowFileAccess = false
                 allowContentAccess = false
                 allowFileAccessFromFileURLs = false
                 allowUniversalAccessFromFileURLs = false
@@ -254,8 +263,20 @@ class BoardGameOverlayUi(
                     request: WebResourceRequest?
                 ): Boolean {
                     val url = request?.url?.toString() ?: return true
-                    // Chỉ cho phép điều hướng nội bộ trong assets/boardgames/
                     return !url.startsWith(ALLOWED_PREFIX)
+                }
+
+                override fun shouldInterceptRequest(
+                    view: WebView?,
+                    request: WebResourceRequest?
+                ): WebResourceResponse? {
+                    val uri = request?.url ?: return null
+                    if (!uri.scheme.equals("https", ignoreCase = true) ||
+                        !uri.host.equals(VIRTUAL_HOST, ignoreCase = true)
+                    ) {
+                        return null
+                    }
+                    return serveVirtualAsset(uri.path)
                 }
 
                 override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
@@ -319,6 +340,91 @@ class BoardGameOverlayUi(
         // Chèn ở index 0 để luôn nằm dưới loadingOverlay và errorOverlay
         root.addView(wv, 0, matchParent())
         return wv
+    }
+
+    private fun serveVirtualAsset(rawPath: String?): WebResourceResponse {
+        val normalized = rawPath?.removePrefix("/") ?: return notFoundResponse()
+        if (normalized.isEmpty() ||
+            normalized.contains("..") ||
+            normalized.contains("\\") ||
+            normalized.contains("\u0000")
+        ) {
+            return notFoundResponse()
+        }
+        if (!normalized.startsWith(ALLOWED_ASSET_ROOT_1) &&
+            !normalized.startsWith(ALLOWED_ASSET_ROOT_2)
+        ) {
+            return notFoundResponse()
+        }
+
+        val assetPath = normalized.removePrefix("assets/")
+        return try {
+            val stream = context.assets.open(assetPath)
+            val mime = guessMimeType(assetPath)
+            val encoding = if (isTextMime(mime)) "UTF-8" else null
+            val headers = HashMap<String, String>().apply {
+                put("Cache-Control", "no-cache")
+                put("Access-Control-Allow-Origin", VIRTUAL_ORIGIN)
+            }
+            makeResponse(mime, encoding, 200, "OK", headers, stream)
+        } catch (_: IOException) {
+            notFoundResponse()
+        } catch (_: SecurityException) {
+            notFoundResponse()
+        }
+    }
+
+    private fun notFoundResponse(): WebResourceResponse = makeResponse(
+        mime = "text/plain",
+        encoding = "UTF-8",
+        statusCode = 404,
+        reason = "Not Found",
+        headers = mapOf("Cache-Control" to "no-cache"),
+        stream = ByteArrayInputStream(ByteArray(0))
+    )
+
+    private fun makeResponse(
+        mime: String,
+        encoding: String?,
+        statusCode: Int,
+        reason: String,
+        headers: Map<String, String>,
+        stream: InputStream
+    ): WebResourceResponse {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+            WebResourceResponse(mime, encoding, statusCode, reason, headers, stream)
+        } else {
+            WebResourceResponse(mime, encoding, stream)
+        }
+    }
+
+    private fun guessMimeType(path: String): String {
+        return when (path.substringAfterLast('.', "").lowercase(Locale.US)) {
+            "html", "htm" -> "text/html"
+            "js", "mjs" -> "application/javascript"
+            "css" -> "text/css"
+            "json" -> "application/json"
+            "wasm" -> "application/wasm"
+            "png" -> "image/png"
+            "jpg", "jpeg" -> "image/jpeg"
+            "webp" -> "image/webp"
+            "gif" -> "image/gif"
+            "svg" -> "image/svg+xml"
+            "ico" -> "image/x-icon"
+            "mp3" -> "audio/mpeg"
+            "ogg" -> "audio/ogg"
+            "wav" -> "audio/wav"
+            "ttf" -> "font/ttf"
+            "woff2" -> "font/woff2"
+            else -> "application/octet-stream"
+        }
+    }
+
+    private fun isTextMime(mime: String): Boolean {
+        return mime.startsWith("text/") ||
+            mime == "application/javascript" ||
+            mime == "application/json" ||
+            mime == "image/svg+xml"
     }
 
     private fun buildLoadingOverlay(): LinearLayout = LinearLayout(context).apply {
@@ -545,7 +651,6 @@ class BoardGameOverlayUi(
         isClosing = true
 
         dismissActiveDialog()
-        // Gọi destroy bên JS trước khi fade-out để kịp ngắt WebSocket/timer
         notifyJsDestroy()
 
         root.animate().cancel()
@@ -725,6 +830,48 @@ class BoardGameOverlayUi(
 
         @JavascriptInterface
         fun isOnline(): Boolean = hasNetworkConnection()
+
+        @JavascriptInterface
+        fun listChessIcons(): String {
+            return try {
+                val arr = JSONArray()
+                val top = context.assets.list(CHESS_ICONS_DIR) ?: emptyArray()
+                for (name in top) {
+                    arr.put(name)
+                    if (name.equals("mhina", ignoreCase = true) ||
+                        name.equals("expressions", ignoreCase = true)
+                    ) {
+                        val sub = context.assets.list("$CHESS_ICONS_DIR/$name") ?: emptyArray()
+                        for (sName in sub) {
+                            arr.put("$name/$sName")
+                        }
+                    }
+                }
+                arr.toString()
+            } catch (_: Exception) {
+                "[]"
+            }
+        }
+
+        @JavascriptInterface
+        fun hasAsset(relPath: String?): Boolean {
+            val clean = relPath?.trim()?.removePrefix("/") ?: return false
+            if (clean.isEmpty() ||
+                clean.contains("..") ||
+                clean.contains("\\") ||
+                clean.contains("\u0000")
+            ) {
+                return false
+            }
+            if (!clean.startsWith("boardgames/") && !clean.startsWith("intellectualIcons/")) {
+                return false
+            }
+            return try {
+                context.assets.open(clean).use { true }
+            } catch (_: IOException) {
+                false
+            }
+        }
 
         @JavascriptInterface
         fun setKeepScreenOn(enabled: Boolean) {
