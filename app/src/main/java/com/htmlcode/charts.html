@@ -290,6 +290,46 @@
     .editor-col { flex: none; max-width: none; min-width: 0; max-height: none; overflow: visible; }
     .ed-body { overflow: visible; }
   }
+
+  /* ── VƯỢT VÒNG LƯỚI ── */
+  #chartCanvas { touch-action: none; cursor: crosshair; }
+
+  .axis-item {
+    grid-template-columns: 20px 1fr 94px 24px;
+  }
+  .axis-item.is-over {
+    border-color: #f59e0b;
+    background: #fffbeb;
+  }
+  .axis-stepper {
+    display: grid;
+    grid-template-columns: 22px 1fr 22px;
+    gap: 2px;
+    align-items: center;
+  }
+  .axis-step-btn {
+    width: 22px; height: 26px; padding: 0; border-radius: 5px;
+    border: 1px solid #cbdcf0; background: #fff; color: var(--navy);
+    font-size: 13px; font-weight: 900; cursor: pointer; line-height: 1;
+  }
+  .axis-step-btn:active { background: #e0f2fe; }
+  .axis-stepper input[type="number"] {
+    width: 100%; min-width: 0; height: 26px; padding: 0 2px; font-size: 11px;
+  }
+  .axis-item.is-over .axis-stepper input[type="number"] {
+    border-color: #f59e0b; color: #b45309;
+  }
+  .over-badge {
+    font-size: 8.5px; font-weight: 900; color: #b45309;
+    text-align: center; line-height: 1;
+  }
+  .overflow-bar {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    padding: 6px 8px; border-radius: 8px;
+    background: #eff6ff; border: 1px solid #bfdbfe;
+    font-size: 11px; font-weight: 700; color: #1e3a8a;
+  }
+  .overflow-bar label { display: flex; align-items: center; gap: 6px; cursor: pointer; }
 </style>
 </head>
 <body>
@@ -407,6 +447,16 @@
           <div style="display:flex; align-items:center; justify-content:space-between;">
             <span style="font-size:11.5px; font-weight:800; color:#334155;" id="axesCountLbl">14 trục</span>
             <button type="button" class="btn sm primary" id="btnAddAxis">+ Thêm trục</button>
+          </div>
+          <div class="overflow-bar">
+            <label>
+              <input type="checkbox" id="chkOverflow" checked />
+              Cho phép vượt vòng lưới (lệch khỏi bản đồ)
+            </label>
+            <span id="capBadge" style="font-weight:900; color:#b45309;">Tối đa: 12</span>
+          </div>
+          <div style="font-size:10px; color:#64748b; margin-top:-4px;">
+            Mẹo: bấm nút <b>+</b> hoặc chạm/kéo trực tiếp trên khung biểu đồ để đẩy điểm ra ngoài vòng số 8.
           </div>
           <div class="axis-list" id="axisList"></div>
         </div>
@@ -613,6 +663,7 @@
     bgColor: '#ffffff',
     fillAlpha: 0.30,
     showDots: true,
+    allowOverflow: true,
     axes: PRESET_14_AXES.map((a) => ({ label: a.label, value: a.value })),
     imageObj: null,
     imageData: '',
@@ -661,6 +712,17 @@
   }
 
   function getTotalMs() { return state.d1 + state.d2 + state.d3; }
+
+  function getAxisCap() {
+    const m = Math.max(1, Number(state.maxScale) || 8);
+    return state.allowOverflow ? Math.round(m * 1.5 * 10) / 10 : m;
+  }
+  function getChartGeom() {
+    const W = canvas.width;
+    const S = W / 1280;
+    // Thu nhẹ bán kính R từ 216 → 186 để các đỉnh vượt mốc 8 (tới 12) không đụng tiêu đề / khung ảnh
+    return { cx: 402 * S, cy: 406 * S, R: 186 * S, S: S };
+  }
 
   // ────────── VÒNG ĐỜI 3 PHA ──────────
   function evalTimeline(tMs) {
@@ -777,12 +839,11 @@
     // 3. LƯỚI BIỂU ĐỒ MẠNG NHỆN BÊN TRÁI
     const axes = state.axes.length >= 3 ? state.axes : PRESET_14_AXES;
     const N = axes.length;
-    const cx = 402 * S;
-    const cy = 402 * S;
-    const R = 216 * S;
+    const geom = getChartGeom();
+    const cx = geom.cx, cy = geom.cy, R = geom.R;
     const maxV = Math.max(1, Number(state.maxScale) || 8);
+    const capV = getAxisCap();
 
-    // Xác định số vòng hiển thị (nếu max <= 12 vẽ đúng max vòng, lớn hơn thì chia 5 vòng)
     const ringCount = maxV <= 12 ? Math.round(maxV) : 5;
     const gridColor = 'rgba(20, 28, 38, 0.72)';
 
@@ -790,7 +851,6 @@
     ctx.strokeStyle = gridColor;
     ctx.lineWidth = 1.35 * S;
 
-    // Vòng đồng tâm
     for (let k = 1; k <= ringCount; k++) {
       const r = (R * k) / ringCount;
       ctx.beginPath();
@@ -809,39 +869,17 @@
       ctx.stroke();
     }
 
-    // Trục tỏa tâm + Nhãn từng trục
-    const labelDist = R + 28 * S;
-    ctx.font = '800 ' + (18.5 * S) + 'px "Arial Narrow", "Roboto Condensed", system-ui, sans-serif';
-    ctx.fillStyle = '#182230';
-    ctx.textBaseline = 'middle';
-
     for (let i = 0; i < N; i++) {
       const ang = -Math.PI / 2 + (i * 2 * Math.PI) / N;
-      const cosA = Math.cos(ang);
-      const sinA = Math.sin(ang);
       ctx.beginPath();
       ctx.moveTo(cx, cy);
-      ctx.lineTo(cx + cosA * R, cy + sinA * R);
+      ctx.lineTo(cx + Math.cos(ang) * R, cy + Math.sin(ang) * R);
       ctx.strokeStyle = gridColor;
       ctx.lineWidth = 1.25 * S;
       ctx.stroke();
-
-      // Vị trí chữ trục
-      let extra = 0;
-      if (Math.abs(cosA) < 0.25) {
-        ctx.textAlign = 'center';
-        extra = (sinA < 0 ? 18 : 10) * S; // Đẩy nhẹ đỉnh 12h lên trên số max
-      } else if (cosA > 0) {
-        ctx.textAlign = 'left';
-      } else {
-        ctx.textAlign = 'right';
-      }
-      const lx = cx + cosA * (labelDist + extra);
-      const ly = cy + sinA * (labelDist + extra);
-      ctx.fillText(String(axes[i].label || '').toUpperCase(), lx, ly);
     }
 
-    // Chấm mốc & số thang điểm trên trục 12 giờ (giống video_1.mp4)
+    // Chấm tâm & số thang điểm trục 12 giờ
     ctx.fillStyle = '#0f172a';
     ctx.beginPath();
     ctx.arc(cx, cy, 4.2 * S, 0, Math.PI * 2);
@@ -849,12 +887,11 @@
 
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.font = '900 ' + (17 * S) + 'px system-ui, sans-serif';
+    ctx.font = '900 ' + (16 * S) + 'px system-ui, sans-serif';
     for (let k = 1; k <= ringCount; k++) {
       const valNum = maxV <= 12 ? k : Math.round((maxV * k) / ringCount);
       const ry = cy - (R * k) / ringCount;
-      // Nền trắng mờ mỏng phía sau số để không dính vạch lưới
-      ctx.lineWidth = 4.5 * S;
+      ctx.lineWidth = 4.2 * S;
       ctx.strokeStyle = state.bgColor || '#ffffff';
       ctx.strokeText(String(valNum), cx, ry);
       ctx.fillStyle = '#0f172a';
@@ -862,15 +899,15 @@
     }
     ctx.restore();
 
-    // 4. TỌA ĐỘ CÁC ĐỈNH ĐA GIÁC
+    // 4. TỌA ĐỘ CÁC ĐỈNH (CHO PHÉP VƯỢT KHỎI VÒNG LƯỚI TỚI capV)
     const pts = axes.map((a, i) => {
-      const v = Math.max(0, Math.min(maxV, Number(a.value) || 0));
+      const v = Math.max(0, Math.min(capV, Number(a.value) || 0));
       const rr = (v / maxV) * R;
       const ang = -Math.PI / 2 + (i * 2 * Math.PI) / N;
-      return { x: cx + Math.cos(ang) * rr, y: cy + Math.sin(ang) * rr };
+      return { x: cx + Math.cos(ang) * rr, y: cy + Math.sin(ang) * rr, over: v > maxV + 1e-6 };
     });
 
-    // 5. VÙNG TÔ MỜ BÊN TRONG (chỉ hiện sau khi khép đủ vòng & mờ đi khi tua ngược)
+    // 5. VÙNG TÔ MỜ BÊN TRONG
     if (tl.fillProgress > 0.005) {
       ctx.save();
       ctx.beginPath();
@@ -884,7 +921,7 @@
       ctx.restore();
     }
 
-    // 6. ĐƯỜNG VIỀN NỐI TUẦN TỰ TỪ ĐIỂM ĐẦU -> CÁC ĐIỂM -> QUAY VỀ ĐIỂM ĐẦU
+    // 6. ĐƯỜNG VIỀN NỐI TUẦN TỰ
     if (tl.lineProgress > 0.002) {
       const totalSeg = tl.lineProgress * N;
       const fullCount = Math.floor(totalSeg);
@@ -912,18 +949,21 @@
       ctx.lineCap = 'round';
       ctx.stroke();
 
-      // Chấm tròn ở các đỉnh đã nối qua
       if (state.showDots) {
         const shownVerts = Math.min(N, fullCount + 1);
-        ctx.fillStyle = state.color;
         for (let i = 0; i < shownVerts; i++) {
           ctx.beginPath();
-          ctx.arc(pts[i].x, pts[i].y, 4.8 * S, 0, Math.PI * 2);
+          ctx.arc(pts[i].x, pts[i].y, (pts[i].over ? 5.6 : 4.8) * S, 0, Math.PI * 2);
+          ctx.fillStyle = state.color;
           ctx.fill();
+          if (pts[i].over) {
+            ctx.lineWidth = 2 * S;
+            ctx.strokeStyle = state.bgColor || '#ffffff';
+            ctx.stroke();
+          }
         }
       }
 
-      // Đầu bút phát sáng nhẹ khi đường đang chạy / thu về
       if (tl.lineProgress < 0.999) {
         ctx.beginPath();
         ctx.arc(headX, headY, 6.2 * S, 0, Math.PI * 2);
@@ -935,6 +975,36 @@
       }
       ctx.restore();
     }
+
+    // 7. NHÃN TRỤC VẼ SAU CÙNG KÈM VIỀN NỀN ĐỂ ĐỈNH VƯỢT KHUNG KHÔNG CHE MẤT CHỮ
+    const labelDist = R + 28 * S;
+    ctx.save();
+    ctx.font = '800 ' + (18 * S) + 'px "Arial Narrow", "Roboto Condensed", system-ui, sans-serif';
+    ctx.textBaseline = 'middle';
+    for (let i = 0; i < N; i++) {
+      const ang = -Math.PI / 2 + (i * 2 * Math.PI) / N;
+      const cosA = Math.cos(ang);
+      const sinA = Math.sin(ang);
+      let extra = 0;
+      if (Math.abs(cosA) < 0.25) {
+        ctx.textAlign = 'center';
+        extra = (sinA < 0 ? 18 : 10) * S;
+      } else if (cosA > 0) {
+        ctx.textAlign = 'left';
+      } else {
+        ctx.textAlign = 'right';
+      }
+      const lx = cx + cosA * (labelDist + extra);
+      const ly = cy + sinA * (labelDist + extra);
+      const txt = String(axes[i].label || '').toUpperCase();
+      ctx.lineWidth = 5 * S;
+      ctx.lineJoin = 'round';
+      ctx.strokeStyle = state.bgColor || '#ffffff';
+      ctx.strokeText(txt, lx, ly);
+      ctx.fillStyle = '#182230';
+      ctx.fillText(txt, lx, ly);
+    }
+    ctx.restore();
   }
 
   function refreshScrubUI() {
@@ -1224,10 +1294,16 @@
   function renderAxesEditor() {
     const list = $('axisList');
     list.innerHTML = '';
-    $('axesCountLbl').textContent = state.axes.length + ' trục (từ đỉnh 12 giờ theo chiều kim đồng hồ)';
+    const cap = getAxisCap();
+    const step = state.maxScale <= 12 ? 0.5 : 1;
+    $('axesCountLbl').textContent = state.axes.length + ' trục (từ 12 giờ theo chiều kim đồng hồ)';
+    if ($('capBadge')) $('capBadge').textContent = 'Tối đa: ' + cap;
+    if ($('chkOverflow')) $('chkOverflow').checked = Boolean(state.allowOverflow);
+
     state.axes.forEach((ax, idx) => {
+      const isOver = Number(ax.value) > state.maxScale + 1e-6;
       const row = document.createElement('div');
-      row.className = 'axis-item';
+      row.className = 'axis-item' + (isOver ? ' is-over' : '');
 
       const num = document.createElement('div');
       num.className = 'axis-idx';
@@ -1238,35 +1314,47 @@
       inpTxt.value = ax.label;
       inpTxt.oninput = () => { ax.label = inpTxt.value; redrawCurrent(); };
 
+      const stepper = document.createElement('div');
+      stepper.className = 'axis-stepper';
+      const btnMinus = document.createElement('button');
+      btnMinus.type = 'button'; btnMinus.className = 'axis-step-btn'; btnMinus.textContent = '−';
       const inpVal = document.createElement('input');
-      inpVal.type = 'number';
-      inpVal.min = '0';
-      inpVal.max = String(state.maxScale);
-      inpVal.step = state.maxScale <= 12 ? '0.5' : '1';
+      inpVal.type = 'number'; inpVal.min = '0'; inpVal.max = String(cap); inpVal.step = String(step);
       inpVal.value = String(ax.value);
+      const btnPlus = document.createElement('button');
+      btnPlus.type = 'button'; btnPlus.className = 'axis-step-btn'; btnPlus.textContent = '+';
 
       const range = document.createElement('input');
-      range.type = 'range';
-      range.className = 'axis-range';
-      range.min = '0';
-      range.max = String(state.maxScale);
-      range.step = state.maxScale <= 12 ? '0.5' : '1';
+      range.type = 'range'; range.className = 'axis-range';
+      range.min = '0'; range.max = String(cap); range.step = String(step);
       range.value = String(ax.value);
 
+      const overTag = document.createElement('div');
+      overTag.className = 'over-badge';
+      overTag.textContent = isOver ? 'VƯỢT' : '';
+
       const syncV = (v) => {
-        const cl = Math.max(0, Math.min(state.maxScale, Number(v) || 0));
+        const rounded = Math.round((Number(v) || 0) * 10) / 10;
+        const cl = Math.max(0, Math.min(cap, rounded));
         ax.value = cl;
         inpVal.value = String(cl);
         range.value = String(cl);
+        const nowOver = cl > state.maxScale + 1e-6;
+        row.classList.toggle('is-over', nowOver);
+        overTag.textContent = nowOver ? 'VƯỢT' : '';
         redrawCurrent();
       };
+      btnMinus.onclick = () => syncV((Number(ax.value) || 0) - step);
+      btnPlus.onclick = () => syncV((Number(ax.value) || 0) + step);
       inpVal.oninput = () => syncV(inpVal.value);
       range.oninput = () => syncV(range.value);
 
+      stepper.appendChild(btnMinus);
+      stepper.appendChild(inpVal);
+      stepper.appendChild(btnPlus);
+
       const del = document.createElement('button');
-      del.type = 'button';
-      del.className = 'axis-del';
-      del.textContent = '×';
+      del.type = 'button'; del.className = 'axis-del'; del.textContent = '×';
       del.disabled = state.axes.length <= 3;
       del.onclick = () => {
         if (state.axes.length <= 3) return;
@@ -1277,9 +1365,10 @@
 
       row.appendChild(num);
       row.appendChild(inpTxt);
-      row.appendChild(inpVal);
+      row.appendChild(stepper);
       row.appendChild(del);
       row.appendChild(range);
+      row.appendChild(overTag);
       list.appendChild(row);
     });
   }
@@ -1356,6 +1445,7 @@
     $('inpFillAlpha').value = String(Math.round(state.fillAlpha * 100));
     $('fillAlphaTxt').textContent = Math.round(state.fillAlpha * 100) + '%';
     renderSwatches();
+    state.allowOverflow = p.allowOverflow !== false;
     renderAxesEditor();
 
     if (p.imageData) {
@@ -1399,6 +1489,66 @@
     else toast('Đã ở màn hình gốc.');
   }
 
+  // ────────── VƯỢT KHUNG + CHẠM/KÉO TRÊN CANVAS ──────────
+  function bindOverflowAndCanvas() {
+    if ($('chkOverflow')) {
+      $('chkOverflow').onchange = (e) => {
+        state.allowOverflow = e.target.checked;
+        const cap = getAxisCap();
+        state.axes.forEach((a) => { if (a.value > cap) a.value = cap; });
+        renderAxesEditor();
+        redrawCurrent();
+      };
+    }
+
+    let dragging = false;
+    const applyPointer = (e) => {
+      if (state.recording || state.view !== 'studio') return;
+      const rect = canvas.getBoundingClientRect();
+      const x = (e.clientX - rect.left) * (canvas.width / rect.width);
+      const y = (e.clientY - rect.top) * (canvas.height / rect.height);
+      const g = getChartGeom();
+      if (x > 760 * g.S) return; // Chừa vùng ảnh bên phải
+
+      const dx = x - g.cx;
+      const dy = y - g.cy;
+      const dist = Math.hypot(dx, dy);
+      if (dist > g.R * 1.7) return;
+
+      const N = state.axes.length;
+      if (N < 3) return;
+      let ang = Math.atan2(dy, dx) + Math.PI / 2;
+      if (ang < 0) ang += Math.PI * 2;
+      const idx = Math.round((ang / (Math.PI * 2)) * N) % N;
+
+      const step = state.maxScale <= 12 ? 0.5 : 1;
+      const raw = (dist / g.R) * state.maxScale;
+      const val = Math.max(0, Math.min(getAxisCap(), Math.round(raw / step) * step));
+      state.axes[idx].value = val;
+
+      // Nếu đang ở đoạn 0s/3s thì nhảy về khung hiển thị rõ để thấy điểm vừa chỉnh
+      if (state.currentTimeMs < state.d1 || state.currentTimeMs > state.d1 + state.d2) {
+        state.currentTimeMs = state.d1 + state.d2 * 0.7;
+      }
+      redrawCurrent();
+    };
+
+    canvas.addEventListener('pointerdown', (e) => {
+      stopPlayback();
+      dragging = true;
+      try { canvas.setPointerCapture(e.pointerId); } catch (_) {}
+      applyPointer(e);
+    });
+    canvas.addEventListener('pointermove', (e) => { if (dragging) applyPointer(e); });
+    const end = () => {
+      if (!dragging) return;
+      dragging = false;
+      renderAxesEditor();
+    };
+    canvas.addEventListener('pointerup', end);
+    canvas.addEventListener('pointercancel', end);
+  }
+
   // ────────── WIRE CONTROLS ──────────
   function init() {
     renderHub();
@@ -1439,7 +1589,8 @@
     $('inpMax').oninput = (e) => {
       const m = Math.max(3, Math.min(100, Number(e.target.value) || 8));
       state.maxScale = m;
-      state.axes.forEach((a) => { if (a.value > m) a.value = m; });
+      const cap = getAxisCap();
+      state.axes.forEach((a) => { if (a.value > cap) a.value = cap; });
       renderAxesEditor();
       redrawCurrent();
     };
@@ -1472,7 +1623,8 @@
       const rec = {
         name: state.name, subtitle: state.subtitle, maxScale: state.maxScale,
         gridStyle: state.gridStyle, color: state.color, bgColor: state.bgColor,
-        fillAlpha: state.fillAlpha, axes: state.axes, imageData: ''
+        fillAlpha: state.fillAlpha, axes: state.axes, imageData: '',
+        allowOverflow: state.allowOverflow
       };
       // Lưu kèm ảnh nhỏ nếu chưa quá dung lượng localStorage
       if (state.imageData && state.imageData.length < 180000) rec.imageData = state.imageData;
@@ -1528,6 +1680,7 @@
     $('selFps').onchange = (e) => { state.exportFps = Number(e.target.value) || 30; };
 
     window.addEventListener('beforeunload', stopPlayback);
+    bindOverflowAndCanvas();
   }
 
   init();
