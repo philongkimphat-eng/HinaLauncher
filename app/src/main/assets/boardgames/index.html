@@ -1366,6 +1366,90 @@
     font-size: 10.5px;
     resize: vertical;
   }
+
+  /* ────────── RANK INTRO CINEMATIC BAND ────────── */
+  .rank-intro-overlay {
+    position: fixed; inset: 0; z-index: 950;
+    display: flex; align-items: center; justify-content: center;
+    opacity: 0; pointer-events: none;
+    transition: opacity 0.45s cubic-bezier(0.22, 1, 0.36, 1);
+    user-select: none; -webkit-tap-highlight-color: transparent;
+  }
+  .rank-intro-overlay.show { opacity: 1; pointer-events: auto; }
+  .rank-intro-overlay.leaving {
+    opacity: 0; pointer-events: none;
+    transition: opacity 0.52s cubic-bezier(0.4, 0, 0.2, 1);
+  }
+  .rank-intro-scrim {
+    position: absolute; inset: 0;
+    background: radial-gradient(circle at center, rgba(6, 10, 18, 0.50) 0%, rgba(4, 7, 14, 0.72) 100%);
+    backdrop-filter: blur(2px); -webkit-backdrop-filter: blur(2px);
+  }
+  .rank-intro-band {
+    position: relative; width: 100%; padding: 28px 20px; text-align: center;
+    background: linear-gradient(90deg, rgba(0,0,0,0) 0%, rgba(12,9,4,0.80) 18%, rgba(12,9,4,0.86) 50%, rgba(12,9,4,0.80) 82%, rgba(0,0,0,0) 100%);
+    transform: scale(1);
+    transition: transform 0.52s ease, opacity 0.45s ease;
+  }
+  .rank-intro-overlay.leaving .rank-intro-band { transform: scale(1.035); }
+  .rank-intro-line {
+    position: absolute; left: 0; right: 0; height: 1.5px;
+    background: linear-gradient(90deg, rgba(229,169,59,0) 0%, rgba(229,169,59,0.70) 20%, rgba(255,214,112,0.98) 50%, rgba(229,169,59,0.70) 80%, rgba(229,169,59,0) 100%);
+    box-shadow: 0 0 10px rgba(245, 196, 81, 0.45);
+    transform: scaleX(0); transform-origin: center;
+    transition: transform 0.68s cubic-bezier(0.16, 1, 0.3, 1);
+  }
+  .rank-intro-line.top { top: 0; }
+  .rank-intro-line.bottom { bottom: 0; }
+  .rank-intro-overlay.show .rank-intro-line { transform: scaleX(1); }
+  .rank-intro-content {
+    position: relative; z-index: 2;
+    display: flex; flex-direction: column; align-items: center; gap: 8px;
+  }
+  .rank-intro-sub {
+    color: #f4be51; font-size: clamp(12px, 1.8vw, 15px); font-weight: 800;
+    text-transform: uppercase; letter-spacing: 0.28em;
+    opacity: 0; transform: translateY(-6px);
+    text-shadow: 0 1px 10px rgba(244, 190, 81, 0.35);
+    transition: opacity 0.5s ease 0.16s, transform 0.65s cubic-bezier(0.16, 1, 0.3, 1) 0.16s, letter-spacing 0.75s cubic-bezier(0.16, 1, 0.3, 1) 0.16s;
+  }
+  .rank-intro-overlay.show .rank-intro-sub { opacity: 1; transform: translateY(0); letter-spacing: 0.16em; }
+  .rank-intro-name {
+    color: #ffffff; font-size: clamp(26px, 4.6vw, 38px); font-weight: 900; line-height: 1.15;
+    opacity: 0; transform: translateY(12px);
+    text-shadow: 0 3px 18px rgba(0, 0, 0, 0.85);
+    transition: opacity 0.55s ease 0.26s, transform 0.7s cubic-bezier(0.16, 1, 0.3, 1) 0.26s;
+  }
+  .rank-intro-overlay.show .rank-intro-name { opacity: 1; transform: translateY(0); }
+
+  /* ────────── HOẠT ẢNH TRƯỢT DÀI KHI MỞ BÀN CỜ ────────── */
+  #matchView.is-intro-hold #boardFrame,
+  #matchView.is-intro-hold #topPlayerCard,
+  #matchView.is-intro-hold #botPlayerCard,
+  #matchView.is-intro-hold #chessVnStage,
+  #matchView.is-intro-hold #actionBar,
+  #matchView.is-intro-hold .side-panel { opacity: 0 !important; pointer-events: none; }
+  #matchView.is-intro-hold #boardFrame    { transform: translate3d(-44px, 54px, 0) scale(0.93); }
+  #matchView.is-intro-hold #topPlayerCard { transform: translate3d(38px, -28px, 0); }
+  #matchView.is-intro-hold #botPlayerCard { transform: translate3d(38px, 28px, 0); }
+  #matchView.is-intro-hold #chessVnStage  { transform: translate3d(-84px, 16px, 0); }
+  #matchView.is-intro-hold #actionBar     { transform: translate3d(0, 42px, 0); }
+  #matchView.is-intro-hold .side-panel    { transform: translate3d(84px, 0, 0); }
+
+  #matchView.is-intro-enter #boardFrame,
+  #matchView.is-intro-enter #topPlayerCard,
+  #matchView.is-intro-enter #botPlayerCard,
+  #matchView.is-intro-enter #chessVnStage,
+  #matchView.is-intro-enter #actionBar,
+  #matchView.is-intro-enter .side-panel {
+    transition: transform 0.92s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.68s ease;
+    opacity: 1; transform: translate3d(0, 0, 0) scale(1);
+  }
+  #matchView.is-intro-enter #topPlayerCard { transition-delay: 0.10s; }
+  #matchView.is-intro-enter #botPlayerCard { transition-delay: 0.16s; }
+  #matchView.is-intro-enter #chessVnStage  { transition-delay: 0.14s; transition-duration: 1.02s; }
+  #matchView.is-intro-enter .side-panel    { transition-delay: 0.18s; transition-duration: 1.00s; }
+  #matchView.is-intro-enter #actionBar     { transition-delay: 0.24s; }
 </style>
 </head>
 <body data-fx="anime">
@@ -2183,7 +2267,7 @@
 
   const MODE_META = {
     ai:     { title: 'Đấu với Máy',          help: 'Đấu với AI 4 cấp độ (Tập sự, Trung bình, Khó, Bậc thầy). Thắng/Thua được tính vào W/L và lưu trong Lịch sử 30 ngày.' },
-    ranked: { title: 'Đấu Rank', help: 'Leo 10 bậc Rank (Null → Infinity) bằng Elo trước 15 Bot Stockfish. Thắng Hanko Mayha (#10) để mở khóa tầng trên, đánh bại MHina (#14) để phá phong ấn cuối cùng. Bot #1, #14, #15 có sân khấu hội thoại Visual Novel cùng MHina, SFX Blue Archive và nhạc nền riêng.' },
+    ranked: { title: 'Đấu Rank', help: 'Leo 10 bậc Rank (Null → Infinity) bằng Elo trước 15 Bot Stockfish. Thắng Hanko Mayha (#10) để mở khóa tầng trên, đánh bại MHina (#14) để phá phong ấn cuối cùng. Cả 15 Bot đều có khung hội thoại Visual Novel, biểu cảm và nhạc nền riêng.' },
     local:  { title: '2 Người chung máy',    help: 'Hai người chơi luân phiên trên cùng thiết bị. Được dùng Gợi ý, Đi lại (Undo) và Eval Bar. Chế độ này không tính W/L và không ghi vào Lịch sử.' },
     online: { title: 'Đấu Online',           help: 'Tạo phòng lấy mã 6 ký tự hoặc nhập mã bạn bè để chơi trực tiếp. Tên và Avatar từ thẻ hồ sơ bên trái sẽ hiển thị cho đối thủ thấy. Có tính W/L và lưu Lịch sử 30 ngày.' },
     puzzle: { title: 'Thế cờ & FEN',         help: 'Chọn thế cờ khai cuộc / chiếu bí / tàn cuộc có sẵn hoặc dán chuỗi FEN bất kỳ để luyện tập với AI.' }
@@ -2499,6 +2583,7 @@
     selectedBotDetail: null,
     ranked: {
       active: false,
+      introPlaying: false,
       bot: null,
       humanSeat: 0,
       botSeat: 1,
@@ -2980,8 +3065,8 @@
     ui.vn.typing = false;
     ui.vn.fullText = '';
     if (ui.vn.botId && Rank) {
-      preloadVnSprites();
-      if (vnSpriteImg) vnSpriteImg.src = Rank.resolveExprUrl('normal');
+      preloadVnSprites(bot);
+      if (vnSpriteImg) vnSpriteImg.src = Rank.resolveExprUrl('normal', bot);
       const pack = Rank.getDialoguePack(ui.vn.botId);
       if ($('vnSpeakerName')) $('vnSpeakerName').textContent = (pack && pack.speaker) || (bot ? bot.name : 'MHina');
       if ($('vnMoodBadge')) $('vnMoodBadge').textContent = 'Sẵn sàng';
@@ -2990,11 +3075,11 @@
     }
   }
 
-  function preloadVnSprites() {
+  function preloadVnSprites(bot) {
     if (!Rank || !Array.isArray(Rank.EXPRESSIONS)) return;
     ui.vn.preloadCache = [];
     Rank.EXPRESSIONS.forEach((ex) => {
-      const url = Rank.resolveExprUrl(ex.id);
+      const url = Rank.resolveExprUrl(ex.id, bot);
       if (!url) return;
       const im = new Image();
       im.src = url;
@@ -3024,7 +3109,7 @@
     const bot = ui.ranked.bot;
     const pack = Rank.getDialoguePack(ui.vn.botId);
     const expr = String(line.expr || 'normal').toLowerCase();
-    const url = Rank.resolveExprUrl(expr);
+    const url = Rank.resolveExprUrl(expr, bot);
 
     ui.vn.currentLine = line;
     ui.vn.currentEvent = eventKey || '';
@@ -3113,7 +3198,7 @@
     if (!Rank || !ui.ranked.active || !ui.vn.botId || !vnSpriteImg) return;
     if (ui.vn.mode === 'sequence' && ui.vn.queue.length > 0) return;
     if (Date.now() - ui.vn.shownAt < 1500) return;
-    const url = Rank.resolveExprUrl('think');
+    const url = Rank.resolveExprUrl('think', ui.ranked.bot);
     if (!url) return;
     vnSpriteImg.src = url;
     vnSpriteImg.dataset.exprUrl = url;
@@ -3140,6 +3225,7 @@
 
   // ────────── RANKED STOCKFISH CONTROLLER ──────────
   function triggerRankedBotMove(snap) {
+    if (ui.ranked.introPlaying) return;
     if (!ui.ranked.active || ui.ranked.resigned || !ui.ranked.bot || !ctrl.engine) return;
     if (!snap || snap.phase !== 'playing' || snap.turn !== ui.ranked.botSeat) return;
 
@@ -3921,6 +4007,7 @@
 
   // ────────── EXTERNAL REPLAY ──────────
   function enterExternalReplay(rec) {
+    cancelRankIntro();
     if (SF) SF.cancel();
     stopBotBgm();
     clearVnTimers();
@@ -4684,6 +4771,7 @@
   }
 
   function resetMatchUiVars() {
+    cancelRankIntro();
     if (SF) SF.cancel();
     clearVnTimers();
     ui.externalReplay = null;
@@ -4709,6 +4797,85 @@
     clearBoardAnims();
   }
 
+  const rankIntro = { holdTimer: null, leaveTimer: null, finishTimer: null, doneFn: null };
+
+  function cancelRankIntro() {
+    if (rankIntro.holdTimer) { clearTimeout(rankIntro.holdTimer); rankIntro.holdTimer = null; }
+    if (rankIntro.leaveTimer) { clearTimeout(rankIntro.leaveTimer); rankIntro.leaveTimer = null; }
+    if (rankIntro.finishTimer) { clearTimeout(rankIntro.finishTimer); rankIntro.finishTimer = null; }
+    rankIntro.doneFn = null;
+    ui.ranked.introPlaying = false;
+    const ov = $('rankIntroOverlay');
+    if (ov) {
+      ov.classList.remove('show', 'leaving');
+      ov.setAttribute('aria-hidden', 'true');
+      ov.onclick = null;
+    }
+    matchView.classList.remove('is-intro-hold', 'is-intro-enter');
+  }
+
+  function playRankIntro(bot, onRevealDone) {
+    cancelRankIntro();
+    const ov = $('rankIntroOverlay');
+    if (!ov || !Rank || !bot) {
+      if (typeof onRevealDone === 'function') onRevealDone();
+      return;
+    }
+
+    const meta = Rank.getBotIntroMeta ? Rank.getBotIntroMeta(bot) : {
+      headerText: 'B' + bot.num + ' • ' + bot.elo + ' ELO',
+      name: bot.name
+    };
+    if ($('rankIntroSub')) $('rankIntroSub').textContent = meta.headerText;
+    if ($('rankIntroName')) $('rankIntroName').textContent = meta.name;
+
+    ui.ranked.introPlaying = true;
+    rankIntro.doneFn = onRevealDone || null;
+    matchView.classList.add('is-intro-hold');
+    ov.setAttribute('aria-hidden', 'false');
+
+    requestAnimationFrame(() => {
+      if (!ui.ranked.introPlaying) return;
+      void ov.offsetWidth;
+      ov.classList.add('show');
+    });
+
+    const beginReveal = () => {
+      if (rankIntro.holdTimer) { clearTimeout(rankIntro.holdTimer); rankIntro.holdTimer = null; }
+      if (!ov.classList.contains('show') || ov.classList.contains('leaving')) return;
+      ov.classList.add('leaving');
+      ov.setAttribute('aria-hidden', 'true');
+
+      // Cho giao diện cờ vua trượt dài vào ngay khi dải tiêu đề bắt đầu tan
+      matchView.classList.remove('is-intro-hold');
+      matchView.classList.add('is-intro-enter');
+
+      const finish = () => {
+        rankIntro.finishTimer = null;
+        ov.classList.remove('show', 'leaving');
+        ov.onclick = null;
+        ui.ranked.introPlaying = false;
+        const cb = rankIntro.doneFn;
+        rankIntro.doneFn = null;
+        if (typeof cb === 'function') cb();
+      };
+
+      rankIntro.leaveTimer = setTimeout(() => {
+        matchView.classList.remove('is-intro-enter');
+        rankIntro.leaveTimer = null;
+      }, 1150);
+
+      // Chạy thoại mở màn & lượt bot (nếu đi sau) khi bàn cờ đã vào gần xong
+      rankIntro.finishTimer = setTimeout(finish, 480);
+    };
+
+    // Cho phép chạm màn hình để bỏ qua nhanh đoạn intro nếu muốn
+    ov.onclick = () => beginReveal();
+
+    const holdMs = ui.fxMode === 'off' ? 950 : 2550;
+    rankIntro.holdTimer = setTimeout(beginReveal, holdMs);
+  }
+
   function startRankedGame(bot) {
     if (!Rank || !bot) return;
     if (!Rank.isBotUnlocked(bot, ui.rankedData.beaten)) {
@@ -4730,15 +4897,23 @@
     doHaptic('confirm');
     playBotBgm(bot);
 
+    // Bật cờ trước startLocal để snapshot đầu tiên không làm Bot đi sớm
+    ui.ranked.introPlaying = true;
     // Chạy trên nhân local_2p để tránh xung đột với auto-AI trong game_core.js
     ctrl.startLocal('chess', 'local_2p', {
       gameOpts: { fen: Meta.START_FEN, timeControl: getTcObj('ranked') }
     });
     enterMatchView();
 
-    if (bot.vnMode && bot.vnMode !== 'none') {
-      triggerVnEvent('intro', { interrupt: true, forceSfx: true });
-    }
+    playRankIntro(bot, () => {
+      if (!ui.ranked.active || ui.ranked.bot !== bot) return;
+      if (bot.vnMode && bot.vnMode !== 'none') {
+        triggerVnEvent('intro', { interrupt: true, forceSfx: true });
+      }
+      if (ui.lastSnap && ui.lastSnap.phase === 'playing' && ui.lastSnap.turn === ui.ranked.botSeat) {
+        triggerRankedBotMove(ui.lastSnap);
+      }
+    });
   }
 
   function startAiGame(fen) {
@@ -4831,6 +5006,7 @@
   }
 
   function leaveToLobby() {
+    cancelRankIntro();
     if (SF) SF.cancel();
     stopBotBgm();
     clearVnTimers();
@@ -4930,6 +5106,7 @@
   }, 150);
 
   Core.setBackHandler(() => {
+    if (ui.ranked.introPlaying) { cancelRankIntro(); leaveToLobby(); return true; }
     const topM = getTopOpenModal();
     if (topM) {
       if (topM === 'promoModal') ui.pendingPromo = null;
@@ -4946,6 +5123,7 @@
   });
 
   Core.setDestroyHandler(() => {
+    cancelRankIntro();
     clearInterval(clockTimer);
     if (bgmDl.pollTimer) clearInterval(bgmDl.pollTimer);
     if (bgmDl.timeoutTimer) clearTimeout(bgmDl.timeoutTimer);
@@ -5977,5 +6155,17 @@
   initControls();
 })();
 </script>
+<!-- Dải tiêu đề mở màn Đấu Rank -->
+<div id="rankIntroOverlay" class="rank-intro-overlay" aria-hidden="true">
+  <div class="rank-intro-scrim"></div>
+  <div class="rank-intro-band">
+    <div class="rank-intro-line top"></div>
+    <div class="rank-intro-content">
+      <div id="rankIntroSub" class="rank-intro-sub">B1 • 250 ELO</div>
+      <div id="rankIntroName" class="rank-intro-name">Miyan Hina</div>
+    </div>
+    <div class="rank-intro-line bottom"></div>
+  </div>
+</div>
 </body>
 </html>
