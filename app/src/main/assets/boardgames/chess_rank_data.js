@@ -29,116 +29,118 @@
   ];
 
   // ────────── 15 BOT STOCKFISH ──────────
+  // exprPrefix: tiền tố tên ảnh biểu cảm đặt trong app/src/main/assets/intellectualIcons/Chess_Icons/
+  // Ví dụ: marin_normal.png, sophia_serious.png (hỗ trợ png, webp, jpg, jpeg, gif)
   const BOTS = [
     {
-      id: 'bot_01_miyan_hina', num: 1, name: 'Miyan Hina', levelLabel: '1/20', elo: 250, rankId: 'null',
-      fileStem: 'bot_01_miyan_hina', bgmStem: 'bgm_01_miyan_hina',
+      id: 'bot_01_miyan_hina', num: 1, name: 'Miyan Hina', levelLabel: 'B1', elo: 250, rankId: 'null',
+      fileStem: 'bot_01_miyan_hina', exprPrefix: 'mhina', altExprPrefix: 'miyan_hina', bgmStem: 'bgm_01_miyan_hina',
       unlockAfter: null, hideAllWhenLocked: false, vnMode: 'tabs',
       fallbackLevel: 'easy',
       tagline: 'Cô bé hướng dẫn mở màn — hãy để Hina chỉ cho bạn từng nước đầu tiên!',
       sfConfig: { skill: 0, depth: 1, movetimeMs: 120, multiPv: 5, pickWeights: [0.05, 0.12, 0.23, 0.30, 0.30] }
     },
     {
-      id: 'bot_02_marin', num: 2, name: 'Marin', levelLabel: '2/20', elo: 400, rankId: 'scalar',
-      fileStem: 'bot_02_marin', bgmStem: 'bgm_02_marin',
-      unlockAfter: null, hideAllWhenLocked: false, vnMode: 'none', fallbackLevel: 'easy',
+      id: 'bot_02_marin', num: 2, name: 'Marin', levelLabel: 'B2', elo: 400, rankId: 'scalar',
+      fileStem: 'bot_02_marin', exprPrefix: 'marin', bgmStem: 'bgm_02_marin',
+      unlockAfter: null, hideAllWhenLocked: false, vnMode: 'full', fallbackLevel: 'easy',
       tagline: 'Đánh thoáng tay, dễ hở quân nếu bạn kiên nhẫn rình lỗi.',
       sfConfig: { skill: 0, depth: 1, movetimeMs: 130, multiPv: 3, pickWeights: [0.15, 0.35, 0.50] }
     },
     {
-      id: 'bot_03_lunasha', num: 3, name: 'Lunasha', levelLabel: '3/20', elo: 550, rankId: 'scalar',
-      fileStem: 'bot_03_lunasha', bgmStem: 'bgm_03_lunasha',
-      unlockAfter: null, hideAllWhenLocked: false, vnMode: 'none', fallbackLevel: 'easy',
+      id: 'bot_03_lunasha', num: 3, name: 'Lunasha', levelLabel: 'B3', elo: 550, rankId: 'scalar',
+      fileStem: 'bot_03_lunasha', exprPrefix: 'lunasha', bgmStem: 'bgm_03_lunasha',
+      unlockAfter: null, hideAllWhenLocked: false, vnMode: 'full', fallbackLevel: 'easy',
       tagline: 'Ưa đẩy Tốt chậm rãi nhưng còn lúng túng khi bị chiếu liên hoàn.',
       sfConfig: { skill: 1, depth: 2, movetimeMs: 150, multiPv: 3, pickWeights: [0.25, 0.40, 0.35] }
     },
     {
-      id: 'bot_04_shinzo', num: 4, name: 'Shinzo', levelLabel: '4/20', elo: 700, rankId: 'vector',
-      fileStem: 'bot_04_shinzo', bgmStem: 'bgm_04_shinzo',
-      unlockAfter: null, hideAllWhenLocked: false, vnMode: 'none', fallbackLevel: 'easy',
+      id: 'bot_04_shinzo', num: 4, name: 'Shinzo', levelLabel: 'B4', elo: 700, rankId: 'vector',
+      fileStem: 'bot_04_shinzo', exprPrefix: 'shinzo', bgmStem: 'bgm_04_shinzo',
+      unlockAfter: null, hideAllWhenLocked: false, vnMode: 'full', fallbackLevel: 'easy',
       tagline: 'Bắt đầu biết giữ quân treo và đổi quân khi có lợi.',
       sfConfig: { skill: 2, depth: 2, movetimeMs: 180, multiPv: 2, pickWeights: [0.45, 0.55] }
     },
     {
-      id: 'bot_05_luminous', num: 5, name: 'Luminous', levelLabel: '5/20', elo: 850, rankId: 'vector',
-      fileStem: 'bot_05_luminous', bgmStem: 'bgm_05_luminous',
-      unlockAfter: null, hideAllWhenLocked: false, vnMode: 'none', fallbackLevel: 'medium',
+      id: 'bot_05_luminous', num: 5, name: 'Luminous', levelLabel: 'B5', elo: 850, rankId: 'vector',
+      fileStem: 'bot_05_luminous', exprPrefix: 'luminous', bgmStem: 'bgm_05_luminous',
+      unlockAfter: null, hideAllWhenLocked: false, vnMode: 'full', fallbackLevel: 'medium',
       tagline: 'Tấn công trực diện vào cột giữa, cẩn thận bẫy bắt đôi sớm.',
       sfConfig: { skill: 4, depth: 3, movetimeMs: 200, multiPv: 1 }
     },
     {
-      id: 'bot_06_marinas_evoraness', num: 6, name: 'Marinas Evoraness', levelLabel: '6/20', elo: 1000, rankId: 'matrix',
-      fileStem: 'bot_06_marinas_evoraness', bgmStem: 'bgm_06_marinas_evoraness',
-      unlockAfter: null, hideAllWhenLocked: false, vnMode: 'none', fallbackLevel: 'medium',
+      id: 'bot_06_marinas_evoraness', num: 6, name: 'Marinas Evoraness', levelLabel: 'B6', elo: 1000, rankId: 'matrix',
+      fileStem: 'bot_06_marinas_evoraness', exprPrefix: 'marinas', bgmStem: 'bgm_06_marinas_evoraness',
+      unlockAfter: null, hideAllWhenLocked: false, vnMode: 'full', fallbackLevel: 'medium',
       tagline: 'Biết phát triển quân bài bản và nhập thành an toàn.',
       sfConfig: { skill: 5, depth: 4, movetimeMs: 250, multiPv: 1 }
     },
     {
-      id: 'bot_07_niaania', num: 7, name: 'NiaANia', levelLabel: '7/20', elo: 1150, rankId: 'matrix',
-      fileStem: 'bot_07_niaania', bgmStem: 'bgm_07_niaania',
-      unlockAfter: null, hideAllWhenLocked: false, vnMode: 'none', fallbackLevel: 'medium',
+      id: 'bot_07_niaania', num: 7, name: 'NiaANia', levelLabel: 'B7', elo: 1150, rankId: 'matrix',
+      fileStem: 'bot_07_niaania', exprPrefix: 'niaania', bgmStem: 'bgm_07_niaania',
+      unlockAfter: null, hideAllWhenLocked: false, vnMode: 'full', fallbackLevel: 'medium',
       tagline: 'Khá nhạy với các nước giăng bẫy Hậu và Mã.',
       sfConfig: { skill: 7, depth: 5, movetimeMs: 300, multiPv: 1 }
     },
     {
-      id: 'bot_08_yumina', num: 8, name: 'Yumina', levelLabel: '8/20', elo: 1300, rankId: 'tensor',
-      fileStem: 'bot_08_yumina', bgmStem: 'bgm_08_yumina',
-      unlockAfter: null, hideAllWhenLocked: false, vnMode: 'none', fallbackLevel: 'medium',
+      id: 'bot_08_yumina', num: 8, name: 'Yumina', levelLabel: 'B8', elo: 1300, rankId: 'tensor',
+      fileStem: 'bot_08_yumina', exprPrefix: 'yumina', bgmStem: 'bgm_08_yumina',
+      unlockAfter: null, hideAllWhenLocked: false, vnMode: 'full', fallbackLevel: 'medium',
       tagline: 'Chắc tay ở trung cuộc, không ngại thí Tốt để mở đường Xe.',
       sfConfig: { skill: 8, depth: 6, movetimeMs: 350, multiPv: 1 }
     },
     {
-      id: 'bot_09_ankha', num: 9, name: 'Ankha', levelLabel: '9/20', elo: 1450, rankId: 'tensor',
-      fileStem: 'bot_09_ankha', bgmStem: 'bgm_09_ankha',
-      unlockAfter: null, hideAllWhenLocked: false, vnMode: 'none', fallbackLevel: 'hard',
+      id: 'bot_09_ankha', num: 9, name: 'Ankha', levelLabel: 'B9', elo: 1450, rankId: 'tensor',
+      fileStem: 'bot_09_ankha', exprPrefix: 'ankha', bgmStem: 'bgm_09_ankha',
+      unlockAfter: null, hideAllWhenLocked: false, vnMode: 'full', fallbackLevel: 'hard',
       tagline: 'Phòng thủ kín kẽ, rất giỏi tận dụng nước đi thiếu kiên nhẫn.',
       sfConfig: { skill: 10, depth: 7, movetimeMs: 400, multiPv: 1 }
     },
     {
-      id: 'bot_10_hanko_mayha', num: 10, name: 'Hanko Mayha', levelLabel: '10/20', elo: 1600, rankId: 'integral',
-      fileStem: 'bot_10_hanko_mayha', bgmStem: 'bgm_10_hanko_mayha',
-      unlockAfter: null, hideAllWhenLocked: false, vnMode: 'none', fallbackLevel: 'hard',
+      id: 'bot_10_hanko_mayha', num: 10, name: 'Hanko Mayha', levelLabel: 'B10', elo: 1600, rankId: 'integral',
+      fileStem: 'bot_10_hanko_mayha', exprPrefix: 'hanko', bgmStem: 'bgm_10_hanko_mayha',
+      unlockAfter: null, hideAllWhenLocked: false, vnMode: 'full', fallbackLevel: 'hard',
       tagline: 'Ngưỡng cửa cuối cùng của nhóm mở sẵn — thắng cô ấy để phá phong ấn tầng trên!',
       sfConfig: { skill: 11, depth: 8, movetimeMs: 450, multiPv: 1 }
     },
     {
-      id: 'bot_11_meidori_mlk', num: 11, name: 'Meidori MLK', levelLabel: '12/20', elo: 1900, rankId: 'fractal',
-      fileStem: 'bot_11_meidori_mlk', bgmStem: 'bgm_11_meidori_mlk',
-      unlockAfter: 'bot_10_hanko_mayha', hideAllWhenLocked: false, vnMode: 'none', fallbackLevel: 'hard',
+      id: 'bot_11_meidori_mlk', num: 11, name: 'Meidori MLK', levelLabel: 'B11', elo: 1900, rankId: 'fractal',
+      fileStem: 'bot_11_meidori_mlk', exprPrefix: 'meidori', bgmStem: 'bgm_11_meidori_mlk',
+      unlockAfter: 'bot_10_hanko_mayha', hideAllWhenLocked: false, vnMode: 'full', fallbackLevel: 'hard',
       tagline: 'Nhìn sâu chiến thuật và rất ít khi bỏ sót nước phản công.',
       sfConfig: { skill: 13, depth: 10, movetimeMs: 550, multiPv: 1 }
     },
     {
-      id: 'bot_12_nova', num: 12, name: 'Nova', levelLabel: '14/20', elo: 2200, rankId: 'continuum',
-      fileStem: 'bot_12_nova', bgmStem: 'bgm_12_nova',
-      unlockAfter: 'bot_11_meidori_mlk', hideAllWhenLocked: false, vnMode: 'none', fallbackLevel: 'master',
+      id: 'bot_12_nova', num: 12, name: 'Nova', levelLabel: 'B12', elo: 2200, rankId: 'continuum',
+      fileStem: 'bot_12_nova', exprPrefix: 'nova', bgmStem: 'bgm_12_nova',
+      unlockAfter: 'bot_11_meidori_mlk', hideAllWhenLocked: false, vnMode: 'full', fallbackLevel: 'master',
       tagline: 'Áp lực thế trận liên tục từ khai cuộc cho tới tàn cuộc.',
       sfConfig: { skill: 15, depth: 12, movetimeMs: 750, multiPv: 1 }
     },
     {
-      id: 'bot_13_moririn', num: 13, name: 'Moririn', levelLabel: '16/20', elo: 2500, rankId: 'singularity',
-      fileStem: 'bot_13_moririn', bgmStem: 'bgm_13_moririn',
-      unlockAfter: 'bot_12_nova', hideAllWhenLocked: false, vnMode: 'none', fallbackLevel: 'master',
+      id: 'bot_13_moririn', num: 13, name: 'Moririn', levelLabel: 'B13', elo: 2500, rankId: 'singularity',
+      fileStem: 'bot_13_moririn', exprPrefix: 'moririn', bgmStem: 'bgm_13_moririn',
+      unlockAfter: 'bot_12_nova', hideAllWhenLocked: false, vnMode: 'full', fallbackLevel: 'master',
       tagline: 'Điềm tĩnh lạnh lùng, trừng phạt gần như mọi sai lầm nhỏ.',
       sfConfig: { skill: 17, depth: 14, movetimeMs: 900, multiPv: 1 }
     },
     {
-      id: 'bot_14_mhina', num: 14, name: 'MHina', levelLabel: '18/20', elo: 2800, rankId: 'infinity',
-      fileStem: 'bot_14_mhina', bgmStem: 'bgm_14_mhina',
+      id: 'bot_14_mhina', num: 14, name: 'MHina', levelLabel: 'B14', elo: 2800, rankId: 'infinity',
+      fileStem: 'bot_14_mhina', exprPrefix: 'mhina', bgmStem: 'bgm_14_mhina',
       unlockAfter: 'bot_13_moririn', hideAllWhenLocked: false, vnMode: 'full', fallbackLevel: 'master',
       tagline: 'Người gác cổng trước Sophia. Muốn bước qua, hãy đánh bại tôi!',
       sfConfig: { skill: 19, depth: 0, movetimeMs: 1100, multiPv: 1 }
     },
     {
-      id: 'bot_15_sophia', num: 15, name: 'Sophia', levelLabel: '20/20', elo: 3100, rankId: 'infinity',
-      fileStem: 'bot_15_sophia', bgmStem: 'bgm_15_sophia',
+      id: 'bot_15_sophia', num: 15, name: 'Sophia', levelLabel: 'B15', elo: 3100, rankId: 'infinity',
+      fileStem: 'bot_15_sophia', exprPrefix: 'sophia', bgmStem: 'bgm_15_sophia',
       unlockAfter: 'bot_14_mhina', hideAllWhenLocked: true, vnMode: 'full', fallbackLevel: 'master',
       tagline: 'Đỉnh cao tuyệt đối — toàn lực của Stockfish.',
       sfConfig: { skill: 20, depth: 0, movetimeMs: 1500, multiPv: 1 }
     }
   ];
 
-  // ────────── 6 SFX BLUE ARCHIVE & 16 BIỂU CẢM MHINA ──────────
+  // ────────── 6 SFX BLUE ARCHIVE & 16 BIỂU CẢM CHUẨN ──────────
   const SFX_KEYS = {
     respond:  'emo_respond',
     twinkle:  'emo_twinkle',
@@ -247,13 +249,71 @@
     return fallbackUrl || '';
   }
 
-  function resolveExprUrl(exprId) {
+  // Hỗ trợ resolveExprUrl(exprId, botOrId) — giữ tương thích ngược khi chỉ truyền exprId
+  function resolveExprUrl(exprId, botOrId) {
+    ensureIndex();
     const clean = String(exprId || 'normal').toLowerCase();
-    const stem = 'mhina_' + clean;
-    const url = resolveIconUrl(stem, '');
-    if (url) return url;
-    if (assetCache.iconMap['mhina/' + stem]) return ICON_BASE + assetCache.iconMap['mhina/' + stem];
-    return resolveIconUrl('mhina_normal', resolveIconUrl('bot_14_mhina', ''));
+    const bot = typeof botOrId === 'string' ? getBotById(botOrId) : (botOrId || null);
+
+    const prefixes = [];
+    if (bot) {
+      if (bot.altExprPrefix) prefixes.push(String(bot.altExprPrefix).toLowerCase());
+      if (bot.exprPrefix) prefixes.push(String(bot.exprPrefix).toLowerCase());
+    } else {
+      prefixes.push('mhina');
+    }
+
+    // 1. Tìm đúng biểu cảm (<prefix>_<expr> hoặc <prefix>/<prefix>_<expr>)
+    for (let i = 0; i < prefixes.length; i++) {
+      const p = prefixes[i];
+      const stem = p + '_' + clean;
+      if (assetCache.iconMap[stem]) return ICON_BASE + assetCache.iconMap[stem];
+      if (assetCache.iconMap[p + '/' + stem]) return ICON_BASE + assetCache.iconMap[p + '/' + stem];
+    }
+
+    // 2. Chưa có biểu cảm đó thì lùi về <prefix>_normal
+    for (let i = 0; i < prefixes.length; i++) {
+      const p = prefixes[i];
+      const normalStem = p + '_normal';
+      if (assetCache.iconMap[normalStem]) return ICON_BASE + assetCache.iconMap[normalStem];
+      if (assetCache.iconMap[p + '/' + normalStem]) return ICON_BASE + assetCache.iconMap[p + '/' + normalStem];
+    }
+
+    // 3. Chưa có bộ biểu cảm nào thì lùi về ảnh chân dung chính của bot
+    if (bot && bot.fileStem) {
+      const portrait = resolveIconUrl(bot.fileStem, '');
+      if (portrait) return portrait;
+      if (bot.id === 'bot_11_meidori_mlk') {
+        const oldPortrait = resolveIconUrl('bot_11_the_tales', '');
+        if (oldPortrait) return oldPortrait;
+      }
+    }
+
+    if (!global.HinaBridge && prefixes.length) {
+      return ICON_BASE + prefixes[0] + '_' + clean + '.' + IMG_EXTS[0];
+    }
+    return '';
+  }
+
+  function getBotExpressions(botOrId) {
+    const bot = typeof botOrId === 'string' ? getBotById(botOrId) : botOrId;
+    const prefix = (bot && bot.exprPrefix) ? bot.exprPrefix : 'mhina';
+    return EXPRESSIONS.map(function (ex) {
+      return { id: ex.id, fileStem: prefix + '_' + ex.id, defaultSfx: ex.defaultSfx };
+    });
+  }
+
+  function getBotIntroMeta(botOrId) {
+    const bot = typeof botOrId === 'string' ? getBotById(botOrId) : botOrId;
+    if (!bot) return null;
+    const code = 'B' + bot.num;
+    const eloText = bot.elo + ' ELO';
+    return {
+      code: code,
+      eloText: eloText,
+      headerText: code + ' • ' + eloText,
+      name: bot.name
+    };
   }
 
   function resolveSfxUrl(sfxKey) {
@@ -368,13 +428,35 @@
     };
   }
 
-  // ────────── KỊCH BẢN HỘI THOẠI (BOT 1, BOT 14, BOT 15) ──────────
+  // Tạo khung hội thoại rỗng cho các bot chưa có kịch bản riêng
+  function createEmptyDialoguePack(speakerName) {
+    return {
+      speaker: speakerName,
+      intro: [],
+      playerMove: [],
+      playerCapture: [],
+      playerCheck: [],
+      botCapture: [],
+      botCheck: [],
+      playerBlunder: [],
+      botBlunder: [],
+      playerPromo: [],
+      botAdvantage: [],
+      playerAdvantage: [],
+      poke: [],
+      win: [],
+      loss: [],
+      draw: []
+    };
+  }
+
+  // ────────── KỊCH BẢN HỘI THOẠI (ĐỦ 15 BOT) ──────────
   const DIALOGUE = {
     bot_01_miyan_hina: {
       speaker: 'Miyan Hina',
       intro: [
         { expr: 'happy', sfx: 'music', text: 'Chào mừng đến với trận xếp hạng đầu tiên! Mình là Miyan Hina, hướng dẫn viên của bạn đây~' },
-        { expr: 'normal', sfx: 'respond', text: 'Đừng căng thẳng nhé! Mình chỉ đánh nhẹ nhàng 1/20 để bạn làm quen cảm giác thôi.' },
+        { expr: 'normal', sfx: 'respond', text: 'Đừng căng thẳng nhé! Mình chỉ đánh nhẹ nhàng, chậm rãi để bạn làm quen cảm giác thôi.' },
         { expr: 'idea', sfx: 'twinkle', text: 'Mẹo nhỏ: hãy đưa Tốt ra chiếm trung tâm (e4 hoặc d4), phát triển Mã và Tượng sớm rồi nhập thành bảo vệ Vua!' }
       ],
       playerMove: [
@@ -419,7 +501,7 @@
       poke: [
         { expr: 'tease', sfx: 'music', text: 'Này~ tập trung vào bàn cờ đi chứ, đừng chọc mình hoài mà!' },
         { expr: 'happy', text: 'Cần gợi ý? Mình gợi ý không mất phí đâu: nhìn vào các quân chưa rời hàng xuất phát nhé!' },
-        { expr: 'pout', text: 'Hmph... chọc thêm là mình đánh nghiêm túc 2/20 luôn đó!' }
+        { expr: 'pout', text: 'Hmph... chọc thêm là mình đánh nghiêm túc hơn một chút luôn đó!' }
       ],
       win: [
         { expr: 'cry', sfx: 'sweat', text: 'Hu hu... thua thật rồi! Nhưng mà bạn thắng đẹp lắm luôn!' },
@@ -434,12 +516,25 @@
       ]
     },
 
+    bot_02_marin:             createEmptyDialoguePack('Marin'),
+    bot_03_lunasha:           createEmptyDialoguePack('Lunasha'),
+    bot_04_shinzo:            createEmptyDialoguePack('Shinzo'),
+    bot_05_luminous:          createEmptyDialoguePack('Luminous'),
+    bot_06_marinas_evoraness: createEmptyDialoguePack('Marinas Evoraness'),
+    bot_07_niaania:           createEmptyDialoguePack('NiaANia'),
+    bot_08_yumina:            createEmptyDialoguePack('Yumina'),
+    bot_09_ankha:             createEmptyDialoguePack('Ankha'),
+    bot_10_hanko_mayha:       createEmptyDialoguePack('Hanko Mayha'),
+    bot_11_meidori_mlk:       createEmptyDialoguePack('Meidori MLK'),
+    bot_12_nova:              createEmptyDialoguePack('Nova'),
+    bot_13_moririn:           createEmptyDialoguePack('Moririn'),
+
     bot_14_mhina: {
       speaker: 'MHina',
       intro: [
         { expr: 'serious', sfx: 'respond', text: 'Dừng lại. Đằng sau cánh cửa này là nơi của Sophia.' },
         { expr: 'angry', sfx: 'surprise', text: 'Đừng tưởng vượt qua 13 kẻ kia là có quyền diện kiến cô ấy. Bản thể mềm yếu ở tầng 1 chẳng liên quan gì đến tôi.' },
-        { expr: 'smug', sfx: 'respond', text: '18/20 sức mạnh thật sự... chứng minh bạn đủ tư cách đi tiếp bằng bàn cờ này đi.' }
+        { expr: 'smug', sfx: 'respond', text: 'Hãy đối mặt với sức mạnh thật sự của tôi... chứng minh bạn đủ tư cách đi tiếp bằng bàn cờ này đi.' }
       ],
       playerMove: [
         { expr: 'serious', text: 'Nước đi khá gọn, nhưng thế vẫn chưa đủ làm lung lay phòng tuyến của tôi.' },
@@ -464,7 +559,7 @@
       ],
       playerBlunder: [
         { expr: 'confused', text: '...Nước vừa rồi thật sự là lựa chọn của bạn à?' },
-        { expr: 'smug', text: 'Một sai lầm chí mạng trước 18/20 là kết thúc ngay đấy.' }
+        { expr: 'smug', text: 'Một sai lầm chí mạng trước sức mạnh này là kết thúc ngay đấy.' }
       ],
       botBlunder: [
         { expr: 'panic', text: 'Khoan... không, nước đó hơi lỏng tay rồi...!' },
@@ -488,7 +583,7 @@
       ],
       win: [
         { expr: 'gloom', sfx: 'dot', text: '...Thua rồi. Hoàn toàn không còn đường phản kháng.' },
-        { expr: 'shock', sfx: 'surprise', text: 'Kể cả với 18/20... bạn vẫn bẻ gãy được phòng tuyến của tôi.' },
+        { expr: 'shock', sfx: 'surprise', text: 'Kể cả khi tôi dốc gần hết sức... bạn vẫn bẻ gãy được phòng tuyến của tôi.' },
         { expr: 'accept', sfx: 'twinkle', text: 'Tôi hiểu rồi. Tôi công nhận thực lực của bạn — phong ấn cuối cùng đã mở. Hãy đến gặp Sophia đi.' }
       ],
       loss: [
@@ -501,63 +596,93 @@
     },
 
     bot_15_sophia: {
-      speaker: 'MHina (Quan sát)',
+      speaker: 'Sophia',
       intro: [
-        { expr: 'serious', sfx: 'respond', text: 'Tôi sẽ ngồi đây theo dõi trận đấu này. Trước mặt bạn là Sophia — 20/20 toàn lực.' },
-        { expr: 'panic', sfx: 'sweat', text: 'Cô ấy không mắc lỗi cảm tính như tôi đâu... chỉ cần một nước hớ thôi là mọi kế hoạch sụp đổ.' },
-        { expr: 'accept', sfx: 'twinkle', text: 'Nhưng nếu là bạn thì biết đâu đấy... cho tôi thấy giới hạn của cô ấy đi!' }
+        { expr: 'serious', sfx: 'dot', text: '...' },
+        { expr: 'normal', sfx: 'respond', text: 'Đi đi.' }
       ],
       playerMove: [
-        { expr: 'think', text: '...Chống đỡ vững lắm, vẫn chưa rơi vào bẫy chiến thuật.' },
-        { expr: 'normal', text: 'Giữ nhịp tốt đấy, nhưng đừng vội đánh đổi Tốt lấy ảo giác tấn công.' }
+        { expr: 'normal', text: '...' },
+        { expr: 'serious', text: 'Ừ.' },
+        { expr: 'think', text: 'Nhạt.' },
+        { expr: 'normal', text: 'Tiếp.' },
+        { expr: 'smug', text: 'Tạm.' },
+        { expr: 'serious', text: 'Vô nghĩa.' },
+        { expr: 'think', text: 'Chậm.' }
       ],
       playerCapture: [
-        { expr: 'shock', text: 'Bạn vừa lấy được quân của Sophia?! Hiếm ai làm được điều đó lắm!' },
-        { expr: 'idea', sfx: 'twinkle', text: 'Hay lắm! Nhưng coi chừng đây là đòn thí quân tính trước của cô ấy!' }
+        { expr: 'normal', text: 'Cứ lấy.' },
+        { expr: 'serious', text: '...' },
+        { expr: 'smug', text: 'Mồi.' },
+        { expr: 'normal', text: 'Ừ. Đổi.' }
       ],
       playerCheck: [
-        { expr: 'shock', sfx: 'surprise', text: 'Chiếu cả Sophia rồi!! Mắt tôi có hoa không vậy?!' },
-        { expr: 'laugh', sfx: 'music', text: 'Tiếp tục đi! Ép cô ấy vào thế phải tính từng nước phòng thủ!' }
+        { expr: 'serious', text: 'Ồ.' },
+        { expr: 'normal', text: 'Không.' },
+        { expr: 'think', text: 'Gần.' },
+        { expr: 'shock', text: '...' }
       ],
       botCapture: [
-        { expr: 'panic', text: 'Thấy chưa... một thoáng sơ ý thôi là Sophia cắt đứt ngay!' },
-        { expr: 'serious', text: 'Giữ bình tĩnh. Không được rối sau khi mất quân.' }
+        { expr: 'smug', text: 'Chết.' },
+        { expr: 'serious', text: 'Rơi.' },
+        { expr: 'normal', text: 'Thiếu.' },
+        { expr: 'smug', text: 'Mất.' },
+        { expr: 'serious', text: 'Xóa.' }
       ],
       botCheck: [
-        { expr: 'panic', text: 'Nguy rồi! Chiếu trực diện... phải thoát cực kỳ chuẩn xác!' }
+        { expr: 'serious', text: 'Chạy.' },
+        { expr: 'smug', text: 'Giam.' },
+        { expr: 'normal', text: 'Chiếu.' },
+        { expr: 'serious', text: 'Đóng.' }
       ],
       playerBlunder: [
-        { expr: 'confused', text: 'Ôi... Sophia chắc chắn đã nhìn thấy khe hở đó từ 5 nước trước rồi...' },
-        { expr: 'gloom', text: 'Nước đó nặng quá... gắng gượng hết sức nhé.' }
+        { expr: 'smug', text: 'Chết.' },
+        { expr: 'serious', text: 'Hỏng.' },
+        { expr: 'confused', text: 'Vậy à?' },
+        { expr: 'smug', text: 'Đủ rồi.' },
+        { expr: 'serious', text: 'Dại.' }
       ],
       botBlunder: [
-        { expr: 'shock', text: 'Hả? Một nước đi khó hiểu từ Sophia... hay đó là bẫy sâu hơn?' }
+        { expr: 'normal', text: '...Lạ.' },
+        { expr: 'think', text: 'Thử.' },
+        { expr: 'serious', text: 'Không sao.' }
       ],
       playerPromo: [
-        { expr: 'happy', sfx: 'twinkle', text: 'Phong cấp giữa trận với Sophia! Đỉnh không nói nên lời!' }
+        { expr: 'serious', text: 'Ồ.' },
+        { expr: 'normal', text: 'Vô ích.' },
+        { expr: 'accept', text: 'Tốt.' }
       ],
       botAdvantage: [
-        { expr: 'gloom', text: 'Sức ép của 20/20 thật đáng sợ... từng ô cờ đều nghẹt thở.' }
+        { expr: 'serious', text: 'Xong rồi.' },
+        { expr: 'smug', text: 'Sập.' },
+        { expr: 'normal', text: 'Đừng cố.' },
+        { expr: 'serious', text: 'Quá muộn.' }
       ],
       playerAdvantage: [
-        { expr: 'shock', sfx: 'surprise', text: 'Không đùa đâu... bạn đang DẪN ĐIỂM trước Sophia thật sự à?!' },
-        { expr: 'laugh', sfx: 'twinkle', text: 'Giữ chặt thế cờ này! Lịch sử sắp được viết lại rồi!' }
+        { expr: 'shock', text: '...Hửm.' },
+        { expr: 'serious', text: 'Khá.' },
+        { expr: 'think', text: 'Thật sao?' },
+        { expr: 'normal', text: 'Tiếp tục.' }
       ],
       poke: [
-        { expr: 'angry', text: 'Đừng có chọc tôi lúc đang đối đầu với Sophia chứ! Nhìn bàn cờ đi!' },
-        { expr: 'tease', text: 'Nếu bạn thắng cô ấy... chắc tôi chẳng bao giờ dám kiêu ngạo nữa mất.' }
+        { expr: 'serious', text: '...' },
+        { expr: 'angry', text: 'Đừng.' },
+        { expr: 'normal', text: 'Im lặng.' },
+        { expr: 'serious', text: 'Nhìn cờ.' },
+        { expr: 'gloom', text: 'Phiền.' }
       ],
       win: [
-        { expr: 'shock', sfx: 'surprise', text: 'Chiếu bí... Sophia... THẬT SỰ đã thua?!' },
-        { expr: 'happy', sfx: 'twinkle', text: 'Không còn nghi ngờ gì nữa — bạn đã vượt qua cả giới hạn tối cao của bàn cờ này!' },
-        { expr: 'accept', sfx: 'music', text: 'Xin ngả mũ trước bạn, Đại Kiện Tướng.' }
+        { expr: 'shock', sfx: 'dot', text: '...' },
+        { expr: 'accept', sfx: 'respond', text: 'Ừ.' },
+        { expr: 'normal', sfx: 'twinkle', text: 'Ngươi thắng.' }
       ],
       loss: [
-        { expr: 'gloom', text: 'Dù thua... nhưng cầm cự được trước 20/20 đã đáng nể lắm rồi.' },
-        { expr: 'accept', text: 'Cần nghỉ thì cứ nghỉ chút đi. Cánh cửa này vẫn luôn đợi bạn quay lại.' }
+        { expr: 'serious', sfx: 'dot', text: 'Hết.' },
+        { expr: 'normal', text: 'Về đi.' }
       ],
       draw: [
-        { expr: 'shock', sfx: 'surprise', text: 'HÒA VỚI SOPHIA?! Chuyện gần như không tưởng... bạn làm được thật rồi!!' }
+        { expr: 'shock', sfx: 'dot', text: '...Hòa.' },
+        { expr: 'accept', text: 'Tạm được.' }
       ]
     }
   };
@@ -611,6 +736,8 @@
     refreshAssetIndex: refreshAssetIndex,
     resolveIconUrl: resolveIconUrl,
     resolveExprUrl: resolveExprUrl,
+    getBotExpressions: getBotExpressions,
+    getBotIntroMeta: getBotIntroMeta,
     resolveSfxUrl: resolveSfxUrl,
     resolveBgmUrl: resolveBgmUrl,
     getMusicReleaseBase: getMusicReleaseBase,
