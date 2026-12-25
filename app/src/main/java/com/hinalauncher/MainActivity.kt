@@ -103,6 +103,13 @@ class MainActivity : AppCompatActivity() {
     private var browserOverlay: HinaBrowserOverlay? = null
     private var boardGameOverlay: BoardGameOverlayUi? = null
     private var bgVideoPausedByBoardGame = false
+    private var chartsOverlay: ChartsOverlayUi? = null
+
+    private val chartImagePicker = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        chartsOverlay?.handleImagePickerResult(result.resultCode, result.data)
+    }
 
     // 1. Khai báo Launcher nhận file nhạc từ máy (dùng API AndroidX sẵn có)
     private val boardBgmPicker = registerForActivityResult(
@@ -838,7 +845,7 @@ class MainActivity : AppCompatActivity() {
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply { bottomMargin = dp(6) }
         }
-        listOf("notice", "momotalk", "browser").forEach { slotId ->
+        listOf("charts", "momotalk", "browser").forEach { slotId ->
             val item = makeComingSoonItem(slotId)
             comingSoonItems.add(item)
             row1.addView(item)
@@ -863,6 +870,7 @@ class MainActivity : AppCompatActivity() {
         val (iconKey, label, fallbackHex) = when (slotId) {
             "momotalk" -> Triple("btn_momotalk", "MomoTalk", "#FB7185")
             "browser" -> Triple("btn_search", "Tìm kiếm", "#0EA5E9")
+            "charts" -> Triple("btn_charts", "Biểu đồ", "#8B5CF6")
             else -> Triple("coming_soon", "Sắp tới", "#38BDF8")
         }
         val iconView = makeLoppyIconView(iconKey, 38, fallbackHex)
@@ -907,6 +915,7 @@ class MainActivity : AppCompatActivity() {
                 momoTalk?.show()
             }
             "browser" -> openBrowserOverlay()
+            "charts" -> openChartsOverlay()
             else -> Toast.makeText(this, "Tính năng \"$slotId\" đang sắp tới!", Toast.LENGTH_SHORT).show()
         }
     }
@@ -934,6 +943,35 @@ class MainActivity : AppCompatActivity() {
             )
         }
         browserOverlay?.show()
+    }
+
+    private fun openChartsOverlay() {
+        if (chartsOverlay == null) {
+            chartsOverlay = ChartsOverlayUi(
+                activity = this,
+                hostRoot = rootFrame,
+                onPickImage = { intent ->
+                    runCatching { chartImagePicker.launch(intent) }
+                        .onFailure {
+                            chartsOverlay?.handleImagePickerResult(Activity.RESULT_CANCELED, null)
+                            Toast.makeText(this, "Máy không có trình chọn ảnh", Toast.LENGTH_SHORT).show()
+                        }
+                },
+                onVisibilityChanged = { visible ->
+                    if (visible) {
+                        try { bgVideoPlayer?.takeIf { it.isPlaying }?.pause() } catch (_: Exception) {}
+                    } else {
+                        if (browserOverlay?.isShowing() != true &&
+                            (campaignHub?.isShowing != true || campaignHub?.hasCustomBg != true)
+                        ) {
+                            try { bgVideoPlayer?.takeIf { !it.isPlaying }?.start() } catch (_: Exception) {}
+                        }
+                        enableImmersiveMode()
+                    }
+                }
+            )
+        }
+        chartsOverlay?.show()
     }
 
     // ────────── BOTTOM: Thanh dock 8 nut (manh 28dp, icon 36dp gon thoang) ──────────
@@ -1853,6 +1891,7 @@ class MainActivity : AppCompatActivity() {
             "stat_ram" -> "RAM"
             "btn_momotalk" -> "MT"
             "btn_search" -> "WEB"
+            "btn_charts" -> "BĐ"
             else -> "★"
         }
         val tp = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -1892,6 +1931,7 @@ class MainActivity : AppCompatActivity() {
         uiHandler.postDelayed(statsTicker, STATS_TICK_MS)
 
         val browserOpen = browserOverlay?.isShowing() == true
+        val chartsOpen = chartsOverlay?.isShowing == true
         if (!browserOpen) {
             musicPlayer.onResume()
         }
@@ -1899,7 +1939,8 @@ class MainActivity : AppCompatActivity() {
         campaignHub?.onResume()
         browserOverlay?.onHostResume()
         boardGameOverlay?.onResume()
-        if (!browserOpen && (campaignHub?.isShowing != true || campaignHub?.hasCustomBg != true)) {
+        chartsOverlay?.onResume()
+        if (!browserOpen && !chartsOpen && (campaignHub?.isShowing != true || campaignHub?.hasCustomBg != true)) {
             try {
                 val mp = bgVideoPlayer
                 if (mp != null && !mp.isPlaying) mp.start()
@@ -1919,6 +1960,7 @@ class MainActivity : AppCompatActivity() {
         campaignHub?.onPause()
         browserOverlay?.onHostPause()
         boardGameOverlay?.onPause()
+        chartsOverlay?.onPause()
         try {
             val mp = bgVideoPlayer
             if (mp != null && mp.isPlaying) mp.pause()
@@ -1930,6 +1972,10 @@ class MainActivity : AppCompatActivity() {
     override fun onBackPressed() {
         if (boardGameOverlay?.isShowing == true) {
             boardGameOverlay?.dispatchBackToWeb()
+            return
+        }
+        if (chartsOverlay?.isShowing == true) {
+            chartsOverlay?.handleBack()
             return
         }
         if (campaignHub?.handleBack() == true) {
@@ -1956,6 +2002,8 @@ class MainActivity : AppCompatActivity() {
         browserOverlay?.release()
         browserOverlay = null
         boardGameOverlay?.release()
+        chartsOverlay?.release()
+        chartsOverlay = null
         momoTalk?.release()
         campaignHub?.release()
         musicWidget.release()
@@ -2685,7 +2733,7 @@ class MainActivity : AppCompatActivity() {
                         videoW,
                         videoH
                     )
-                    if (browserOverlay?.isShowing() != true && (campaignHub?.isShowing != true || campaignHub?.hasCustomBg != true)) {
+                    if (browserOverlay?.isShowing() != true && chartsOverlay?.isShowing != true && (campaignHub?.isShowing != true || campaignHub?.hasCustomBg != true)) {
                         player.start()
                     }
                 }
