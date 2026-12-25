@@ -1951,7 +1951,7 @@
         <div class="stat-card"><b id="stRate">0%</b><small>Tỉ lệ</small></div>
       </div>
       <div class="set-row">
-        <div><b>Đấu Rank (Stockfish)</b><small id="stRankDetail">Null • 200 Elo • 0/15 bot</small></div>
+        <div><b>Đấu Rank</b><small id="stRankDetail">Null • 200 Elo • 0/15 bot</small></div>
       </div>
       <div class="set-row">
         <div><b>Đấu với Máy</b><small id="stAiDetail">0 thắng • 0 thua • 0 hòa</small></div>
@@ -2137,7 +2137,7 @@
 <script src="vendor/chess_lib.js"></script>
 <script src="games/chess.js"></script>
 <script src="chess_rank_data.js"></script>
-<script src="stockfish_adapter.js"></script>
+<script src="core/stockfish_adapter.js"></script>
 
 <script>
 (function () {
@@ -2183,7 +2183,7 @@
 
   const MODE_META = {
     ai:     { title: 'Đấu với Máy',          help: 'Đấu với AI 4 cấp độ (Tập sự, Trung bình, Khó, Bậc thầy). Thắng/Thua được tính vào W/L và lưu trong Lịch sử 30 ngày.' },
-    ranked: { title: 'Đấu Rank • Stockfish', help: 'Leo 10 bậc Rank (Null → Infinity) bằng Elo trước 15 Bot Stockfish. Thắng Hanko Mayha (#10) để mở khóa tầng trên, đánh bại MHina (#14) để phá phong ấn cuối cùng. Bot #1, #14, #15 có sân khấu hội thoại Visual Novel cùng MHina, SFX Blue Archive và nhạc nền riêng.' },
+    ranked: { title: 'Đấu Rank', help: 'Leo 10 bậc Rank (Null → Infinity) bằng Elo trước 15 Bot Stockfish. Thắng Hanko Mayha (#10) để mở khóa tầng trên, đánh bại MHina (#14) để phá phong ấn cuối cùng. Bot #1, #14, #15 có sân khấu hội thoại Visual Novel cùng MHina, SFX Blue Archive và nhạc nền riêng.' },
     local:  { title: '2 Người chung máy',    help: 'Hai người chơi luân phiên trên cùng thiết bị. Được dùng Gợi ý, Đi lại (Undo) và Eval Bar. Chế độ này không tính W/L và không ghi vào Lịch sử.' },
     online: { title: 'Đấu Online',           help: 'Tạo phòng lấy mã 6 ký tự hoặc nhập mã bạn bè để chơi trực tiếp. Tên và Avatar từ thẻ hồ sơ bên trái sẽ hiển thị cho đối thủ thấy. Có tính W/L và lưu Lịch sử 30 ngày.' },
     puzzle: { title: 'Thế cờ & FEN',         help: 'Chọn thế cờ khai cuộc / chiếu bí / tàn cuộc có sẵn hoặc dán chuỗi FEN bất kỳ để luyện tập với AI.' }
@@ -3424,7 +3424,7 @@
       if (!SF) {
         sfDot.textContent = 'Dự phòng';
         sfDot.classList.remove('ok');
-        sfTxt.textContent = 'Thiếu stockfish_adapter.js — dùng AI nội bộ';
+        sfTxt.textContent = 'Thiếu core/stockfish_adapter.js — dùng AI nội bộ';
       } else {
         const st = SF.getStatus();
         const avail = SF.isAvailable();
@@ -5790,7 +5790,7 @@
   boardGrid.addEventListener('pointercancel', endDrag);
 
   // ────────── COUPON RSA-2048 VERIFIER (CHỈ GIỮ PUBLIC KEY TRONG GAME) ──────────
-  const COUPON_PUBKEY_N_HEX = 'abf4c1dd8870c6ea346796d5e3d32f67321de7fcd620466104d58f098652a5a001741fd1dc52d60fdc774f12818b680293ad1c028af0c3bd6c04b57dea46fb82f7554db416c9f77674b48d67061ba2d60a5977f7e3c731468febc1a3c2483108a90e0ba9ad5b9606f00b0621929b0b1771b2cc2baf6a8328927ad708f9280a1936444ecaf773bdb136352ac7fdaadc752258f2042e0817aa083812c670367536b6d617270c0169e464930eedcca6d6c4c228062055a5b14a38c9bef5d1b30fa3ebb8c6f1bd6941f0e3b66797c84e037e423019623c9e49efb5bf5647bd62dd872be38a2b36a1a8e70a9ee1e998d3be3745d688da21a986d39c8821c488e8f9e9'; // Dán chuỗi hex Public Key N từ coupon_generator.html vào đây
+  const COUPON_PUBKEY_N_HEX = ''; // Dán chuỗi hex Public Key N từ coupon_generator.html vào đây
   const COUPON_PUBKEY_E = 65537n;
 
   function b64UrlToBytes(s) {
