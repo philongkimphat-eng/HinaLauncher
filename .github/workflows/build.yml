@@ -50,6 +50,12 @@ jobs:
           path: retro_cores_cache
           key: hina-pcsx-rearmed-arm64-v1
 
+      - name: Cache PPSSPP Libretro Core & System Assets
+        uses: actions/cache@v4
+        with:
+          path: ppsspp_core_cache
+          key: hina-ppsspp-arm64-v1
+
       - name: Cache SQLite JDBC Native Lib (ARM64)
         uses: actions/cache@v4
         with:
