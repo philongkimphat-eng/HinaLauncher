@@ -1,0 +1,163 @@
+name: Build RGSS Core (mkxp-z arm64-v8a)
+
+on:
+  workflow_dispatch:
+    inputs:
+      mkxpz_repo_url:
+        description: "Git repo mkxp-z bản Android (CMake/Gradle hoặc port tương thích)"
+        required: true
+        type: string
+      mkxpz_git_ref:
+        description: "Branch / tag của mkxp-z (để trống = mặc định)"
+        required: false
+        default: ""
+        type: string
+      physfs_url:
+        description: "Tarball URL của PhysicsFS"
+        required: false
+        default: ""
+        type: string
+      openal_url:
+        description: "Tarball URL của openal-soft"
+        required: false
+        default: ""
+        type: string
+      ruby_url:
+        description: "Tarball URL của Ruby (MRI)"
+        required: false
+        default: ""
+        type: string
+      sdl2_sound_url:
+        description: "Tarball URL của SDL2_sound"
+        required: false
+        default: ""
+        type: string
+      iconv_url:
+        description: "Tarball URL của libiconv (cần khi target android-24)"
+        required: false
+        default: ""
+        type: string
+
+jobs:
+  build-rgss-arm64:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout HinaLauncher (để link đúng libSDL2*.so sẵn có)
+        uses: actions/checkout@v4
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Ensure NDK 26.3.11579264 & CMake 3.22.1
+        run: |
+          SDK_DIR="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          echo "SDK_DIR=$SDK_DIR" >> "$GITHUB_ENV"
+          echo "NDK_DIR=$SDK_DIR/ndk/26.3.11579264" >> "$GITHUB_ENV"
+          yes | "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          if [ ! -d "$SDK_DIR/ndk/26.3.11579264" ]; then
+            "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" "ndk;26.3.11579264"
+          fi
+          if [ ! -d "$SDK_DIR/cmake/3.22.1" ]; then
+            "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" "cmake;3.22.1"
+          fi
+
+      - name: Verify existing SDL2 libraries in repo
+        run: |
+          set -euo pipefail
+          READELF="$NDK_DIR/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
+          EXISTING_DIR="app/src/main/jniLibs/arm64-v8a"
+          for f in libSDL2.so libSDL2_image.so libSDL2_ttf.so libjpeg.so; do
+            test -f "$EXISTING_DIR/$f" || { echo "::error::Thiếu $EXISTING_DIR/$f"; exit 1; }
+            echo "=== $f ==="
+            "$READELF" -d "$EXISTING_DIR/$f" | grep -E "SONAME|NEEDED" || true
+          done
+
+      - name: Fetch exact matching SDL2 headers (khớp bản đang chạy trên VN)
+        run: |
+          set -euo pipefail
+          mkdir -p rgss_deps/sdl_headers
+          curl -fsSL --retry 3 --retry-delay 2 \
+            "https://github.com/libsdl-org/SDL/releases/download/release-2.26.3/SDL2-2.26.3.tar.gz" \
+            | tar -xz -C rgss_deps/sdl_headers
+          curl -fsSL --retry 3 --retry-delay 2 \
+            "https://github.com/libsdl-org/SDL_image/releases/download/release-2.6.3/SDL2_image-2.6.3.tar.gz" \
+            | tar -xz -C rgss_deps/sdl_headers
+          curl -fsSL --retry 3 --retry-delay 2 \
+            "https://github.com/libsdl-org/SDL_ttf/releases/download/release-2.20.2/SDL2_ttf-2.20.2.tar.gz" \
+            | tar -xz -C rgss_deps/sdl_headers
+
+      - name: Clone mkxp-z Android repository
+        run: |
+          set -euo pipefail
+          if [ -n "${{ inputs.mkxpz_git_ref }}" ]; then
+            git clone --recursive --depth 1 --branch "${{ inputs.mkxpz_git_ref }}" \
+              "${{ inputs.mkxpz_repo_url }}" mkxpz_src
+          else
+            git clone --recursive --depth 1 "${{ inputs.mkxpz_repo_url }}" mkxpz_src
+          fi
+          {
+            echo "### mkxp-z repo layout"
+            echo '```'
+            find mkxpz_src -maxdepth 3 -not -path '*/.git/*' | sort | head -n 120
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Build missing native deps & mkxp-z (arm64-v8a)
+        run: |
+          set -euo pipefail
+          export ANDROID_NDK_HOME="$NDK_DIR"
+          export ANDROID_NDK_ROOT="$NDK_DIR"
+          CMAKE="$SDK_DIR/cmake/3.22.1/bin/cmake"
+          TOOLCHAIN="$NDK_DIR/build/cmake/android.toolchain.cmake"
+          SYSROOT_OUT="$PWD/rgss_prefix/arm64-v8a"
+          mkdir -p "$SYSROOT_OUT" out/jniLibs/arm64-v8a out/assets/rgss/ruby_stdlib
+
+          # 1) Build các gói còn thiếu (khi đã cung cấp URL) vào $SYSROOT_OUT:
+          #    - libiconv (nếu giữ ANDROID_PLATFORM=android-24)
+          #    - physfs
+          #    - openal-soft (bắt buộc đổi SONAME sang librgss_openal.so để tránh
+          #      va chạm startsWith("libopenal") trong OpsuActivity / GameActivity)
+          #    - SDL2_sound (trỏ include tới rgss_deps/sdl_headers/SDL2-2.26.3/include
+          #      và link tới app/src/main/jniLibs/arm64-v8a/libSDL2.so)
+          #    - ruby (cross-compile cần sẵn host ruby trên runner ubuntu-latest;
+          #      tắt openssl extension cho bản chơi offline; xuất stdlib vào out/assets/rgss/ruby_stdlib)
+          #
+          # 2) Build mkxp-z bằng $CMAKE với:
+          #    -DCMAKE_TOOLCHAIN_FILE="$TOOLCHAIN"
+          #    -DANDROID_ABI=arm64-v8a
+          #    -DANDROID_PLATFORM=android-24
+          #    -DANDROID_STL=c++_shared
+          #    -DCMAKE_BUILD_TYPE=Release
+          #    -DCMAKE_PREFIX_PATH="$SYSROOT_OUT"
+          #
+          # 3) Sao chép CHỈ các .so mới của RGSS vào out/jniLibs/arm64-v8a/
+          #    (KHÔNG chép đè libSDL2.so, libSDL2_image.so, libSDL2_ttf.so, libjpeg.so, libbz2.so).
+          echo "::notice::Hãy chốt repo fork mkxp-z Android cụ thể để điền lệnh CMake/configure chính xác."
+
+      - name: Audit DT_SONAME & DT_NEEDED (chặn đụng libopenal*)
+        run: |
+          set -euo pipefail
+          READELF="$NDK_DIR/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
+          LIB_OUT="out/jniLibs/arm64-v8a"
+          if ls "$LIB_OUT"/*.so >/dev/null 2>&1; then
+            for so in "$LIB_OUT"/*.so; do
+              echo "=== $so ==="
+              "$READELF" -d "$so" | grep -E "SONAME|NEEDED" || true
+            done
+            # Bảo đảm không lọt file trùng tiền tố libopenal*
+            if find "$LIB_OUT" -maxdepth 1 -iname 'libopenal*.so' | grep -q .; then
+              echo "::error::Phát hiện libopenal*.so trong artifact RGSS — phải đổi tên & DT_SONAME sang librgss_openal.so!"
+              exit 1
+            fi
+          fi
+
+      - name: Upload RGSS core artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: hina-rgss-core-arm64-v8a
+          path: out/
