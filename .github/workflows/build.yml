@@ -80,6 +80,9 @@ jobs:
       - name: Fetch PCSX-ReARMed Libretro Core (ARM64)
         run: python3 .github/scripts/fetch_pcsx_core.py
 
+      - name: Fetch PPSSPP Libretro Core & Assets (ARM64)
+        run: python3 .github/scripts/fetch_ppsspp_core.py
+
       - name: Build or Restore SQLite JDBC 3.15.1 (ARM64)
         run: python3 .github/scripts/build_sqlite_jdbc.py
 
