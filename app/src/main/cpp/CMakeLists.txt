@@ -15,4 +15,4 @@ target_link_libraries(pojavexec ${log-lib} dl android EGL)
 add_library(hina_retro SHARED
     hina_libretro_host.c
 )
-target_link_libraries(hina_retro ${log-lib} dl android)
+target_link_libraries(hina_retro ${log-lib} dl android EGL GLESv3)
