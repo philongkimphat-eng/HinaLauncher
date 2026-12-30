@@ -83,6 +83,13 @@
             android:process=":retro" />
 
         <activity
+            android:name=".PspActivity"
+            android:exported="false"
+            android:screenOrientation="landscape"
+            android:configChanges="orientation|screenSize|keyboardHidden|keyboard|smallestScreenSize|screenLayout"
+            android:process=":psp" />
+
+        <activity
             android:name=".OpsuActivity"
             android:exported="false"
             android:screenOrientation="landscape"
