@@ -107,6 +107,10 @@ internal object RetroBridge {
         saveDir: String,
         statePath: String
     ): Int
+
+    @JvmStatic external fun nativeSetAnalog(index: Int, x: Int, y: Int)
+    @JvmStatic external fun nativeSetCoreOption(key: String, value: String)
+    @JvmStatic external fun nativeClearCoreOptions()
 }
 
 class RetroActivity : AppCompatActivity(), SurfaceHolder.Callback, RetroBridge.Listener {
@@ -628,6 +632,31 @@ class RetroActivity : AppCompatActivity(), SurfaceHolder.Callback, RetroBridge.L
             }
         })
 
+        // Nut mo giao dien PSP (tach rieng process :psp)
+        val pspBtn = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            background = cardBg("#2B3E5C", 9f, "#38BDF8", 1.2f)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, px(32)
+            ).apply { bottomMargin = px(6) }
+            addView(
+                VectorIconView(this@RetroActivity, VectorIcon.DISC, Color.parseColor("#FDE047")),
+                LinearLayout.LayoutParams(px(14), px(14)).apply { marginEnd = px(6) }
+            )
+            addView(TextView(this@RetroActivity).apply {
+                text = "Chuyển sang PSP"
+                textSize = 11f
+                setTypeface(null, Typeface.BOLD)
+                setTextColor(Color.parseColor("#FDE047"))
+                includeFontPadding = false
+            })
+            attachPress(this) {
+                openPspMode()
+            }
+        }
+        card.addView(pspBtn)
+
         // Nut goi y tai game -> mo Hina Browser vao kho game PS1
         val suggestBtn = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -659,6 +688,13 @@ class RetroActivity : AppCompatActivity(), SurfaceHolder.Callback, RetroBridge.L
     private fun openSuggestedGamesBrowser() {
         val overlay = browserOverlay ?: return
         overlay.open(SUGGEST_GAMES_URL)
+    }
+
+    private fun openPspMode() {
+        if (emuThread?.isAlive == true) return
+        stopPickerAmbient()
+        bgmPlayer?.pauseImmediate()
+        startActivity(Intent(this, PspActivity::class.java))
     }
 
     private fun buildRightShowcase(): FrameLayout {
