@@ -1,10 +1,11 @@
 #include <jni.h>
 #include <dlfcn.h>
+#include <EGL/egl.h>
+#include <EGL/eglext.h>
+#include <GLES3/gl3.h>
 #include <android/native_window.h>
 #include <android/native_window_jni.h>
 #include <android/log.h>
-#include <EGL/egl.h>
-#include <GLES3/gl3.h>
 #include <pthread.h>
 #include <stdint.h>
 #include <stdbool.h>
@@ -34,16 +35,20 @@
 #define RETRO_PIXEL_FORMAT_XRGB8888 1
 #define RETRO_PIXEL_FORMAT_RGB565   2
 
-#define RETRO_DEVICE_JOYPAD             1
-#define RETRO_DEVICE_ANALOG             5
-#define RETRO_DEVICE_ID_JOYPAD_MASK     256
+#define RETRO_DEVICE_JOYPAD         1
+#define RETRO_DEVICE_ANALOG         5
+#define RETRO_DEVICE_ID_JOYPAD_MASK 256
+
 #define RETRO_DEVICE_INDEX_ANALOG_LEFT  0
 #define RETRO_DEVICE_INDEX_ANALOG_RIGHT 1
 #define RETRO_DEVICE_ID_ANALOG_X        0
 #define RETRO_DEVICE_ID_ANALOG_Y        1
-#define RETRO_MEMORY_SAVE_RAM           0
 
+#define RETRO_MEMORY_SAVE_RAM       0
+
+#define RETRO_ENVIRONMENT_EXPERIMENTAL                  0x10000u
 #define RETRO_ENVIRONMENT_GET_CAN_DUPE                  3
+#define RETRO_ENVIRONMENT_SET_MESSAGE                   6
 #define RETRO_ENVIRONMENT_SHUTDOWN                      7
 #define RETRO_ENVIRONMENT_SET_PERFORMANCE_LEVEL         8
 #define RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY          9
@@ -53,7 +58,6 @@
 #define RETRO_ENVIRONMENT_GET_VARIABLE                  15
 #define RETRO_ENVIRONMENT_SET_VARIABLES                 16
 #define RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE           17
-#define RETRO_ENVIRONMENT_GET_LIBRETRO_PATH             19
 #define RETRO_ENVIRONMENT_GET_INPUT_DEVICE_CAPABILITIES 24
 #define RETRO_ENVIRONMENT_GET_LOG_INTERFACE             27
 #define RETRO_ENVIRONMENT_GET_CORE_ASSETS_DIRECTORY     30
@@ -62,11 +66,20 @@
 #define RETRO_ENVIRONMENT_SET_GEOMETRY                  37
 #define RETRO_ENVIRONMENT_GET_USERNAME                  38
 #define RETRO_ENVIRONMENT_GET_LANGUAGE                  39
+#define RETRO_ENVIRONMENT_GET_HW_RENDER_INTERFACE       (41 | RETRO_ENVIRONMENT_EXPERIMENTAL)
+#define RETRO_ENVIRONMENT_SET_HW_SHARED_CONTEXT         (44 | RETRO_ENVIRONMENT_EXPERIMENTAL)
+#define RETRO_ENVIRONMENT_GET_AUDIO_VIDEO_ENABLE        (47 | RETRO_ENVIRONMENT_EXPERIMENTAL)
+#define RETRO_ENVIRONMENT_GET_FASTFORWARDING            (49 | RETRO_ENVIRONMENT_EXPERIMENTAL)
+#define RETRO_ENVIRONMENT_GET_TARGET_REFRESH_RATE       (50 | RETRO_ENVIRONMENT_EXPERIMENTAL)
+#define RETRO_ENVIRONMENT_GET_INPUT_BITMASKS            (51 | RETRO_ENVIRONMENT_EXPERIMENTAL)
+#define RETRO_ENVIRONMENT_GET_CORE_OPTIONS_VERSION      52
 #define RETRO_ENVIRONMENT_SET_CORE_OPTIONS              53
 #define RETRO_ENVIRONMENT_SET_CORE_OPTIONS_INTL         54
-#define RETRO_ENVIRONMENT_SET_CORE_OPTIONS_DISPLAY      55
 #define RETRO_ENVIRONMENT_GET_PREFERRED_HW_RENDER       56
-#define RETRO_ENVIRONMENT_GET_CORE_OPTIONS_VERSION      65
+#define RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2           67
+#define RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2_INTL      68
+
+#define RETRO_HW_FRAME_BUFFER_VALID ((void *)-1)
 
 #define RETRO_HW_CONTEXT_NONE             0
 #define RETRO_HW_CONTEXT_OPENGL           1
@@ -74,7 +87,7 @@
 #define RETRO_HW_CONTEXT_OPENGL_CORE      3
 #define RETRO_HW_CONTEXT_OPENGLES3        4
 #define RETRO_HW_CONTEXT_OPENGLES_VERSION 5
-#define RETRO_HW_FRAME_BUFFER_VALID       ((void *)(intptr_t)-1)
+#define RETRO_HW_CONTEXT_VULKAN           6
 
 #define RETRO_ACTION_SAVE_STATE 1
 #define RETRO_ACTION_LOAD_STATE 2
@@ -119,6 +132,11 @@ struct retro_variable {
     const char *value;
 };
 
+struct retro_message {
+    const char *msg;
+    unsigned frames;
+};
+
 typedef void (*retro_log_printf_t)(int level, const char *fmt, ...);
 struct retro_log_callback {
     retro_log_printf_t log;
@@ -129,6 +147,7 @@ typedef uintptr_t (*retro_hw_get_current_framebuffer_t)(void);
 typedef void (*retro_proc_address_t)(void);
 typedef retro_proc_address_t (*retro_hw_get_proc_address_t)(const char *sym);
 
+/* Khop ABI libretro.h (aarch64: 64 bytes) */
 struct retro_hw_render_callback {
     int context_type;
     retro_hw_context_reset_t context_reset;
@@ -173,16 +192,20 @@ static bool (*fn_unserialize)(const void *, size_t) = NULL;
 static void *(*fn_get_memory_data)(unsigned) = NULL;
 static size_t (*fn_get_memory_size)(unsigned) = NULL;
 
-/* Trang thai cua so & dong bo luong */
+/* Dong bo Surface giua UI thread va emu thread */
 static pthread_mutex_t g_win_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t g_win_cond = PTHREAD_COND_INITIALIZER;
+static pthread_cond_t g_win_ack_cond = PTHREAD_COND_INITIALIZER;
 static ANativeWindow *g_window = NULL;
-static ANativeWindow *g_egl_bound_win = NULL;
-static int g_win_dirty = 0;
+static uint64_t g_surface_gen = 1;
+static uint64_t g_egl_ack_gen = 0;
+static int g_egl_mode = 0;
+static pthread_t g_emu_pthread;
+static int g_emu_pthread_valid = 0;
 static int g_buf_w = 0;
 static int g_buf_h = 0;
 
-/* Trang thai runtime & input */
+/* Trang thai dieu khien & input */
 static volatile int g_running = 0;
 static volatile int g_paused = 0;
 static volatile int g_pending_action = 0;
@@ -192,47 +215,56 @@ static volatile int32_t g_analog_ly = 0;
 static volatile int32_t g_analog_rx = 0;
 static volatile int32_t g_analog_ry = 0;
 
-/* Tuy chon PPSSPP (chi ap dung khi core hoi key ppsspp_*) */
-static volatile int g_psp_res_scale = 2; /* 1=480x272, 2=960x544, 3=1440x816 */
-static volatile int g_psp_frameskip = 0; /* 0..2 */
-static volatile int g_psp_auto_frameskip = 0;
-static volatile int g_var_updated = 0;
-
 static int g_pixel_fmt = RETRO_PIXEL_FORMAT_0RGB1555;
 static double g_fps = 60.0;
 static double g_sample_rate = 44100.0;
+static float g_aspect = 0.0f;
 
-static char g_core_dir[512] = {0};
+/* Trang thai OpenGL ES / EGL (HW_RENDER) */
+static int g_hw_requested = 0;
+static int g_hw_active = 0;
+static struct retro_hw_render_callback g_hw;
+static void *g_gles_dl = NULL;
+
+static EGLDisplay g_egl_dpy = EGL_NO_DISPLAY;
+static EGLConfig g_egl_cfg = NULL;
+static EGLContext g_egl_ctx = EGL_NO_CONTEXT;
+static EGLSurface g_egl_pbuf = EGL_NO_SURFACE;
+static EGLSurface g_egl_win_surf = EGL_NO_SURFACE;
+static ANativeWindow *g_egl_bound_win = NULL;
+static uint64_t g_egl_applied_gen = 0;
+static int g_gl_es_major = 3;
+
+static GLuint g_hw_fbo = 0;
+static GLuint g_hw_tex = 0;
+static GLuint g_hw_rbo = 0;
+static int g_hw_fbo_w = 0;
+static int g_hw_fbo_h = 0;
+static int g_hw_target_w = 480;
+static int g_hw_target_h = 272;
+static int g_hw_need_resize = 0;
+
+/* Fallback quad shader khi driver chi ho tro ES2 */
+static GLuint g_present_prog = 0;
+static GLint g_present_u_tex = -1;
+static GLint g_present_u_flip = -1;
+
+/* Tuy chon core (core options override tu Kotlin + mac dinh cho PPSSPP) */
+#define MAX_CORE_OPTS 32
+struct core_opt_entry {
+    char key[96];
+    char val[96];
+};
+static pthread_mutex_t g_opt_lock = PTHREAD_MUTEX_INITIALIZER;
+static struct core_opt_entry g_core_opts[MAX_CORE_OPTS];
+static int g_core_opt_count = 0;
+static volatile int g_vars_dirty = 0;
+
 static char g_system_dir[512] = {0};
 static char g_save_dir[512] = {0};
 static char g_srm_path[1024] = {0};
 static char g_state_path[1024] = {0};
 
-/* Trang thai HW Render (EGL / GLES) */
-static volatile int g_hw_enabled = 0;
-static struct retro_hw_render_callback g_hw_cb;
-static void *g_gles_dl = NULL;
-static EGLDisplay g_egl_display = EGL_NO_DISPLAY;
-static EGLConfig g_egl_config = NULL;
-static EGLContext g_egl_ctx = EGL_NO_CONTEXT;
-static EGLSurface g_egl_pbuf = EGL_NO_SURFACE;
-static EGLSurface g_egl_win_surf = EGL_NO_SURFACE;
-static EGLint g_egl_surf_w = 0;
-static EGLint g_egl_surf_h = 0;
-static int g_gl_is_es3 = 0;
-
-static GLuint g_hw_fbo = 0;
-static GLuint g_hw_tex = 0;
-static GLuint g_hw_rbo = 0;
-static int g_fbo_w = 0;
-static int g_fbo_h = 0;
-
-static GLuint g_blit_prog = 0;
-static GLint g_blit_u_tex = -1;
-static GLuint g_blit_vao = 0;
-static GLuint g_blit_vbo = 0;
-
-/* JNI callback handles */
 static JNIEnv *g_emu_env = NULL;
 static jclass g_bridge_cls = NULL;
 static jmethodID g_on_av_info_mid = NULL;
@@ -266,7 +298,10 @@ static void notify_status(const char *msg) {
 
 static void notify_av_info(void) {
     if (!g_emu_env || !g_bridge_cls || !g_on_av_info_mid) return;
-    (*g_emu_env)->CallStaticVoidMethod(g_emu_env, g_bridge_cls, g_on_av_info_mid, (jdouble)g_sample_rate, (jdouble)g_fps);
+    (*g_emu_env)->CallStaticVoidMethod(
+        g_emu_env, g_bridge_cls, g_on_av_info_mid,
+        (jdouble)g_sample_rate, (jdouble)g_fps
+    );
     (*g_emu_env)->ExceptionClear(g_emu_env);
 }
 
@@ -281,85 +316,90 @@ static void flush_audio(void) {
     g_audio_len = 0;
 }
 
-/* ===== HW Render helpers ===== */
+static const char *lookup_core_option(const char *key) {
+    if (!key) return NULL;
+
+    pthread_mutex_lock(&g_opt_lock);
+    for (int i = 0; i < g_core_opt_count; i++) {
+        if (strcmp(g_core_opts[i].key, key) == 0) {
+            const char *res = g_core_opts[i].val;
+            pthread_mutex_unlock(&g_opt_lock);
+            return res;
+        }
+    }
+    pthread_mutex_unlock(&g_opt_lock);
+
+    /* Gia tri mac dinh cho PPSSPP (khong dung vao cac key cua pcsx_rearmed) */
+    if (strcmp(key, "ppsspp_backend") == 0) return "opengl";
+    if (strcmp(key, "ppsspp_internal_resolution") == 0) return "960x544";
+    if (strcmp(key, "ppsspp_cpu_core") == 0) return "JIT";
+    if (strcmp(key, "ppsspp_fast_memory") == 0) return "enabled";
+    if (strcmp(key, "ppsspp_ignore_bad_memory_access") == 0) return "enabled";
+    if (strcmp(key, "ppsspp_rendering_mode") == 0) return "buffered";
+    if (strcmp(key, "ppsspp_software_rendering") == 0) return "disabled";
+    if (strcmp(key, "ppsspp_auto_frameskip") == 0) return "disabled";
+    if (strcmp(key, "ppsspp_frameskip") == 0) return "0";
+    if (strcmp(key, "ppsspp_language") == 0) return "English";
+    return NULL;
+}
+
+/* ===== EGL / OpenGL ES HW_RENDER ===== */
 static uintptr_t hw_get_current_framebuffer(void) {
     return (uintptr_t)g_hw_fbo;
 }
 
 static retro_proc_address_t hw_get_proc_address(const char *sym) {
     if (!sym) return NULL;
-    __eglMustCastToProperFunctionPointerType p = eglGetProcAddress(sym);
-    if (p) return (retro_proc_address_t)p;
-    if (!g_gles_dl) {
-        g_gles_dl = dlopen("libGLESv3.so", RTLD_LAZY);
-        if (!g_gles_dl) g_gles_dl = dlopen("libGLESv2.so", RTLD_LAZY);
-    }
+    retro_proc_address_t p = (retro_proc_address_t)eglGetProcAddress(sym);
+    if (p) return p;
     if (g_gles_dl) {
-        void *s = dlsym(g_gles_dl, sym);
-        if (s) return (retro_proc_address_t)s;
+        p = (retro_proc_address_t)dlsym(g_gles_dl, sym);
+        if (p) return p;
     }
-    return (retro_proc_address_t)dlsym(RTLD_DEFAULT, sym);
+    return NULL;
 }
 
 static GLuint compile_shader(GLenum type, const char *src) {
-    GLuint sh = glCreateShader(type);
-    if (!sh) return 0;
-    glShaderSource(sh, 1, &src, NULL);
-    glCompileShader(sh);
+    GLuint s = glCreateShader(type);
+    if (!s) return 0;
+    glShaderSource(s, 1, &src, NULL);
+    glCompileShader(s);
     GLint ok = 0;
-    glGetShaderiv(sh, GL_COMPILE_STATUS, &ok);
+    glGetShaderiv(s, GL_COMPILE_STATUS, &ok);
     if (!ok) {
-        char logBuf[512];
-        glGetShaderInfoLog(sh, sizeof(logBuf), NULL, logBuf);
-        __android_log_print(ANDROID_LOG_ERROR, RETRO_TAG, "Shader compile failed: %s", logBuf);
-        glDeleteShader(sh);
+        char log[512];
+        glGetShaderInfoLog(s, sizeof(log), NULL, log);
+        __android_log_print(ANDROID_LOG_ERROR, RETRO_TAG, "Shader error: %s", log);
+        glDeleteShader(s);
         return 0;
     }
-    return sh;
+    return s;
 }
 
-static void hw_destroy_blit(void) {
-    if (g_blit_vao && g_gl_is_es3) {
-        glDeleteVertexArrays(1, &g_blit_vao);
-        g_blit_vao = 0;
-    }
-    if (g_blit_vbo) {
-        glDeleteBuffers(1, &g_blit_vbo);
-        g_blit_vbo = 0;
-    }
-    if (g_blit_prog) {
-        glDeleteProgram(g_blit_prog);
-        g_blit_prog = 0;
-    }
-    g_blit_u_tex = -1;
-}
-
-static int hw_init_blit(void) {
-    hw_destroy_blit();
-    const char *vsSrc =
-        "#version 100\n"
+static void init_present_shader_es2(void) {
+    if (g_present_prog) return;
+    static const char *vsSrc =
         "attribute vec2 aPos;\n"
         "attribute vec2 aUv;\n"
+        "uniform float uFlipY;\n"
         "varying vec2 vUv;\n"
         "void main() {\n"
         "  gl_Position = vec4(aPos, 0.0, 1.0);\n"
-        "  vUv = aUv;\n"
+        "  vUv = vec2(aUv.x, uFlipY > 0.5 ? (1.0 - aUv.y) : aUv.y);\n"
         "}\n";
-    const char *fsSrc =
-        "#version 100\n"
+    static const char *fsSrc =
         "precision mediump float;\n"
         "uniform sampler2D uTex;\n"
         "varying vec2 vUv;\n"
         "void main() {\n"
         "  gl_FragColor = texture2D(uTex, vUv);\n"
         "}\n";
-
     GLuint vs = compile_shader(GL_VERTEX_SHADER, vsSrc);
     GLuint fs = compile_shader(GL_FRAGMENT_SHADER, fsSrc);
     if (!vs || !fs) {
         if (vs) glDeleteShader(vs);
         if (fs) glDeleteShader(fs);
-        return 0;
+        return;
     }
     GLuint prog = glCreateProgram();
     glAttachShader(prog, vs);
@@ -369,462 +409,459 @@ static int hw_init_blit(void) {
     glLinkProgram(prog);
     glDeleteShader(vs);
     glDeleteShader(fs);
-
     GLint ok = 0;
     glGetProgramiv(prog, GL_LINK_STATUS, &ok);
     if (!ok) {
-        char logBuf[512];
-        glGetProgramInfoLog(prog, sizeof(logBuf), NULL, logBuf);
-        __android_log_print(ANDROID_LOG_ERROR, RETRO_TAG, "Program link failed: %s", logBuf);
         glDeleteProgram(prog);
-        return 0;
+        return;
     }
-
-    g_blit_prog = prog;
-    g_blit_u_tex = glGetUniformLocation(prog, "uTex");
-    glGenBuffers(1, &g_blit_vbo);
-    if (g_gl_is_es3) {
-        glGenVertexArrays(1, &g_blit_vao);
-        glBindVertexArray(g_blit_vao);
-        glBindBuffer(GL_ARRAY_BUFFER, g_blit_vbo);
-        glEnableVertexAttribArray(0);
-        glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(GLfloat), (const void *)0);
-        glEnableVertexAttribArray(1);
-        glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(GLfloat), (const void *)(2 * sizeof(GLfloat)));
-        glBindVertexArray(0);
-        glBindBuffer(GL_ARRAY_BUFFER, 0);
-    }
-    return 1;
+    g_present_prog = prog;
+    g_present_u_tex = glGetUniformLocation(prog, "uTex");
+    g_present_u_flip = glGetUniformLocation(prog, "uFlipY");
 }
 
-static void hw_destroy_fbo(void) {
+static void destroy_hw_fbo(void) {
     if (g_hw_fbo) { glDeleteFramebuffers(1, &g_hw_fbo); g_hw_fbo = 0; }
     if (g_hw_rbo) { glDeleteRenderbuffers(1, &g_hw_rbo); g_hw_rbo = 0; }
     if (g_hw_tex) { glDeleteTextures(1, &g_hw_tex); g_hw_tex = 0; }
-    g_fbo_w = 0;
-    g_fbo_h = 0;
+    g_hw_fbo_w = 0;
+    g_hw_fbo_h = 0;
 }
 
-static int hw_create_fbo(int w, int h) {
-    if (w < 64) w = 480;
-    if (h < 64) h = 272;
-    if (w > 2400) w = 2400;
-    if (h > 1360) h = 1360;
+static bool create_or_resize_hw_fbo(int reqW, int reqH) {
+    if (g_egl_ctx == EGL_NO_CONTEXT) return false;
+    if (reqW < 64) reqW = 480;
+    if (reqH < 64) reqH = 272;
 
-    hw_destroy_fbo();
+    GLint maxTex = 2048;
+    GLint maxRbo = 2048;
+    glGetIntegerv(GL_MAX_TEXTURE_SIZE, &maxTex);
+    glGetIntegerv(GL_MAX_RENDERBUFFER_SIZE, &maxRbo);
+    int limit = maxTex < maxRbo ? maxTex : maxRbo;
+    if (limit > 2048) limit = 2048;
+    if (reqW > limit) reqW = limit;
+    if (reqH > limit) reqH = limit;
+
+    if (g_hw_fbo && g_hw_fbo_w == reqW && g_hw_fbo_h == reqH) return true;
+
+    GLint prevDrawFbo = 0, prevReadFbo = 0, prevTex = 0, prevRbo = 0;
+    if (g_gl_es_major >= 3) {
+        glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &prevDrawFbo);
+        glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &prevReadFbo);
+    } else {
+        glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prevDrawFbo);
+        prevReadFbo = prevDrawFbo;
+    }
+    glGetIntegerv(GL_TEXTURE_BINDING_2D, &prevTex);
+    glGetIntegerv(GL_RENDERBUFFER_BINDING, &prevRbo);
+
+    destroy_hw_fbo();
 
     glGenTextures(1, &g_hw_tex);
     glBindTexture(GL_TEXTURE_2D, g_hw_tex);
+    GLint internalFmt = (g_gl_es_major >= 3) ? GL_RGBA8 : GL_RGBA;
+    glTexImage2D(GL_TEXTURE_2D, 0, internalFmt, reqW, reqH, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-    glTexImage2D(
-        GL_TEXTURE_2D, 0,
-        g_gl_is_es3 ? GL_RGBA8 : GL_RGBA,
-        w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL
-    );
 
     glGenFramebuffers(1, &g_hw_fbo);
     glBindFramebuffer(GL_FRAMEBUFFER, g_hw_fbo);
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, g_hw_tex, 0);
 
-    if (g_hw_cb.depth || g_hw_cb.stencil) {
-        glGenRenderbuffers(1, &g_hw_rbo);
-        glBindRenderbuffer(GL_RENDERBUFFER, g_hw_rbo);
-        if (g_gl_is_es3) {
-            glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8, w, h);
-            glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, g_hw_rbo);
-        } else {
-            glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT16, w, h);
+    glGenRenderbuffers(1, &g_hw_rbo);
+    glBindRenderbuffer(GL_RENDERBUFFER, g_hw_rbo);
+    if (g_gl_es_major >= 3) {
+        glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8, reqW, reqH);
+        glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, g_hw_rbo);
+        if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+            glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, 0);
+            glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT16, reqW, reqH);
             glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, g_hw_rbo);
         }
+    } else {
+        glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT16, reqW, reqH);
+        glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, g_hw_rbo);
     }
 
     GLenum status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
-    if (status != GL_FRAMEBUFFER_COMPLETE && g_hw_rbo && g_gl_is_es3) {
-        __android_log_print(ANDROID_LOG_WARN, RETRO_TAG, "FBO incomplete (0x%x) with D24S8, retrying D16", status);
-        glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, 0);
-        glBindRenderbuffer(GL_RENDERBUFFER, g_hw_rbo);
-        glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT16, w, h);
-        glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, g_hw_rbo);
-        status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
+    if (status == GL_FRAMEBUFFER_COMPLETE) {
+        GLboolean prevScissor = glIsEnabled(GL_SCISSOR_TEST);
+        GLfloat prevClear[4] = {0.f, 0.f, 0.f, 0.f};
+        glGetFloatv(GL_COLOR_CLEAR_VALUE, prevClear);
+        glDisable(GL_SCISSOR_TEST);
+        glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+        glClearColor(prevClear[0], prevClear[1], prevClear[2], prevClear[3]);
+        if (prevScissor) glEnable(GL_SCISSOR_TEST);
+        g_hw_fbo_w = reqW;
+        g_hw_fbo_h = reqH;
+        __android_log_print(ANDROID_LOG_INFO, RETRO_TAG, "HW FBO ready: %dx%d (ES%d)", reqW, reqH, g_gl_es_major);
+    } else {
+        __android_log_print(ANDROID_LOG_ERROR, RETRO_TAG, "HW FBO incomplete: 0x%x", status);
+        destroy_hw_fbo();
     }
 
-    glBindFramebuffer(GL_FRAMEBUFFER, 0);
-    glBindTexture(GL_TEXTURE_2D, 0);
-
-    if (status != GL_FRAMEBUFFER_COMPLETE) {
-        __android_log_print(ANDROID_LOG_ERROR, RETRO_TAG, "FBO failed: 0x%x", status);
-        hw_destroy_fbo();
-        return 0;
+    if (g_gl_es_major >= 3) {
+        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, (GLuint)prevDrawFbo);
+        glBindFramebuffer(GL_READ_FRAMEBUFFER, (GLuint)prevReadFbo);
+    } else {
+        glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)prevDrawFbo);
     }
-
-    g_fbo_w = w;
-    g_fbo_h = h;
-    __android_log_print(ANDROID_LOG_INFO, RETRO_TAG, "HW FBO created: %dx%d (es3=%d)", w, h, g_gl_is_es3);
-    return 1;
+    glBindTexture(GL_TEXTURE_2D, (GLuint)prevTex);
+    glBindRenderbuffer(GL_RENDERBUFFER, (GLuint)prevRbo);
+    return g_hw_fbo != 0;
 }
 
-static void hw_reconcile_surface_locked(void) {
-    if (!g_win_dirty || g_egl_display == EGL_NO_DISPLAY || g_egl_ctx == EGL_NO_CONTEXT) return;
+static void sync_egl_surface(void) {
+    if (g_egl_dpy == EGL_NO_DISPLAY || g_egl_ctx == EGL_NO_CONTEXT) return;
+
+    pthread_mutex_lock(&g_win_lock);
+    uint64_t gen = g_surface_gen;
+    if (gen == g_egl_applied_gen) {
+        pthread_mutex_unlock(&g_win_lock);
+        return;
+    }
+    ANativeWindow *nextWin = g_window;
+    if (nextWin) ANativeWindow_acquire(nextWin);
+    pthread_mutex_unlock(&g_win_lock);
 
     if (g_egl_win_surf != EGL_NO_SURFACE) {
-        eglMakeCurrent(g_egl_display, g_egl_pbuf, g_egl_pbuf, g_egl_ctx);
-        eglDestroySurface(g_egl_display, g_egl_win_surf);
+        eglMakeCurrent(g_egl_dpy, g_egl_pbuf, g_egl_pbuf, g_egl_ctx);
+        eglDestroySurface(g_egl_dpy, g_egl_win_surf);
         g_egl_win_surf = EGL_NO_SURFACE;
-        g_egl_surf_w = 0;
-        g_egl_surf_h = 0;
     }
     if (g_egl_bound_win) {
         ANativeWindow_release(g_egl_bound_win);
         g_egl_bound_win = NULL;
     }
-    pthread_cond_broadcast(&g_win_cond);
 
-    if (g_window) {
-        ANativeWindow_acquire(g_window);
-        g_egl_bound_win = g_window;
-
-        EGLint nfmt = 0;
-        if (eglGetConfigAttrib(g_egl_display, g_egl_config, EGL_NATIVE_VISUAL_ID, &nfmt) && nfmt != 0) {
-            ANativeWindow_setBuffersGeometry(g_egl_bound_win, 0, 0, nfmt);
+    if (nextWin) {
+        EGLint visualId = WINDOW_FORMAT_RGBA_8888;
+        eglGetConfigAttrib(g_egl_dpy, g_egl_cfg, EGL_NATIVE_VISUAL_ID, &visualId);
+        if (visualId != 0) {
+            ANativeWindow_setBuffersGeometry(nextWin, 0, 0, visualId);
         }
-
-        EGLSurface ws = eglCreateWindowSurface(g_egl_display, g_egl_config, g_egl_bound_win, NULL);
+        EGLSurface ws = eglCreateWindowSurface(g_egl_dpy, g_egl_cfg, nextWin, NULL);
         if (ws != EGL_NO_SURFACE) {
-            if (eglMakeCurrent(g_egl_display, ws, ws, g_egl_ctx)) {
-                g_egl_win_surf = ws;
-                eglSwapInterval(g_egl_display, 0);
-                eglQuerySurface(g_egl_display, ws, EGL_WIDTH, &g_egl_surf_w);
-                eglQuerySurface(g_egl_display, ws, EGL_HEIGHT, &g_egl_surf_h);
-                __android_log_print(ANDROID_LOG_INFO, RETRO_TAG, "EGL window ready: %dx%d", g_egl_surf_w, g_egl_surf_h);
-            } else {
-                eglDestroySurface(g_egl_display, ws);
-                eglMakeCurrent(g_egl_display, g_egl_pbuf, g_egl_pbuf, g_egl_ctx);
-                ANativeWindow_release(g_egl_bound_win);
-                g_egl_bound_win = NULL;
-            }
+            g_egl_win_surf = ws;
+            g_egl_bound_win = nextWin;
+            eglMakeCurrent(g_egl_dpy, g_egl_win_surf, g_egl_win_surf, g_egl_ctx);
+            eglSwapInterval(g_egl_dpy, 0);
         } else {
-            __android_log_print(ANDROID_LOG_ERROR, RETRO_TAG, "eglCreateWindowSurface failed: 0x%x", eglGetError());
-            ANativeWindow_release(g_egl_bound_win);
-            g_egl_bound_win = NULL;
-            eglMakeCurrent(g_egl_display, g_egl_pbuf, g_egl_pbuf, g_egl_ctx);
+            __android_log_print(ANDROID_LOG_ERROR, RETRO_TAG,
+                                "eglCreateWindowSurface failed: 0x%x", eglGetError());
+            ANativeWindow_release(nextWin);
+            eglMakeCurrent(g_egl_dpy, g_egl_pbuf, g_egl_pbuf, g_egl_ctx);
         }
     } else {
-        eglMakeCurrent(g_egl_display, g_egl_pbuf, g_egl_pbuf, g_egl_ctx);
+        eglMakeCurrent(g_egl_dpy, g_egl_pbuf, g_egl_pbuf, g_egl_ctx);
     }
 
-    g_win_dirty = 0;
-}
-
-static void hw_reconcile_surface(void) {
-    if (!g_hw_enabled) return;
+    g_egl_applied_gen = gen;
     pthread_mutex_lock(&g_win_lock);
-    hw_reconcile_surface_locked();
+    g_egl_ack_gen = gen;
+    pthread_cond_broadcast(&g_win_ack_cond);
     pthread_mutex_unlock(&g_win_lock);
 }
 
-static int hw_init_egl(int initW, int initH) {
-    g_egl_display = eglGetDisplay(EGL_DEFAULT_DISPLAY);
-    if (g_egl_display == EGL_NO_DISPLAY) return 0;
-    EGLint maj = 0, min = 0;
-    if (!eglInitialize(g_egl_display, &maj, &min)) return 0;
-
-    int wantMajor = 3;
-    int wantMinor = 0;
-    if (g_hw_cb.context_type == RETRO_HW_CONTEXT_OPENGLES2) {
-        wantMajor = 2;
-    } else if (g_hw_cb.context_type == RETRO_HW_CONTEXT_OPENGLES_VERSION) {
-        wantMajor = (g_hw_cb.version_major >= 2) ? (int)g_hw_cb.version_major : 3;
-        wantMinor = (int)g_hw_cb.version_minor;
+static bool egl_init_hw(void) {
+    g_egl_dpy = eglGetDisplay(EGL_DEFAULT_DISPLAY);
+    if (g_egl_dpy == EGL_NO_DISPLAY) {
+        notify_status("Không mở được EGL display!");
+        return false;
     }
+    EGLint major = 0, minor = 0;
+    if (!eglInitialize(g_egl_dpy, &major, &minor)) {
+        notify_status("eglInitialize thất bại!");
+        g_egl_dpy = EGL_NO_DISPLAY;
+        return false;
+    }
+
+    int wantEs3 = (g_hw.context_type == RETRO_HW_CONTEXT_OPENGLES3) ||
+                  (g_hw.context_type == RETRO_HW_CONTEXT_OPENGLES_VERSION && g_hw.version_major >= 3);
+
+    EGLint cfgAttribsEs3[] = {
+        EGL_RENDERABLE_TYPE, EGL_OPENGL_ES3_BIT,
+        EGL_SURFACE_TYPE, EGL_WINDOW_BIT | EGL_PBUFFER_BIT,
+        EGL_RED_SIZE, 8,
+        EGL_GREEN_SIZE, 8,
+        EGL_BLUE_SIZE, 8,
+        EGL_ALPHA_SIZE, 8,
+        EGL_NONE
+    };
+    EGLint cfgAttribsEs2[] = {
+        EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT,
+        EGL_SURFACE_TYPE, EGL_WINDOW_BIT | EGL_PBUFFER_BIT,
+        EGL_RED_SIZE, 8,
+        EGL_GREEN_SIZE, 8,
+        EGL_BLUE_SIZE, 8,
+        EGL_ALPHA_SIZE, 8,
+        EGL_NONE
+    };
 
     EGLint numCfg = 0;
-    const EGLint cfgEs3Full[] = {
-        EGL_SURFACE_TYPE, EGL_WINDOW_BIT | EGL_PBUFFER_BIT,
-        EGL_RENDERABLE_TYPE, EGL_OPENGL_ES3_BIT,
-        EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8, EGL_ALPHA_SIZE, 8,
-        EGL_DEPTH_SIZE, 24, EGL_STENCIL_SIZE, 8,
-        EGL_NONE
-    };
-    const EGLint cfgEs3Simple[] = {
-        EGL_SURFACE_TYPE, EGL_WINDOW_BIT | EGL_PBUFFER_BIT,
-        EGL_RENDERABLE_TYPE, EGL_OPENGL_ES3_BIT,
-        EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8, EGL_ALPHA_SIZE, 8,
-        EGL_NONE
-    };
-    const EGLint cfgEs2Simple[] = {
-        EGL_SURFACE_TYPE, EGL_WINDOW_BIT | EGL_PBUFFER_BIT,
-        EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT,
-        EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8, EGL_ALPHA_SIZE, 8,
-        EGL_NONE
-    };
-
-    if (wantMajor >= 3) {
-        if (!eglChooseConfig(g_egl_display, cfgEs3Full, &g_egl_config, 1, &numCfg) || numCfg < 1) {
-            if (!eglChooseConfig(g_egl_display, cfgEs3Simple, &g_egl_config, 1, &numCfg) || numCfg < 1) {
-                eglChooseConfig(g_egl_display, cfgEs2Simple, &g_egl_config, 1, &numCfg);
-                wantMajor = 2;
-                wantMinor = 0;
-            }
-        }
+    if (wantEs3 && eglChooseConfig(g_egl_dpy, cfgAttribsEs3, &g_egl_cfg, 1, &numCfg) && numCfg > 0) {
+        g_gl_es_major = 3;
+    } else if (eglChooseConfig(g_egl_dpy, cfgAttribsEs2, &g_egl_cfg, 1, &numCfg) && numCfg > 0) {
+        g_gl_es_major = 2;
     } else {
-        eglChooseConfig(g_egl_display, cfgEs2Simple, &g_egl_config, 1, &numCfg);
-    }
-    if (numCfg < 1) {
-        __android_log_print(ANDROID_LOG_ERROR, RETRO_TAG, "No suitable EGLConfig found");
-        return 0;
+        notify_status("GPU không có EGL config RGBA8 phù hợp!");
+        eglTerminate(g_egl_dpy);
+        g_egl_dpy = EGL_NO_DISPLAY;
+        return false;
     }
 
-    if (wantMajor >= 3 && wantMinor > 0) {
-        const EGLint ctxVer[] = {
-            EGL_CONTEXT_MAJOR_VERSION_KHR, wantMajor,
-            EGL_CONTEXT_MINOR_VERSION_KHR, wantMinor,
+    EGLint pbufAttribs[] = { EGL_WIDTH, 1, EGL_HEIGHT, 1, EGL_NONE };
+    g_egl_pbuf = eglCreatePbufferSurface(g_egl_dpy, g_egl_cfg, pbufAttribs);
+    if (g_egl_pbuf == EGL_NO_SURFACE) {
+        notify_status("Không tạo được EGL PBuffer!");
+        eglTerminate(g_egl_dpy);
+        g_egl_dpy = EGL_NO_DISPLAY;
+        return false;
+    }
+
+    if (g_gl_es_major >= 3) {
+        EGLint reqMaj = g_hw.version_major >= 3 ? (EGLint)g_hw.version_major : 3;
+        EGLint reqMin = (EGLint)g_hw.version_minor;
+        EGLint ctxVer[] = {
+            EGL_CONTEXT_MAJOR_VERSION_KHR, reqMaj,
+            EGL_CONTEXT_MINOR_VERSION_KHR, reqMin,
             EGL_NONE
         };
-        g_egl_ctx = eglCreateContext(g_egl_display, g_egl_config, EGL_NO_CONTEXT, ctxVer);
-        if (g_egl_ctx == EGL_NO_CONTEXT) (void)eglGetError();
-    }
-    if (g_egl_ctx == EGL_NO_CONTEXT && wantMajor >= 3) {
-        const EGLint ctx3[] = { EGL_CONTEXT_CLIENT_VERSION, 3, EGL_NONE };
-        g_egl_ctx = eglCreateContext(g_egl_display, g_egl_config, EGL_NO_CONTEXT, ctx3);
+        g_egl_ctx = eglCreateContext(g_egl_dpy, g_egl_cfg, EGL_NO_CONTEXT, ctxVer);
         if (g_egl_ctx == EGL_NO_CONTEXT) {
-            (void)eglGetError();
-            wantMajor = 2;
+            EGLint ctxEs3[] = { EGL_CONTEXT_CLIENT_VERSION, 3, EGL_NONE };
+            g_egl_ctx = eglCreateContext(g_egl_dpy, g_egl_cfg, EGL_NO_CONTEXT, ctxEs3);
         }
     }
     if (g_egl_ctx == EGL_NO_CONTEXT) {
-        const EGLint ctx2[] = { EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE };
-        g_egl_ctx = eglCreateContext(g_egl_display, g_egl_config, EGL_NO_CONTEXT, ctx2);
-        wantMajor = 2;
+        EGLint ctxEs2[] = { EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE };
+        g_egl_ctx = eglCreateContext(g_egl_dpy, g_egl_cfg, EGL_NO_CONTEXT, ctxEs2);
+        if (g_egl_ctx != EGL_NO_CONTEXT) g_gl_es_major = 2;
     }
     if (g_egl_ctx == EGL_NO_CONTEXT) {
-        __android_log_print(ANDROID_LOG_ERROR, RETRO_TAG, "eglCreateContext failed: 0x%x", eglGetError());
-        return 0;
+        notify_status("Không tạo được OpenGL ES context!");
+        eglDestroySurface(g_egl_dpy, g_egl_pbuf);
+        g_egl_pbuf = EGL_NO_SURFACE;
+        eglTerminate(g_egl_dpy);
+        g_egl_dpy = EGL_NO_DISPLAY;
+        return false;
     }
-
-    const EGLint pbufAttrs[] = { EGL_WIDTH, 1, EGL_HEIGHT, 1, EGL_NONE };
-    g_egl_pbuf = eglCreatePbufferSurface(g_egl_display, g_egl_config, pbufAttrs);
-    if (g_egl_pbuf == EGL_NO_SURFACE) {
-        __android_log_print(ANDROID_LOG_ERROR, RETRO_TAG, "eglCreatePbufferSurface failed: 0x%x", eglGetError());
-        return 0;
-    }
-
-    if (!eglMakeCurrent(g_egl_display, g_egl_pbuf, g_egl_pbuf, g_egl_ctx)) {
-        __android_log_print(ANDROID_LOG_ERROR, RETRO_TAG, "eglMakeCurrent(pbuf) failed: 0x%x", eglGetError());
-        return 0;
-    }
-
-    g_gl_is_es3 = (wantMajor >= 3);
-    const char *glVer = (const char *)glGetString(GL_VERSION);
-    __android_log_print(ANDROID_LOG_INFO, RETRO_TAG, "GL_VERSION=%s (es3=%d)", glVer ? glVer : "?", g_gl_is_es3);
 
     if (!g_gles_dl) {
-        g_gles_dl = dlopen(g_gl_is_es3 ? "libGLESv3.so" : "libGLESv2.so", RTLD_LAZY);
+        g_gles_dl = dlopen(g_gl_es_major >= 3 ? "libGLESv3.so" : "libGLESv2.so", RTLD_LAZY);
+        if (!g_gles_dl) g_gles_dl = dlopen("libGLESv2.so", RTLD_LAZY);
     }
 
-    if (!hw_init_blit()) return 0;
-    if (!hw_create_fbo(initW, initH)) return 0;
-
     pthread_mutex_lock(&g_win_lock);
-    g_win_dirty = 1;
-    hw_reconcile_surface_locked();
+    g_egl_mode = 1;
+    g_egl_applied_gen = 0;
     pthread_mutex_unlock(&g_win_lock);
-    return 1;
+
+    sync_egl_surface();
+
+    const char *glVer = (const char *)glGetString(GL_VERSION);
+    const char *glRen = (const char *)glGetString(GL_RENDERER);
+    __android_log_print(ANDROID_LOG_INFO, RETRO_TAG, "EGL %d.%d | %s | %s",
+                        major, minor, glVer ? glVer : "?", glRen ? glRen : "?");
+
+    if (!create_or_resize_hw_fbo(g_hw_target_w, g_hw_target_h)) {
+        notify_status("Không tạo được framebuffer OpenGL ES!");
+        return false;
+    }
+    if (g_gl_es_major < 3) {
+        init_present_shader_es2();
+    }
+    g_hw_active = 1;
+    return true;
 }
 
-static void hw_shutdown_egl(void) {
-    if (g_egl_display != EGL_NO_DISPLAY && g_egl_ctx != EGL_NO_CONTEXT) {
-        eglMakeCurrent(g_egl_display, g_egl_pbuf, g_egl_pbuf, g_egl_ctx);
-        hw_destroy_fbo();
-        hw_destroy_blit();
-        eglMakeCurrent(g_egl_display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+static void egl_shutdown_hw(void) {
+    if (g_egl_dpy != EGL_NO_DISPLAY && g_egl_ctx != EGL_NO_CONTEXT) {
+        eglMakeCurrent(g_egl_dpy, g_egl_pbuf, g_egl_pbuf, g_egl_ctx);
+        destroy_hw_fbo();
+        if (g_present_prog) {
+            glDeleteProgram(g_present_prog);
+            g_present_prog = 0;
+        }
+        eglMakeCurrent(g_egl_dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
     }
-
-    pthread_mutex_lock(&g_win_lock);
-    if (g_egl_win_surf != EGL_NO_SURFACE && g_egl_display != EGL_NO_DISPLAY) {
-        eglDestroySurface(g_egl_display, g_egl_win_surf);
+    if (g_egl_win_surf != EGL_NO_SURFACE) {
+        eglDestroySurface(g_egl_dpy, g_egl_win_surf);
         g_egl_win_surf = EGL_NO_SURFACE;
     }
     if (g_egl_bound_win) {
         ANativeWindow_release(g_egl_bound_win);
         g_egl_bound_win = NULL;
     }
-    g_egl_surf_w = 0;
-    g_egl_surf_h = 0;
-    pthread_cond_broadcast(&g_win_cond);
-    pthread_mutex_unlock(&g_win_lock);
-
-    if (g_egl_display != EGL_NO_DISPLAY) {
-        if (g_egl_pbuf != EGL_NO_SURFACE) {
-            eglDestroySurface(g_egl_display, g_egl_pbuf);
-            g_egl_pbuf = EGL_NO_SURFACE;
-        }
-        if (g_egl_ctx != EGL_NO_CONTEXT) {
-            eglDestroyContext(g_egl_display, g_egl_ctx);
-            g_egl_ctx = EGL_NO_CONTEXT;
-        }
-        eglTerminate(g_egl_display);
-        g_egl_display = EGL_NO_DISPLAY;
+    if (g_egl_pbuf != EGL_NO_SURFACE) {
+        eglDestroySurface(g_egl_dpy, g_egl_pbuf);
+        g_egl_pbuf = EGL_NO_SURFACE;
     }
-    g_egl_config = NULL;
-    g_gl_is_es3 = 0;
+    if (g_egl_ctx != EGL_NO_CONTEXT) {
+        eglDestroyContext(g_egl_dpy, g_egl_ctx);
+        g_egl_ctx = EGL_NO_CONTEXT;
+    }
+    if (g_egl_dpy != EGL_NO_DISPLAY) {
+        eglTerminate(g_egl_dpy);
+        g_egl_dpy = EGL_NO_DISPLAY;
+    }
     if (g_gles_dl) {
         dlclose(g_gles_dl);
         g_gles_dl = NULL;
     }
-}
-
-static void hw_blit_and_swap(unsigned width, unsigned height) {
-    if (!g_hw_fbo || !g_hw_tex || !g_blit_prog) return;
+    g_egl_cfg = NULL;
+    g_hw_active = 0;
+    g_hw_requested = 0;
+    g_hw_need_resize = 0;
 
     pthread_mutex_lock(&g_win_lock);
-    hw_reconcile_surface_locked();
-    if (g_egl_win_surf == EGL_NO_SURFACE) {
-        pthread_mutex_unlock(&g_win_lock);
-        return;
+    g_egl_mode = 0;
+    pthread_cond_broadcast(&g_win_ack_cond);
+    pthread_mutex_unlock(&g_win_lock);
+}
+
+static void present_hw_frame(unsigned width, unsigned height) {
+    sync_egl_surface();
+    if (g_egl_win_surf == EGL_NO_SURFACE || !g_hw_fbo) return;
+
+    if ((int)width > g_hw_fbo_w || (int)height > g_hw_fbo_h) {
+        g_hw_target_w = (int)width;
+        g_hw_target_h = (int)height;
+        g_hw_need_resize = 1;
     }
 
-    EGLint sw = 0, sh = 0;
-    eglQuerySurface(g_egl_display, g_egl_win_surf, EGL_WIDTH, &sw);
-    eglQuerySurface(g_egl_display, g_egl_win_surf, EGL_HEIGHT, &sh);
-    if (sw <= 0 || sh <= 0) {
-        pthread_mutex_unlock(&g_win_lock);
-        return;
+    EGLint winW = 0, winH = 0;
+    eglQuerySurface(g_egl_dpy, g_egl_win_surf, EGL_WIDTH, &winW);
+    eglQuerySurface(g_egl_dpy, g_egl_win_surf, EGL_HEIGHT, &winH);
+    if (winW <= 0 || winH <= 0) return;
+
+    unsigned srcW = (width <= (unsigned)g_hw_fbo_w) ? width : (unsigned)g_hw_fbo_w;
+    unsigned srcH = (height <= (unsigned)g_hw_fbo_h) ? height : (unsigned)g_hw_fbo_h;
+    if (srcW == 0 || srcH == 0) return;
+
+    float aspect = (g_aspect > 0.1f) ? g_aspect : ((float)srcW / (float)srcH);
+    int fitW = winW;
+    int fitH = (int)((float)winW / aspect + 0.5f);
+    if (fitH > winH) {
+        fitH = winH;
+        fitW = (int)((float)winH * aspect + 0.5f);
     }
+    if (fitW < 1) fitW = winW;
+    if (fitH < 1) fitH = winH;
+    int ox = (winW - fitW) / 2;
+    int oy = (winH - fitH) / 2;
 
-    /* Luu trang thai GL cua core de khong lam hong cache cua PPSSPP */
-    GLint oldDrawFbo = 0, oldReadFbo = 0, oldProg = 0, oldVao = 0, oldVbo = 0;
-    GLint oldActiveTex = GL_TEXTURE0, oldTex2d = 0;
-    GLint oldViewport[4] = {0, 0, 0, 0};
-    GLboolean oldColorMask[4] = {GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE};
-    GLboolean oldScissor = glIsEnabled(GL_SCISSOR_TEST);
-    GLboolean oldDepth = glIsEnabled(GL_DEPTH_TEST);
-    GLboolean oldStencil = glIsEnabled(GL_STENCIL_TEST);
-    GLboolean oldBlend = glIsEnabled(GL_BLEND);
-    GLboolean oldCull = glIsEnabled(GL_CULL_FACE);
+    if (g_gl_es_major >= 3) {
+        GLint prevRead = 0, prevDraw = 0, prevVp[4] = {0};
+        GLboolean prevScissor = glIsEnabled(GL_SCISSOR_TEST);
+        GLboolean prevMask[4] = {1, 1, 1, 1};
+        GLfloat prevClear[4] = {0.f, 0.f, 0.f, 0.f};
 
-    if (g_gl_is_es3) {
-        glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &oldDrawFbo);
-        glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &oldReadFbo);
-        glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &oldVao);
-    } else {
-        glGetIntegerv(GL_FRAMEBUFFER_BINDING, &oldDrawFbo);
-        oldReadFbo = oldDrawFbo;
-    }
-    glGetIntegerv(GL_CURRENT_PROGRAM, &oldProg);
-    glGetIntegerv(GL_ARRAY_BUFFER_BINDING, &oldVbo);
-    glGetIntegerv(GL_ACTIVE_TEXTURE, &oldActiveTex);
-    glActiveTexture(GL_TEXTURE0);
-    glGetIntegerv(GL_TEXTURE_BINDING_2D, &oldTex2d);
-    glGetIntegerv(GL_VIEWPORT, oldViewport);
-    glGetBooleanv(GL_COLOR_WRITEMASK, oldColorMask);
+        glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &prevRead);
+        glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &prevDraw);
+        glGetIntegerv(GL_VIEWPORT, prevVp);
+        glGetBooleanv(GL_COLOR_WRITEMASK, prevMask);
+        glGetFloatv(GL_COLOR_CLEAR_VALUE, prevClear);
 
-    float uMax = (g_fbo_w > 0) ? ((float)width / (float)g_fbo_w) : 1.0f;
-    float vMax = (g_fbo_h > 0) ? ((float)height / (float)g_fbo_h) : 1.0f;
-    if (uMax > 1.0f) uMax = 1.0f;
-    if (vMax > 1.0f) vMax = 1.0f;
+        glDisable(GL_SCISSOR_TEST);
+        glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+        glBindFramebuffer(GL_READ_FRAMEBUFFER, g_hw_fbo);
+        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
+        glViewport(0, 0, winW, winH);
+        glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+        glClear(GL_COLOR_BUFFER_BIT);
 
-    float vBot = g_hw_cb.bottom_left_origin ? 0.0f : vMax;
-    float vTop = g_hw_cb.bottom_left_origin ? vMax : 0.0f;
-    const GLfloat verts[16] = {
-        -1.0f, -1.0f, 0.0f, vBot,
-         1.0f, -1.0f, uMax, vBot,
-        -1.0f,  1.0f, 0.0f, vTop,
-         1.0f,  1.0f, uMax, vTop
-    };
+        GLint dy0 = g_hw.bottom_left_origin ? oy : (oy + fitH);
+        GLint dy1 = g_hw.bottom_left_origin ? (oy + fitH) : oy;
+        glBlitFramebuffer(
+            0, 0, (GLint)srcW, (GLint)srcH,
+            ox, dy0, ox + fitW, dy1,
+            GL_COLOR_BUFFER_BIT, GL_LINEAR
+        );
+        eglSwapBuffers(g_egl_dpy, g_egl_win_surf);
 
-    glBindFramebuffer(GL_FRAMEBUFFER, 0);
-    glViewport(0, 0, sw, sh);
-    glDisable(GL_SCISSOR_TEST);
-    glDisable(GL_DEPTH_TEST);
-    glDisable(GL_STENCIL_TEST);
-    glDisable(GL_BLEND);
-    glDisable(GL_CULL_FACE);
-    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+        glBindFramebuffer(GL_READ_FRAMEBUFFER, (GLuint)prevRead);
+        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, (GLuint)prevDraw);
+        glViewport(prevVp[0], prevVp[1], prevVp[2], prevVp[3]);
+        glColorMask(prevMask[0], prevMask[1], prevMask[2], prevMask[3]);
+        glClearColor(prevClear[0], prevClear[1], prevClear[2], prevClear[3]);
+        if (prevScissor) glEnable(GL_SCISSOR_TEST);
+    } else if (g_present_prog && g_hw_tex) {
+        GLint prevFbo = 0, prevProg = 0, prevTex = 0, prevBuf = 0, prevVp[4] = {0};
+        GLboolean prevScissor = glIsEnabled(GL_SCISSOR_TEST);
+        GLboolean prevBlend = glIsEnabled(GL_BLEND);
+        GLboolean prevDepth = glIsEnabled(GL_DEPTH_TEST);
+        GLboolean prevCull = glIsEnabled(GL_CULL_FACE);
 
-    glUseProgram(g_blit_prog);
-    glActiveTexture(GL_TEXTURE0);
-    glBindTexture(GL_TEXTURE_2D, g_hw_tex);
-    if (g_blit_u_tex >= 0) glUniform1i(g_blit_u_tex, 0);
+        glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prevFbo);
+        glGetIntegerv(GL_CURRENT_PROGRAM, &prevProg);
+        glGetIntegerv(GL_TEXTURE_BINDING_2D, &prevTex);
+        glGetIntegerv(GL_ARRAY_BUFFER_BINDING, &prevBuf);
+        glGetIntegerv(GL_VIEWPORT, prevVp);
 
-    if (g_gl_is_es3) {
-        glBindVertexArray(g_blit_vao);
-        glBindBuffer(GL_ARRAY_BUFFER, g_blit_vbo);
-        glBufferData(GL_ARRAY_BUFFER, sizeof(verts), verts, GL_DYNAMIC_DRAW);
-    } else {
-        glBindBuffer(GL_ARRAY_BUFFER, g_blit_vbo);
-        glBufferData(GL_ARRAY_BUFFER, sizeof(verts), verts, GL_DYNAMIC_DRAW);
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        glDisable(GL_SCISSOR_TEST);
+        glDisable(GL_BLEND);
+        glDisable(GL_DEPTH_TEST);
+        glDisable(GL_CULL_FACE);
+        glViewport(0, 0, winW, winH);
+        glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+        glClear(GL_COLOR_BUFFER_BIT);
+        glViewport(ox, oy, fitW, fitH);
+
+        float uMax = (float)srcW / (float)g_hw_fbo_w;
+        float vMax = (float)srcH / (float)g_hw_fbo_h;
+        float pos[8] = { -1.f, -1.f,  1.f, -1.f,  -1.f,  1.f,  1.f,  1.f };
+        float uvs[8] = {  0.f,  0.f, uMax,  0.f,   0.f, vMax, uMax, vMax };
+
+        glUseProgram(g_present_prog);
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D, g_hw_tex);
+        glUniform1i(g_present_u_tex, 0);
+        glUniform1f(g_present_u_flip, g_hw.bottom_left_origin ? 0.0f : 1.0f);
+        glBindBuffer(GL_ARRAY_BUFFER, 0);
         glEnableVertexAttribArray(0);
-        glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(GLfloat), (const void *)0);
         glEnableVertexAttribArray(1);
-        glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(GLfloat), (const void *)(2 * sizeof(GLfloat)));
-    }
-    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
-
-    eglSwapBuffers(g_egl_display, g_egl_win_surf);
-
-    /* Khoi phuc trang thai GL */
-    if (!g_gl_is_es3) {
+        glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, pos);
+        glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 0, uvs);
+        glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
         glDisableVertexAttribArray(0);
         glDisableVertexAttribArray(1);
-    }
-    glBindBuffer(GL_ARRAY_BUFFER, (GLuint)oldVbo);
-    if (g_gl_is_es3) {
-        glBindVertexArray((GLuint)oldVao);
-    }
-    glUseProgram((GLuint)oldProg);
-    glActiveTexture(GL_TEXTURE0);
-    glBindTexture(GL_TEXTURE_2D, (GLuint)oldTex2d);
-    glActiveTexture((GLenum)oldActiveTex);
-    glColorMask(oldColorMask[0], oldColorMask[1], oldColorMask[2], oldColorMask[3]);
-    if (oldScissor) glEnable(GL_SCISSOR_TEST);
-    if (oldDepth) glEnable(GL_DEPTH_TEST);
-    if (oldStencil) glEnable(GL_STENCIL_TEST);
-    if (oldBlend) glEnable(GL_BLEND);
-    if (oldCull) glEnable(GL_CULL_FACE);
-    glViewport(oldViewport[0], oldViewport[1], oldViewport[2], oldViewport[3]);
 
-    if (g_gl_is_es3) {
-        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, (GLuint)oldDrawFbo);
-        glBindFramebuffer(GL_READ_FRAMEBUFFER, (GLuint)oldReadFbo);
-    } else {
-        glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)oldDrawFbo);
-    }
+        eglSwapBuffers(g_egl_dpy, g_egl_win_surf);
 
-    pthread_mutex_unlock(&g_win_lock);
-
-    /* Neu nguoi dung nang do phan giai giua tran -> noi rong FBO cho frame sau */
-    if ((int)width > g_fbo_w || (int)height > g_fbo_h) {
-        int newW = ((int)width > g_fbo_w) ? (int)width : g_fbo_w;
-        int newH = ((int)height > g_fbo_h) ? (int)height : g_fbo_h;
-        hw_create_fbo(newW, newH);
+        glBindBuffer(GL_ARRAY_BUFFER, (GLuint)prevBuf);
+        glBindTexture(GL_TEXTURE_2D, (GLuint)prevTex);
+        glUseProgram((GLuint)prevProg);
+        glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)prevFbo);
+        glViewport(prevVp[0], prevVp[1], prevVp[2], prevVp[3]);
+        if (prevScissor) glEnable(GL_SCISSOR_TEST);
+        if (prevBlend) glEnable(GL_BLEND);
+        if (prevDepth) glEnable(GL_DEPTH_TEST);
+        if (prevCull) glEnable(GL_CULL_FACE);
     }
 }
 
-/* ===== Tuy chon PPSSPP (khong anh huong PCSX-ReARMed) ===== */
-static const char *lookup_ppsspp_var(const char *key) {
-    if (!key || strncmp(key, "ppsspp_", 7) != 0) return NULL;
-    if (strcmp(key, "ppsspp_internal_resolution") == 0) {
-        int s = __atomic_load_n(&g_psp_res_scale, __ATOMIC_ACQUIRE);
-        if (s <= 1) return "480x272";
-        if (s == 2) return "960x544";
-        return "1440x816";
+/* ===== Libretro callbacks ===== */
+static void update_geometry(const struct retro_game_geometry *geom) {
+    if (!geom) return;
+    if (geom->aspect_ratio > 0.1f) {
+        g_aspect = geom->aspect_ratio;
+    } else if (geom->base_width > 0 && geom->base_height > 0) {
+        g_aspect = (float)geom->base_width / (float)geom->base_height;
     }
-    if (strcmp(key, "ppsspp_frameskip") == 0) {
-        int fs = __atomic_load_n(&g_psp_frameskip, __ATOMIC_ACQUIRE);
-        if (fs <= 0) return "0";
-        if (fs == 1) return "1";
-        return "2";
+    int mw = (int)(geom->max_width > 0 ? geom->max_width : geom->base_width);
+    int mh = (int)(geom->max_height > 0 ? geom->max_height : geom->base_height);
+    if (mw >= 64 && mh >= 64) {
+        g_hw_target_w = mw;
+        g_hw_target_h = mh;
+        if (g_hw_active && (mw > g_hw_fbo_w || mh > g_hw_fbo_h)) {
+            g_hw_need_resize = 1;
+        }
     }
-    if (strcmp(key, "ppsspp_auto_frameskip") == 0) {
-        return __atomic_load_n(&g_psp_auto_frameskip, __ATOMIC_ACQUIRE) ? "enabled" : "disabled";
-    }
-    if (strcmp(key, "ppsspp_software_rendering") == 0) {
-        return "disabled";
-    }
-    return NULL;
 }
 
 static bool env_cb(unsigned cmd, void *data) {
@@ -832,6 +869,14 @@ static bool env_cb(unsigned cmd, void *data) {
         case RETRO_ENVIRONMENT_GET_CAN_DUPE:
             if (!data) return false;
             *(bool *)data = true;
+            return true;
+        case RETRO_ENVIRONMENT_SET_MESSAGE:
+            if (data) {
+                const struct retro_message *m = (const struct retro_message *)data;
+                if (m->msg && m->msg[0]) {
+                    __android_log_print(ANDROID_LOG_INFO, RETRO_TAG, "Core msg: %s", m->msg);
+                }
+            }
             return true;
         case RETRO_ENVIRONMENT_SHUTDOWN:
             __atomic_store_n(&g_running, 0, __ATOMIC_RELEASE);
@@ -846,14 +891,6 @@ static bool env_cb(unsigned cmd, void *data) {
         case RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY:
             if (!data) return false;
             *(const char **)data = g_save_dir;
-            return true;
-        case RETRO_ENVIRONMENT_GET_LIBRETRO_PATH:
-            if (!data) return false;
-            *(const char **)data = g_core_dir;
-            return true;
-        case RETRO_ENVIRONMENT_GET_USERNAME:
-            if (!data) return false;
-            *(const char **)data = "HinaPlayer";
             return true;
         case RETRO_ENVIRONMENT_SET_PIXEL_FORMAT: {
             if (!data) return false;
@@ -876,46 +913,69 @@ static bool env_cb(unsigned cmd, void *data) {
         case RETRO_ENVIRONMENT_SET_HW_RENDER: {
             if (!data) return false;
             struct retro_hw_render_callback *cb = (struct retro_hw_render_callback *)data;
-            if (cb->context_type != RETRO_HW_CONTEXT_OPENGLES2 &&
-                cb->context_type != RETRO_HW_CONTEXT_OPENGLES3 &&
-                cb->context_type != RETRO_HW_CONTEXT_OPENGLES_VERSION) {
-                __android_log_print(ANDROID_LOG_WARN, RETRO_TAG, "Unsupported HW context_type=%d", cb->context_type);
+            if (cb->context_type != RETRO_HW_CONTEXT_OPENGLES3 &&
+                cb->context_type != RETRO_HW_CONTEXT_OPENGLES_VERSION &&
+                cb->context_type != RETRO_HW_CONTEXT_OPENGLES2) {
                 return false;
             }
             cb->get_current_framebuffer = hw_get_current_framebuffer;
             cb->get_proc_address = hw_get_proc_address;
-            g_hw_cb = *cb;
-            g_hw_enabled = 1;
+            memcpy(&g_hw, cb, sizeof(g_hw));
+            g_hw_requested = 1;
             __android_log_print(ANDROID_LOG_INFO, RETRO_TAG,
-                                "HW render enabled (type=%d, ver=%u.%u, depth=%d, stencil=%d, bottomLeft=%d)",
-                                cb->context_type, cb->version_major, cb->version_minor,
-                                cb->depth ? 1 : 0, cb->stencil ? 1 : 0, cb->bottom_left_origin ? 1 : 0);
+                                "HW render requested: type=%d ver=%u.%u bottom_left=%d",
+                                g_hw.context_type, g_hw.version_major, g_hw.version_minor,
+                                g_hw.bottom_left_origin ? 1 : 0);
             return true;
         }
+        case RETRO_ENVIRONMENT_GET_HW_RENDER_INTERFACE:
+        case RETRO_ENVIRONMENT_SET_HW_SHARED_CONTEXT:
+            return false;
         case RETRO_ENVIRONMENT_GET_VARIABLE: {
             if (!data) return false;
             struct retro_variable *var = (struct retro_variable *)data;
-            const char *val = lookup_ppsspp_var(var->key);
+            const char *val = lookup_core_option(var->key);
             if (!val) return false;
             var->value = val;
             return true;
         }
         case RETRO_ENVIRONMENT_SET_VARIABLES:
-        case RETRO_ENVIRONMENT_SET_CORE_OPTIONS:
-        case RETRO_ENVIRONMENT_SET_CORE_OPTIONS_INTL:
-        case RETRO_ENVIRONMENT_SET_CORE_OPTIONS_DISPLAY:
+            return true;
+        case RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE:
+            if (data) {
+                *(bool *)data = (__atomic_exchange_n(&g_vars_dirty, 0, __ATOMIC_ACQ_REL) != 0);
+            }
             return true;
         case RETRO_ENVIRONMENT_GET_CORE_OPTIONS_VERSION:
             if (!data) return false;
-            *(unsigned *)data = 0;
+            *(unsigned *)data = 0; /* Dung legacy SET_VARIABLES + GET_VARIABLE */
             return true;
-        case RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE:
-            if (!data) return false;
-            *(bool *)data = (__atomic_exchange_n(&g_var_updated, 0, __ATOMIC_ACQ_REL) != 0);
-            return true;
+        case RETRO_ENVIRONMENT_SET_CORE_OPTIONS:
+        case RETRO_ENVIRONMENT_SET_CORE_OPTIONS_INTL:
+        case RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2:
+        case RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2_INTL:
+            return false;
         case RETRO_ENVIRONMENT_GET_INPUT_DEVICE_CAPABILITIES:
             if (!data) return false;
             *(uint64_t *)data = (1ULL << RETRO_DEVICE_JOYPAD) | (1ULL << RETRO_DEVICE_ANALOG);
+            return true;
+        case RETRO_ENVIRONMENT_GET_INPUT_BITMASKS:
+            return true;
+        case RETRO_ENVIRONMENT_GET_AUDIO_VIDEO_ENABLE:
+            if (!data) return false;
+            *(int *)data = 3; /* Video | Audio */
+            return true;
+        case RETRO_ENVIRONMENT_GET_FASTFORWARDING:
+            if (!data) return false;
+            *(bool *)data = false;
+            return true;
+        case RETRO_ENVIRONMENT_GET_TARGET_REFRESH_RATE:
+            if (!data) return false;
+            *(float *)data = (float)(g_fps > 1.0 ? g_fps : 60.0);
+            return true;
+        case RETRO_ENVIRONMENT_GET_USERNAME:
+            if (!data) return false;
+            *(const char **)data = "Hina";
             return true;
         case RETRO_ENVIRONMENT_GET_LOG_INTERFACE:
             if (!data) return false;
@@ -924,12 +984,16 @@ static bool env_cb(unsigned cmd, void *data) {
         case RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO: {
             if (!data) return false;
             const struct retro_system_av_info *av = (const struct retro_system_av_info *)data;
+            update_geometry(&av->geometry);
             if (av->timing.fps >= 20.0 && av->timing.fps <= 120.0) g_fps = av->timing.fps;
-            if (av->timing.sample_rate >= 8000.0 && av->timing.sample_rate <= 96000.0) g_sample_rate = av->timing.sample_rate;
+            if (av->timing.sample_rate >= 8000.0 && av->timing.sample_rate <= 96000.0) {
+                g_sample_rate = av->timing.sample_rate;
+            }
             notify_av_info();
             return true;
         }
         case RETRO_ENVIRONMENT_SET_GEOMETRY:
+            if (data) update_geometry((const struct retro_game_geometry *)data);
             return true;
         case RETRO_ENVIRONMENT_GET_LANGUAGE:
             if (!data) return false;
@@ -943,12 +1007,13 @@ static bool env_cb(unsigned cmd, void *data) {
 static void video_refresh_cb(const void *data, unsigned width, unsigned height, size_t pitch) {
     if (!data || width == 0 || height == 0) return;
 
-    if (g_hw_enabled) {
-        if (data == RETRO_HW_FRAME_BUFFER_VALID) {
-            hw_blit_and_swap(width, height);
-        }
+    if (data == RETRO_HW_FRAME_BUFFER_VALID) {
+        if (g_hw_active) present_hw_frame(width, height);
         return;
     }
+
+    /* Khi da bat EGL cho HW_RENDER, khong duoc goi ANativeWindow_lock len cung Window */
+    if (g_hw_active) return;
 
     pthread_mutex_lock(&g_win_lock);
     if (!g_window) {
@@ -1045,17 +1110,20 @@ static int16_t input_state_cb(unsigned port, unsigned device, unsigned index, un
     }
     if (device == RETRO_DEVICE_ANALOG) {
         if (index == RETRO_DEVICE_INDEX_ANALOG_LEFT) {
-            if (id == RETRO_DEVICE_ID_ANALOG_X)
+            if (id == RETRO_DEVICE_ID_ANALOG_X) {
                 return (int16_t)__atomic_load_n(&g_analog_lx, __ATOMIC_ACQUIRE);
-            if (id == RETRO_DEVICE_ID_ANALOG_Y)
+            }
+            if (id == RETRO_DEVICE_ID_ANALOG_Y) {
                 return (int16_t)__atomic_load_n(&g_analog_ly, __ATOMIC_ACQUIRE);
+            }
         } else if (index == RETRO_DEVICE_INDEX_ANALOG_RIGHT) {
-            if (id == RETRO_DEVICE_ID_ANALOG_X)
+            if (id == RETRO_DEVICE_ID_ANALOG_X) {
                 return (int16_t)__atomic_load_n(&g_analog_rx, __ATOMIC_ACQUIRE);
-            if (id == RETRO_DEVICE_ID_ANALOG_Y)
+            }
+            if (id == RETRO_DEVICE_ID_ANALOG_Y) {
                 return (int16_t)__atomic_load_n(&g_analog_ry, __ATOMIC_ACQUIRE);
+            }
         }
-        return 0;
     }
     return 0;
 }
@@ -1097,10 +1165,7 @@ static void do_save_state(void) {
         return;
     }
     size_t sz = fn_serialize_size();
-    if (sz == 0 || sz > 256u * 1024u * 1024u) {
-        notify_status("Save State không hợp lệ!");
-        return;
-    }
+    if (sz == 0) return;
     void *buf = malloc(sz);
     if (!buf) {
         notify_status("Không đủ RAM để lưu Save State!");
@@ -1112,7 +1177,7 @@ static void do_save_state(void) {
         if (fp) {
             size_t wn = fwrite(buf, 1, sz, fp);
             fclose(fp);
-            notify_status(wn == sz ? "Đã lưu nhanh (Save State)!" : "Ghi Save State không đủ dữ liệu!");
+            notify_status(wn == sz ? "Đã lưu nhanh (Save State)!" : "Ghi tệp Save State chưa đủ!");
         } else {
             notify_status("Không ghi được tệp Save State!");
         }
@@ -1135,9 +1200,9 @@ static void do_load_state(void) {
     fseek(fp, 0, SEEK_END);
     long fsz = ftell(fp);
     fseek(fp, 0, SEEK_SET);
-    if (fsz <= 0 || (unsigned long)fsz > 256UL * 1024UL * 1024UL) {
+    if (fsz <= 0) {
         fclose(fp);
-        notify_status("Tệp Save State trống hoặc lỗi!");
+        notify_status("Tệp Save State trống!");
         return;
     }
     void *buf = malloc((size_t)fsz);
@@ -1182,7 +1247,7 @@ static void reset_core_ptrs(void) {
     fn_get_memory_size = NULL;
 }
 
-/* ===== JNI exports cho com.hinalauncher.RetroBridge (giu nguyen chu ky cho PS1) ===== */
+/* ===== JNI exports cho com.hinalauncher.RetroBridge ===== */
 JNIEXPORT void JNICALL Java_com_hinalauncher_RetroBridge_nativeSetSurface(
     JNIEnv *env, jclass cls, jobject surface
 ) {
@@ -1197,7 +1262,8 @@ JNIEXPORT void JNICALL Java_com_hinalauncher_RetroBridge_nativeSetSurface(
     }
     g_buf_w = 0;
     g_buf_h = 0;
-    g_win_dirty = 1;
+    g_surface_gen++;
+    pthread_cond_broadcast(&g_win_cond);
     pthread_mutex_unlock(&g_win_lock);
 }
 
@@ -1212,18 +1278,20 @@ JNIEXPORT void JNICALL Java_com_hinalauncher_RetroBridge_nativeClearSurface(
     }
     g_buf_w = 0;
     g_buf_h = 0;
-    g_win_dirty = 1;
+    uint64_t targetGen = ++g_surface_gen;
+    pthread_cond_broadcast(&g_win_cond);
 
-    if (g_hw_enabled && g_running && g_egl_win_surf != EGL_NO_SURFACE) {
+    /* Cho emu thread tach EGLSurface khoi ANativeWindow cu truoc khi huy Surface */
+    if (g_egl_mode && (!g_emu_pthread_valid || !pthread_equal(pthread_self(), g_emu_pthread))) {
         struct timespec ts;
         clock_gettime(CLOCK_REALTIME, &ts);
-        ts.tv_nsec += 400000000L;
+        ts.tv_nsec += 300000000L;
         if (ts.tv_nsec >= 1000000000L) {
             ts.tv_sec += 1;
             ts.tv_nsec -= 1000000000L;
         }
-        while (g_hw_enabled && g_running && g_egl_win_surf != EGL_NO_SURFACE) {
-            if (pthread_cond_timedwait(&g_win_cond, &g_win_lock, &ts) != 0) break;
+        while (g_egl_mode && g_egl_ack_gen < targetGen) {
+            if (pthread_cond_timedwait(&g_win_ack_cond, &g_win_lock, &ts) != 0) break;
         }
     }
     pthread_mutex_unlock(&g_win_lock);
@@ -1236,11 +1304,69 @@ JNIEXPORT void JNICALL Java_com_hinalauncher_RetroBridge_nativeSetPadMask(
     __atomic_store_n(&g_pad_mask, (uint32_t)mask, __ATOMIC_RELEASE);
 }
 
+JNIEXPORT void JNICALL Java_com_hinalauncher_RetroBridge_nativeSetAnalog(
+    JNIEnv *env, jclass cls, jint index, jint x, jint y
+) {
+    (void)env; (void)cls;
+    int32_t cx = (x < -32767) ? -32767 : (x > 32767 ? 32767 : x);
+    int32_t cy = (y < -32767) ? -32767 : (y > 32767 ? 32767 : y);
+    if (index == RETRO_DEVICE_INDEX_ANALOG_LEFT) {
+        __atomic_store_n(&g_analog_lx, cx, __ATOMIC_RELEASE);
+        __atomic_store_n(&g_analog_ly, cy, __ATOMIC_RELEASE);
+    } else if (index == RETRO_DEVICE_INDEX_ANALOG_RIGHT) {
+        __atomic_store_n(&g_analog_rx, cx, __ATOMIC_RELEASE);
+        __atomic_store_n(&g_analog_ry, cy, __ATOMIC_RELEASE);
+    }
+}
+
+JNIEXPORT void JNICALL Java_com_hinalauncher_RetroBridge_nativeSetCoreOption(
+    JNIEnv *env, jclass cls, jstring jKey, jstring jVal
+) {
+    (void)cls;
+    if (!jKey || !jVal) return;
+    const char *key = (*env)->GetStringUTFChars(env, jKey, NULL);
+    const char *val = (*env)->GetStringUTFChars(env, jVal, NULL);
+    if (key && val) {
+        pthread_mutex_lock(&g_opt_lock);
+        int found = -1;
+        for (int i = 0; i < g_core_opt_count; i++) {
+            if (strcmp(g_core_opts[i].key, key) == 0) {
+                found = i;
+                break;
+            }
+        }
+        if (found >= 0) {
+            snprintf(g_core_opts[found].val, sizeof(g_core_opts[found].val), "%s", val);
+        } else if (g_core_opt_count < MAX_CORE_OPTS) {
+            snprintf(g_core_opts[g_core_opt_count].key, sizeof(g_core_opts[0].key), "%s", key);
+            snprintf(g_core_opts[g_core_opt_count].val, sizeof(g_core_opts[0].val), "%s", val);
+            g_core_opt_count++;
+        }
+        pthread_mutex_unlock(&g_opt_lock);
+        __atomic_store_n(&g_vars_dirty, 1, __ATOMIC_RELEASE);
+    }
+    if (key) (*env)->ReleaseStringUTFChars(env, jKey, key);
+    if (val) (*env)->ReleaseStringUTFChars(env, jVal, val);
+}
+
+JNIEXPORT void JNICALL Java_com_hinalauncher_RetroBridge_nativeClearCoreOptions(
+    JNIEnv *env, jclass cls
+) {
+    (void)env; (void)cls;
+    pthread_mutex_lock(&g_opt_lock);
+    g_core_opt_count = 0;
+    pthread_mutex_unlock(&g_opt_lock);
+    __atomic_store_n(&g_vars_dirty, 1, __ATOMIC_RELEASE);
+}
+
 JNIEXPORT void JNICALL Java_com_hinalauncher_RetroBridge_nativeSetPaused(
     JNIEnv *env, jclass cls, jboolean paused
 ) {
     (void)env; (void)cls;
     __atomic_store_n(&g_paused, paused ? 1 : 0, __ATOMIC_RELEASE);
+    pthread_mutex_lock(&g_win_lock);
+    pthread_cond_broadcast(&g_win_cond);
+    pthread_mutex_unlock(&g_win_lock);
 }
 
 JNIEXPORT void JNICALL Java_com_hinalauncher_RetroBridge_nativeRequestAction(
@@ -1255,6 +1381,9 @@ JNIEXPORT void JNICALL Java_com_hinalauncher_RetroBridge_nativeStop(
 ) {
     (void)env; (void)cls;
     __atomic_store_n(&g_running, 0, __ATOMIC_RELEASE);
+    pthread_mutex_lock(&g_win_lock);
+    pthread_cond_broadcast(&g_win_cond);
+    pthread_mutex_unlock(&g_win_lock);
 }
 
 JNIEXPORT jint JNICALL Java_com_hinalauncher_RetroBridge_nativeRunCore(
@@ -1268,16 +1397,6 @@ JNIEXPORT jint JNICALL Java_com_hinalauncher_RetroBridge_nativeRunCore(
     const char *saveDir  = (*env)->GetStringUTFChars(env, jSaveDir, NULL);
     const char *stateP   = (*env)->GetStringUTFChars(env, jStatePath, NULL);
 
-    const char *slash = strrchr(corePath, '/');
-    if (slash && slash > corePath) {
-        size_t len = (size_t)(slash - corePath);
-        if (len >= sizeof(g_core_dir)) len = sizeof(g_core_dir) - 1;
-        memcpy(g_core_dir, corePath, len);
-        g_core_dir[len] = '\0';
-    } else {
-        snprintf(g_core_dir, sizeof(g_core_dir), ".");
-    }
-
     snprintf(g_system_dir, sizeof(g_system_dir), "%s", sysDir);
     snprintf(g_save_dir, sizeof(g_save_dir), "%s", saveDir);
     snprintf(g_state_path, sizeof(g_state_path), "%s", stateP);
@@ -1286,6 +1405,8 @@ JNIEXPORT jint JNICALL Java_com_hinalauncher_RetroBridge_nativeRunCore(
     mkdir(g_save_dir, 0755);
 
     g_emu_env = env;
+    g_emu_pthread = pthread_self();
+    g_emu_pthread_valid = 1;
     g_bridge_cls = (jclass)(*env)->NewGlobalRef(env, cls);
     g_on_av_info_mid = (*env)->GetStaticMethodID(env, g_bridge_cls, "onAvInfo", "(DD)V");
     g_on_audio_mid = (*env)->GetStaticMethodID(env, g_bridge_cls, "onAudioSamples", "([SI)V");
@@ -1298,22 +1419,26 @@ JNIEXPORT jint JNICALL Java_com_hinalauncher_RetroBridge_nativeRunCore(
     g_pixel_fmt = RETRO_PIXEL_FORMAT_0RGB1555;
     g_fps = 60.0;
     g_sample_rate = 44100.0;
+    g_aspect = 0.0f;
+    g_hw_requested = 0;
+    g_hw_active = 0;
+    g_hw_target_w = 480;
+    g_hw_target_h = 272;
+    g_hw_need_resize = 0;
+    memset(&g_hw, 0, sizeof(g_hw));
     g_audio_len = 0;
-    g_hw_enabled = 0;
-    memset(&g_hw_cb, 0, sizeof(g_hw_cb));
-    __atomic_store_n(&g_pad_mask, 0u, __ATOMIC_RELEASE);
     __atomic_store_n(&g_analog_lx, 0, __ATOMIC_RELEASE);
     __atomic_store_n(&g_analog_ly, 0, __ATOMIC_RELEASE);
     __atomic_store_n(&g_analog_rx, 0, __ATOMIC_RELEASE);
     __atomic_store_n(&g_analog_ry, 0, __ATOMIC_RELEASE);
     __atomic_store_n(&g_paused, 0, __ATOMIC_RELEASE);
     __atomic_store_n(&g_pending_action, 0, __ATOMIC_RELEASE);
-    __atomic_store_n(&g_var_updated, 0, __ATOMIC_RELEASE);
     __atomic_store_n(&g_running, 1, __ATOMIC_RELEASE);
 
     int rc = 0;
     int gameLoaded = 0;
     int coreInited = 0;
+
     void *coreDl = dlopen(corePath, RTLD_LAZY);
     if (!coreDl) {
         char err[512];
@@ -1358,4 +1483,141 @@ JNIEXPORT jint JNICALL Java_com_hinalauncher_RetroBridge_nativeRunCore(
     fn_set_audio_sample(audio_sample_cb);
     fn_set_audio_sample_batch(audio_batch_cb);
     fn_set_input_poll(input_poll_cb);
-    fn_
+    fn_set_input_state(input_state_cb);
+
+    fn_init();
+    coreInited = 1;
+
+    struct retro_system_info sysInfo;
+    memset(&sysInfo, 0, sizeof(sysInfo));
+    if (fn_get_system_info) {
+        fn_get_system_info(&sysInfo);
+        __android_log_print(ANDROID_LOG_INFO, RETRO_TAG, "Core: %s %s",
+                            sysInfo.library_name ? sysInfo.library_name : "?",
+                            sysInfo.library_version ? sysInfo.library_version : "?");
+    }
+
+    struct retro_game_info gameInfo;
+    memset(&gameInfo, 0, sizeof(gameInfo));
+    gameInfo.path = romPath;
+    if (!fn_load_game(&gameInfo)) {
+        notify_status("Không mở được ROM (kiểm tra định dạng tệp hoặc assets hệ thống)!");
+        rc = -3;
+        goto cleanup;
+    }
+    gameLoaded = 1;
+
+    if (fn_get_system_av_info) {
+        struct retro_system_av_info av;
+        memset(&av, 0, sizeof(av));
+        fn_get_system_av_info(&av);
+        update_geometry(&av.geometry);
+        if (av.timing.fps >= 20.0 && av.timing.fps <= 120.0) g_fps = av.timing.fps;
+        if (av.timing.sample_rate >= 8000.0 && av.timing.sample_rate <= 96000.0) {
+            g_sample_rate = av.timing.sample_rate;
+        }
+    }
+
+    if (g_hw_requested) {
+        if (!egl_init_hw()) {
+            rc = -4;
+            goto cleanup;
+        }
+        if (g_hw.context_reset) {
+            g_hw.context_reset();
+        }
+    }
+
+    if (fn_set_controller_port_device) {
+        fn_set_controller_port_device(0, RETRO_DEVICE_JOYPAD);
+    }
+
+    load_srm();
+    notify_av_info();
+
+    int64_t nextNs = now_ns();
+    while (__atomic_load_n(&g_running, __ATOMIC_ACQUIRE)) {
+        if (g_hw_active) {
+            sync_egl_surface();
+            if (g_hw_need_resize) {
+                g_hw_need_resize = 0;
+                create_or_resize_hw_fbo(g_hw_target_w, g_hw_target_h);
+            }
+        }
+
+        int act = __atomic_exchange_n(&g_pending_action, 0, __ATOMIC_ACQ_REL);
+        if (act == RETRO_ACTION_SAVE_STATE) do_save_state();
+        else if (act == RETRO_ACTION_LOAD_STATE) do_load_state();
+        else if (act == RETRO_ACTION_RESET && fn_reset) {
+            fn_reset();
+            notify_status("Đã khởi động lại game!");
+        } else if (act == RETRO_ACTION_SAVE_SRM) {
+            save_srm();
+            notify_status("Đã lưu dữ liệu Save!");
+        }
+
+        if (__atomic_load_n(&g_paused, __ATOMIC_ACQUIRE)) {
+            pthread_mutex_lock(&g_win_lock);
+            if (g_surface_gen == g_egl_applied_gen) {
+                struct timespec ts;
+                clock_gettime(CLOCK_REALTIME, &ts);
+                ts.tv_nsec += 16000000L;
+                if (ts.tv_nsec >= 1000000000L) {
+                    ts.tv_sec += 1;
+                    ts.tv_nsec -= 1000000000L;
+                }
+                pthread_cond_timedwait(&g_win_cond, &g_win_lock, &ts);
+            }
+            pthread_mutex_unlock(&g_win_lock);
+            nextNs = now_ns();
+            continue;
+        }
+
+        int64_t frameNs = (int64_t)(1000000000.0 / (g_fps > 1.0 ? g_fps : 60.0));
+        g_audio_len = 0;
+        fn_run();
+        flush_audio();
+
+        nextNs += frameNs;
+        int64_t t = now_ns();
+        if (nextNs > t) {
+            int64_t waitUs = (nextNs - t) / 1000;
+            if (waitUs > 0 && waitUs < 50000) usleep((useconds_t)waitUs);
+        } else if (t - nextNs > frameNs * 2) {
+            nextNs = t;
+        }
+    }
+
+    save_srm();
+
+cleanup:
+    if (g_hw_active && g_egl_dpy != EGL_NO_DISPLAY && g_egl_ctx != EGL_NO_CONTEXT) {
+        eglMakeCurrent(g_egl_dpy, g_egl_pbuf, g_egl_pbuf, g_egl_ctx);
+        if (g_hw.context_destroy) g_hw.context_destroy();
+    }
+    if (gameLoaded && fn_unload_game) fn_unload_game();
+    if (coreInited && fn_deinit) fn_deinit();
+    if (g_hw_active || g_egl_dpy != EGL_NO_DISPLAY) egl_shutdown_hw();
+
+    if (coreDl) dlclose(coreDl);
+    reset_core_ptrs();
+    __atomic_store_n(&g_running, 0, __ATOMIC_RELEASE);
+    g_emu_pthread_valid = 0;
+
+    if (g_audio_arr) {
+        (*env)->DeleteGlobalRef(env, g_audio_arr);
+        g_audio_arr = NULL;
+    }
+    if (g_bridge_cls) {
+        (*env)->DeleteGlobalRef(env, g_bridge_cls);
+        g_bridge_cls = NULL;
+    }
+    g_emu_env = NULL;
+
+    (*env)->ReleaseStringUTFChars(env, jCorePath, corePath);
+    (*env)->ReleaseStringUTFChars(env, jRomPath, romPath);
+    (*env)->ReleaseStringUTFChars(env, jSysDir, sysDir);
+    (*env)->ReleaseStringUTFChars(env, jSaveDir, saveDir);
+    (*env)->ReleaseStringUTFChars(env, jStatePath, stateP);
+    return rc;
+}
