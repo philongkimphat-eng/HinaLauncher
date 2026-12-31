@@ -41,6 +41,7 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
+import com.hatkid.mkxpz.MainActivity as RgssMainActivity
 import java.io.File
 import java.io.FileOutputStream
 import java.util.Locale
@@ -1241,7 +1242,9 @@ class CampaignHubUi(
         if (isClosing) return
         val baseDir = context.getExternalFilesDir(null) ?: context.filesDir
         val gamesDir = File(baseDir, INDIE2D_FOLDER).apply { mkdirs() }
-        val games = gamesDir.listFiles { file -> file.isDirectory }
+        val games = gamesDir.listFiles { file ->
+            file.isDirectory && !file.name.equals("RTP", ignoreCase = true)
+        }
             ?.sortedBy { it.name.lowercase(Locale.US) }
             .orEmpty()
 
@@ -1251,22 +1254,26 @@ class CampaignHubUi(
                 "Chưa có game. Chép thư mục game vào: ${gamesDir.absolutePath}",
                 Toast.LENGTH_LONG
             ).show()
-            1 -> launchIndie2d(games[0])
+            1 -> launchIndie2d(games[0], gamesDir)
             else -> AlertDialog.Builder(context)
                 .setTitle("Indie 2D")
                 .setItems(games.map { it.name }.toTypedArray()) { _, which ->
-                    launchIndie2d(games[which])
+                    launchIndie2d(games[which], gamesDir)
                 }
                 .show()
         }
     }
 
-    private fun launchIndie2d(gameDir: File) {
+    private fun launchIndie2d(gameDir: File, gamesDir: File) {
         runCatching {
-            val intent = Intent(context, com.hatkid.mkxpz.MainActivity::class.java).apply {
-                putExtra(com.hatkid.mkxpz.MainActivity.EXTRA_GAME_PATH, gameDir.absolutePath)
-                putExtra(com.hatkid.mkxpz.MainActivity.EXTRA_GAME_TITLE, gameDir.name)
-                putExtra(com.hatkid.mkxpz.MainActivity.EXTRA_GAME_ID, gameDir.name)
+            val rtpDir = File(gamesDir, "RTP")
+            val intent = Intent(context, RgssMainActivity::class.java).apply {
+                putExtra(RgssMainActivity.EXTRA_GAME_PATH, gameDir.absolutePath)
+                putExtra(RgssMainActivity.EXTRA_GAME_TITLE, gameDir.name)
+                putExtra(RgssMainActivity.EXTRA_GAME_ID, gameDir.name)
+                if (rtpDir.isDirectory) {
+                    putExtra(RgssMainActivity.EXTRA_RTP_DIR, rtpDir.absolutePath)
+                }
             }
             context.startActivity(intent)
         }.onFailure {
