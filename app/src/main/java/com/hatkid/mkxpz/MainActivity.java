@@ -310,7 +310,7 @@ public class MainActivity extends SDLActivity {
             "SDL2_image",
             "SDL2_ttf",
             "SDL2_sound",
-            "rgss_openal",
+            "rgssal",
             "ruby",
             "mkxp-z"
         };
