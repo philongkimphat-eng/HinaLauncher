@@ -97,18 +97,19 @@
             android:process=":opsu" />
 
         <activity
-            android:name=".rgss.RgssActivity"
-            android:process=":rgss"
+            android:name=".indie2d.IndieLibraryActivity"
             android:exported="false"
-            android:screenOrientation="sensorLandscape"
-            android:configChanges="keyboard|keyboardHidden|orientation|screenSize|screenLayout|smallestScreenSize|uiMode|density" />
+            android:screenOrientation="landscape"
+            android:configChanges="orientation|screenSize|keyboardHidden|keyboard"
+            android:theme="@style/Theme.AppCompat.NoActionBar" />
 
         <activity
             android:name="com.hatkid.mkxpz.MainActivity"
             android:process=":rgss"
             android:exported="false"
             android:screenOrientation="sensorLandscape"
-            android:configChanges="keyboard|keyboardHidden|orientation|screenSize|screenLayout|smallestScreenSize|uiMode|density" />
+            android:configChanges="keyboard|keyboardHidden|orientation|screenSize|screenLayout|smallestScreenSize|uiMode|density"
+            android:theme="@android:style/Theme.NoTitleBar.Fullscreen" />
     </application>
 
     <queries>
