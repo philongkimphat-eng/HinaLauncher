@@ -1,0 +1,122 @@
+name: Check & Patch Prebuilt RGSS .so (arm64-v8a)
+
+on:
+  workflow_dispatch:
+    inputs:
+      apk_url:
+        description: "https://github.com/BookerRues9/mkxp-z-android-reworked/releases/download/1.0.2/mkxp-z-0.3.0-arm64-v8a-release.apk"
+        required: true
+        type: string
+
+jobs:
+  inspect-and-patch:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout HinaLauncher
+        uses: actions/checkout@v4
+
+      - name: Install tools (binutils, patchelf)
+        run: |
+          sudo apt-get update -y
+          sudo apt-get install -y binutils patchelf unzip curl python3
+
+      - name: Download & extract .so and win32api.rb from APK
+        env:
+          APK_URL: ${{ inputs.apk_url }}
+        run: |
+          set -euo pipefail
+          curl -fSL --retry 3 -o mkxpz.apk "$APK_URL"
+          mkdir -p apk_extract out/jniLibs/arm64-v8a out/assets/patches
+          unzip -q -o mkxpz.apk 'lib/arm64-v8a/*.so' -d apk_extract
+          unzip -q -o mkxpz.apk 'assets/patches/win32api.rb' -d apk_extract || true
+          ls -lh apk_extract/lib/arm64-v8a/
+
+      - name: Check SONAME, NEEDED, 16 KB align & SDL symbol compatibility
+        run: |
+          set -euo pipefail
+          {
+            echo "### 1. SONAME & NEEDED (APK mkxp-z)"
+            echo '```'
+            for so in apk_extract/lib/arm64-v8a/*.so; do
+              echo "=== $(basename "$so") ==="
+              readelf -d "$so" | grep -E "SONAME|NEEDED" || true
+            done
+            echo '```'
+
+            echo "### 2. SONAME & NEEDED (HinaLauncher sẵn có)"
+            echo '```'
+            for so in app/src/main/jniLibs/arm64-v8a/*.so; do
+              echo "=== $(basename "$so") ==="
+              readelf -d "$so" | grep -E "SONAME|NEEDED" || true
+            done
+            echo '```'
+
+            echo "### 3. So sánh symbol SDL2 / IMG / TTF thiếu trên bản HinaLauncher"
+            echo '```'
+            python3 - <<'PY'
+          import subprocess, glob
+
+          def get_syms(path):
+              out = subprocess.check_output(["readelf", "--dyn-syms", "-W", path], text=True, errors="ignore")
+              defined, undef = set(), set()
+              for line in out.splitlines():
+                  parts = line.split()
+                  if len(parts) >= 8 and parts[0].endswith(":") and parts[0][:-1].isdigit():
+                      bind, ndx, name = parts[4], parts[6], parts[7].split("@")[0]
+                      if ndx == "UND":
+                          if bind != "WEAK":
+                              undef.add(name)
+                      else:
+                          defined.add(name)
+              return defined, undef
+
+          hina_defined = set()
+          for p in glob.glob("app/src/main/jniLibs/arm64-v8a/libSDL2*.so"):
+              d, _ = get_syms(p)
+              hina_defined |= d
+
+          prefixes = ("SDL_", "IMG_", "TTF_")
+          for target in ["apk_extract/lib/arm64-v8a/libmkxp-z.so", "apk_extract/lib/arm64-v8a/libSDL2_sound.so"]:
+              _, u = get_syms(target)
+              missing = sorted(s for s in u if s.startswith(prefixes) and s not in hina_defined)
+              print(f"{target}: thiếu {len(missing)} symbol")
+              for m in missing:
+                  print(f"  - {m}")
+          PY
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Patch libopenal.so -> librgss_openal.so & verify alignment
+        run: |
+          set -euo pipefail
+          SRC="apk_extract/lib/arm64-v8a"
+          cp "$SRC/libopenal.so" out/jniLibs/arm64-v8a/librgss_openal.so
+          cp "$SRC/libmkxp-z.so" out/jniLibs/arm64-v8a/libmkxp-z.so
+          cp "$SRC/libruby.so" out/jniLibs/arm64-v8a/libruby.so
+          cp "$SRC/libSDL2_sound.so" out/jniLibs/arm64-v8a/libSDL2_sound.so
+          [ -f apk_extract/assets/patches/win32api.rb ] && cp apk_extract/assets/patches/win32api.rb out/assets/patches/
+
+          patchelf --set-soname librgss_openal.so out/jniLibs/arm64-v8a/librgss_openal.so
+          for so in out/jniLibs/arm64-v8a/*.so; do
+            if readelf -d "$so" | grep -q 'Shared library: \[libopenal.so\]'; then
+              patchelf --replace-needed libopenal.so librgss_openal.so "$so"
+            fi
+          done
+
+          {
+            echo "### 4. Sau khi đổi tên librgss_openal.so (SONAME / NEEDED / 16 KB align)"
+            echo '```'
+            for so in out/jniLibs/arm64-v8a/*.so; do
+              align=$(readelf -lW "$so" \vert{} awk '/LOAD/ {print $NF; exit}')
+              echo "=== $(basename "$so") (align=$align) ==="
+              readelf -d "$so" | grep -E "SONAME|NEEDED" || true
+            done
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload patched RGSS prebuilt artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: rgss-prebuilt-check-arm64
+          path: out/
+          retention-days: 3
