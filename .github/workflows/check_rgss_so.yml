@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       apk_url:
-        description: "https://github.com/BookerRues9/mkxp-z-android-reworked/releases/download/1.0.2/mkxp-z-0.3.0-arm64-v8a-release.apk"
+        description: "Link tải trực tiếp file mkxp-z-*-arm64-v8a-release.apk"
         required: true
         type: string
 
