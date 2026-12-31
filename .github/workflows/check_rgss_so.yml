@@ -107,7 +107,7 @@ jobs:
             echo "### 4. Sau khi đổi tên librgss_openal.so (SONAME / NEEDED / 16 KB align)"
             echo '```'
             for so in out/jniLibs/arm64-v8a/*.so; do
-              align=$(readelf -lW "$so" \vert{} awk '/LOAD/ {print $NF; exit}')
+              align=$(python3 -c 'import subprocess,sys; out=subprocess.check_output(["readelf","-lW",sys.argv[1]],text=True); print(next((l.split()[-1] for l in out.splitlines() if l.lstrip().startswith("LOAD")),"unknown"))' "$so")
               echo "=== $(basename "$so") (align=$align) ==="
               readelf -d "$so" | grep -E "SONAME|NEEDED" || true
             done
