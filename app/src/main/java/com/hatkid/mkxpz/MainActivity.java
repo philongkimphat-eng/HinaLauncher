@@ -3,30 +3,22 @@ package com.hatkid.mkxpz;
 import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.app.ActivityManager;
-import android.app.AlertDialog;
 import android.app.ApplicationExitInfo;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ApplicationInfo;
-import android.graphics.Color;
-import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
 import android.util.Log;
-import android.util.TypedValue;
-import android.view.Gravity;
-import android.view.KeyEvent;
-import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowManager;
 import android.widget.FrameLayout;
-import android.widget.LinearLayout;
-import android.widget.TextView;
 import android.widget.Toast;
 
+import com.hinalauncher.indie2d.IndieHudController;
 import org.json.JSONArray;
 import org.json.JSONObject;
 import org.libsdl.app.SDLActivity;
@@ -75,8 +67,7 @@ public class MainActivity extends SDLActivity {
 
     private String mGameTitle = "RGSS Game";
     private boolean mEarlyError = false;
-    private View mGamepadContainer;
-    private boolean mGamepadVisible = true;
+    private IndieHudController mHud;
 
     public static MainActivity instance() {
         return sInstance;
@@ -349,170 +340,40 @@ public class MainActivity extends SDLActivity {
         return args.toArray(new String[0]);
     }
 
-    // --- Phim ao toi thieu cho RPG Maker VX Ace (Black Souls) ---
+    // --- HUD phim ao (IndieHudController) ---
     private void setupBasicOverlay() {
         FrameLayout root = new FrameLayout(this);
-
-        FrameLayout pad = new FrameLayout(this);
-        mGamepadContainer = pad;
-
-        // Cum D-Pad ben trai duoi
-        LinearLayout dpad = new LinearLayout(this);
-        dpad.setOrientation(LinearLayout.VERTICAL);
-        dpad.setGravity(Gravity.CENTER_HORIZONTAL);
-
-        dpad.addView(makeKeyButton("▲", KeyEvent.KEYCODE_DPAD_UP, 52, 52));
-        LinearLayout mid = new LinearLayout(this);
-        mid.setOrientation(LinearLayout.HORIZONTAL);
-        mid.addView(makeKeyButton("◀", KeyEvent.KEYCODE_DPAD_LEFT, 52, 52));
-        View spacer = new View(this);
-        mid.addView(spacer, new LinearLayout.LayoutParams(dp(44), dp(52)));
-        mid.addView(makeKeyButton("▶", KeyEvent.KEYCODE_DPAD_RIGHT, 52, 52));
-        dpad.addView(mid);
-        dpad.addView(makeKeyButton("▼", KeyEvent.KEYCODE_DPAD_DOWN, 52, 52));
-
-        FrameLayout.LayoutParams dpadLp = new FrameLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
-            Gravity.BOTTOM | Gravity.START
-        );
-        dpadLp.setMargins(dp(18), 0, 0, dp(18));
-        pad.addView(dpad, dpadLp);
-
-        // Nut SHIFT (chay nhanh) phia tren D-Pad
-        FrameLayout.LayoutParams shiftLp = new FrameLayout.LayoutParams(
-            dp(68), dp(42), Gravity.BOTTOM | Gravity.START
-        );
-        shiftLp.setMargins(dp(18), 0, 0, dp(188));
-        pad.addView(makeKeyButton("SHIFT", KeyEvent.KEYCODE_SHIFT_LEFT, 68, 42), shiftLp);
-
-        // Cum nut hanh dong ben phai duoi: Z (OK), X (Huy/Menu)
-        LinearLayout actions = new LinearLayout(this);
-        actions.setOrientation(LinearLayout.HORIZONTAL);
-        actions.setGravity(Gravity.BOTTOM);
-        TextView btnX = makeKeyButton("X", KeyEvent.KEYCODE_X, 60, 60);
-        LinearLayout.LayoutParams xLp = new LinearLayout.LayoutParams(dp(60), dp(60));
-        xLp.setMargins(0, 0, dp(14), dp(28));
-        actions.addView(btnX, xLp);
-        TextView btnZ = makeKeyButton("Z", KeyEvent.KEYCODE_Z, 64, 64);
-        actions.addView(btnZ, new LinearLayout.LayoutParams(dp(64), dp(64)));
-
-        FrameLayout.LayoutParams actLp = new FrameLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
-            Gravity.BOTTOM | Gravity.END
-        );
-        actLp.setMargins(0, 0, dp(22), dp(24));
-        pad.addView(actions, actLp);
-
-        root.addView(pad, new FrameLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
-        ));
-
-        // Thanh mini tren giua: An/Hien phim & Thoat
-        LinearLayout topBar = new LinearLayout(this);
-        topBar.setOrientation(LinearLayout.HORIZONTAL);
-
-        TextView toggleBtn = makeBarButton("ẨN PHÍM");
-        toggleBtn.setOnClickListener(v -> {
-            mGamepadVisible = !mGamepadVisible;
-            if (mGamepadContainer != null) {
-                mGamepadContainer.setVisibility(mGamepadVisible ? View.VISIBLE : View.GONE);
-            }
-            toggleBtn.setText(mGamepadVisible ? "ẨN PHÍM" : "HIỆN PHÍM");
-        });
-        LinearLayout.LayoutParams tbLp = new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
-        );
-        tbLp.setMargins(0, 0, dp(8), 0);
-        topBar.addView(toggleBtn, tbLp);
-
-        TextView exitBtn = makeBarButton("THOÁT");
-        exitBtn.setOnClickListener(v -> confirmQuit());
-        topBar.addView(exitBtn);
-
-        FrameLayout.LayoutParams topLp = new FrameLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
-            Gravity.TOP | Gravity.CENTER_HORIZONTAL
-        );
-        topLp.setMargins(0, dp(8), 0, 0);
-        root.addView(topBar, topLp);
-
         addContentView(root, new ViewGroup.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
         ));
-    }
-
-    @SuppressLint("ClickableViewAccessibility")
-    private TextView makeKeyButton(String label, final int keyCode, int wDp, int hDp) {
-        TextView btn = new TextView(this);
-        btn.setText(label);
-        btn.setTextColor(Color.WHITE);
-        btn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
-        btn.setGravity(Gravity.CENTER);
-        btn.setLayoutParams(new LinearLayout.LayoutParams(dp(wDp), dp(hDp)));
-
-        final GradientDrawable normal = new GradientDrawable();
-        normal.setShape(GradientDrawable.OVAL);
-        normal.setColor(0x55000000);
-        normal.setStroke(dp(1), 0xAAFFFFFF);
-
-        final GradientDrawable pressed = new GradientDrawable();
-        pressed.setShape(GradientDrawable.OVAL);
-        pressed.setColor(0x993B82F6);
-        pressed.setStroke(dp(1), 0xFFFFFFFF);
-
-        btn.setBackground(normal);
-        btn.setOnTouchListener((v, event) -> {
-            int action = event.getActionMasked();
-            if (action == MotionEvent.ACTION_DOWN) {
-                v.setBackground(pressed);
-                try { SDLActivity.onNativeKeyDown(keyCode); } catch (Throwable ignored) {}
-                return true;
-            } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
-                v.setBackground(normal);
-                try { SDLActivity.onNativeKeyUp(keyCode); } catch (Throwable ignored) {}
-                return true;
+        String gameKey = new File(GAME_PATH).getName();
+        mHud = new IndieHudController(this, root, gameKey, mGameTitle, new IndieHudController.Host() {
+            @Override
+            public void onSendKey(int keyCode, boolean down) {
+                try {
+                    if (down) SDLActivity.onNativeKeyDown(keyCode);
+                    else SDLActivity.onNativeKeyUp(keyCode);
+                } catch (Throwable ignored) {}
             }
-            return false;
-        });
-        return btn;
-    }
 
-    private TextView makeBarButton(String label) {
-        TextView btn = new TextView(this);
-        btn.setText(label);
-        btn.setTextColor(Color.WHITE);
-        btn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
-        btn.setPadding(dp(10), dp(5), dp(10), dp(5));
-        GradientDrawable bg = new GradientDrawable();
-        bg.setCornerRadius(dp(14));
-        bg.setColor(0x66000000);
-        bg.setStroke(dp(1), 0x66FFFFFF);
-        btn.setBackground(bg);
-        return btn;
-    }
-
-    private int dp(int val) {
-        return Math.round(TypedValue.applyDimension(
-            TypedValue.COMPLEX_UNIT_DIP, val, getResources().getDisplayMetrics()
-        ));
-    }
-
-    private void confirmQuit() {
-        new AlertDialog.Builder(this)
-            .setTitle("Thoát game")
-            .setMessage("Thoát " + mGameTitle + "?")
-            .setPositiveButton("Thoát", (d, w) -> {
+            @Override
+            public void onExitConfirmed() {
                 try { SDLActivity.nativeSendQuit(); } catch (Throwable ignored) {}
                 finish();
-            })
-            .setNegativeButton("Tiếp tục", null)
-            .show();
+            }
+
+            @Override
+            public void onApplyImmersive() {
+                applyImmersive();
+            }
+        });
     }
 
     @Override
     @SuppressWarnings("deprecation")
     public void onBackPressed() {
-        confirmQuit();
+        if (mHud != null) mHud.openExitConfirm();
+        else finish();
     }
 
     @Override
@@ -528,8 +389,18 @@ public class MainActivity extends SDLActivity {
     }
 
     @Override
+    protected void onPause() {
+        if (mHud != null) mHud.pauseAutomation();
+        super.onPause();
+    }
+
+    @Override
     protected void onDestroy() {
         boolean exiting = isFinishing();
+        if (mHud != null) {
+            mHud.release();
+            mHud = null;
+        }
         if (sInstance == this) sInstance = null;
         super.onDestroy();
         // Ruby khong khoi tao lai duoc trong cung 1 process -> tat rieng process :rgss
