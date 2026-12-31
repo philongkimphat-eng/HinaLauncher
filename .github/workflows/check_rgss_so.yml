@@ -86,33 +86,151 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Patch libopenal.so -> librgss_openal.so & verify alignment
+      - name: Patch libopenal.so -> librgssal.so in-place & verify verneed
         run: |
-          set -euo pipefail
-          SRC="apk_extract/lib/arm64-v8a"
-          cp "$SRC/libopenal.so" out/jniLibs/arm64-v8a/librgss_openal.so
-          cp "$SRC/libmkxp-z.so" out/jniLibs/arm64-v8a/libmkxp-z.so
-          cp "$SRC/libruby.so" out/jniLibs/arm64-v8a/libruby.so
-          cp "$SRC/libSDL2_sound.so" out/jniLibs/arm64-v8a/libSDL2_sound.so
-          [ -f apk_extract/assets/patches/win32api.rb ] && cp apk_extract/assets/patches/win32api.rb out/assets/patches/
+          python3 - <<'PY'
+          import os, re, shutil, struct, subprocess
 
-          patchelf --set-soname librgss_openal.so out/jniLibs/arm64-v8a/librgss_openal.so
-          for so in out/jniLibs/arm64-v8a/*.so; do
-            if readelf -d "$so" | grep -q 'Shared library: \[libopenal.so\]'; then
-              patchelf --replace-needed libopenal.so librgss_openal.so "$so"
-            fi
-          done
+          OLD = b"libopenal.so"
+          NEW = b"librgssal.so"
+          assert len(OLD) == len(NEW) == 12
 
-          {
-            echo "### 4. Sau khi đổi tên librgss_openal.so (SONAME / NEEDED / 16 KB align)"
-            echo '```'
-            for so in out/jniLibs/arm64-v8a/*.so; do
-              align=$(python3 -c 'import subprocess,sys; out=subprocess.check_output(["readelf","-lW",sys.argv[1]],text=True); print(next((l.split()[-1] for l in out.splitlines() if l.lstrip().startswith("LOAD")),"unknown"))' "$so")
-              echo "=== $(basename "$so") (align=$align) ==="
-              readelf -d "$so" | grep -E "SONAME|NEEDED" || true
-            done
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
+          src = "apk_extract/lib/arm64-v8a"
+          dst = "out/jniLibs/arm64-v8a"
+          os.makedirs(dst, exist_ok=True)
+
+          for name in ["libopenal.so", "libmkxp-z.so", "libruby.so", "libSDL2_sound.so"]:
+              out_name = "librgssal.so" if name == "libopenal.so" else name
+              shutil.copy2(os.path.join(src, name), os.path.join(dst, out_name))
+
+          win32_src = "apk_extract/assets/patches/win32api.rb"
+          if os.path.isfile(win32_src):
+              os.makedirs("out/assets/patches", exist_ok=True)
+              shutil.copy2(win32_src, "out/assets/patches/win32api.rb")
+
+          def patch_elf64_dynstr(path):
+              with open(path, "rb") as f:
+                  data = bytearray(f.read())
+              if data[:4] != b"\x7fELF" or data[4] != 2 or data[5] != 1:
+                  raise RuntimeError(f"{path}: khong phai ELF64 little-endian")
+
+              e_shoff = struct.unpack_from("<Q", data, 40)[0]
+              e_shentsize, e_shnum, e_shstrndx = struct.unpack_from("<HHH", data, 58)
+
+              secs = []
+              for i in range(e_shnum):
+                  secs.append(struct.unpack_from("<IIQQQQIIQQ", data, e_shoff + i * e_shentsize))
+
+              shstr_off = secs[e_shstrndx][4]
+              def read_cstr_at(base, off):
+                  end = data.index(0, base + off)
+                  return bytes(data[base + off : end])
+
+              by_name = {}
+              for s in secs:
+                  by_name[read_cstr_at(shstr_off, s[0])] = s
+
+              dynstr = by_name[b".dynstr"]
+              dynamic = by_name[b".dynamic"]
+              dynstr_off = dynstr[4]
+
+              targets = set()
+              used_offsets = set()
+
+              for pos in range(dynamic[4], dynamic[4] + dynamic[5], 16):
+                  d_tag, d_val = struct.unpack_from("<qQ", data, pos)
+                  if d_tag == 0:
+                      break
+                  if d_tag in (1, 14, 15, 29):  # NEEDED, SONAME, RPATH, RUNPATH
+                      used_offsets.add(d_val)
+                      if d_tag in (1, 14) and read_cstr_at(dynstr_off, d_val) == OLD:
+                          targets.add(d_val)
+
+              if b".dynsym" in by_name:
+                  ds = by_name[b".dynsym"]
+                  stride = ds[9] if ds[9] else 24
+                  for pos in range(ds[4], ds[4] + ds[5], stride):
+                      used_offsets.add(struct.unpack_from("<I", data, pos)[0])
+
+              if b".gnu.version_r" in by_name:
+                  vr = by_name[b".gnu.version_r"]
+                  if vr[5] > 0:
+                      pos = vr[4]
+                      while True:
+                          _, vn_cnt, vn_file, vn_aux, vn_next = struct.unpack_from("<HHIII", data, pos)
+                          used_offsets.add(vn_file)
+                          if vn_cnt > 0 and vn_aux != 0:
+                              apos = pos + vn_aux
+                              for _ in range(vn_cnt):
+                                  _, _, _, vna_name, vna_next = struct.unpack_from("<IHHII", data, apos)
+                                  used_offsets.add(vna_name)
+                                  if vna_next == 0:
+                                      break
+                                  apos += vna_next
+                          if vn_next == 0:
+                              break
+                          pos += vn_next
+
+              if b".gnu.version_d" in by_name:
+                  vd = by_name[b".gnu.version_d"]
+                  if vd[5] > 0:
+                      pos = vd[4]
+                      while True:
+                          _, _, _, vd_cnt, _, vd_aux, vd_next = struct.unpack_from("<HHHHIII", data, pos)
+                          if vd_cnt > 0 and vd_aux != 0:
+                              apos = pos + vd_aux
+                              for _ in range(vd_cnt):
+                                  vda_name, vda_next = struct.unpack_from("<II", data, apos)
+                                  used_offsets.add(vda_name)
+                                  if vda_next == 0:
+                                      break
+                                  apos += vda_next
+                          if vd_next == 0:
+                              break
+                          pos += vd_next
+
+              for off in sorted(targets):
+                  overlap = [r for r in used_offsets if off < r < off + len(OLD)]
+                  if overlap:
+                      raise RuntimeError(f"{path}: bi chong chuoi tai offset {off}: {overlap}")
+                  data[dynstr_off + off : dynstr_off + off + len(OLD)] = NEW
+                  assert data[dynstr_off + off + len(OLD)] == 0
+
+              if targets:
+                  with open(path, "wb") as f:
+                      f.write(data)
+              return len(targets)
+
+          summary_lines = ["### 4. Sau khi va tai cho librgssal.so (12 byte, khong dung patchelf)", "```"]
+          for fn in sorted(os.listdir(dst)):
+              if not fn.endswith(".so"):
+                  continue
+              p = os.path.join(dst, fn)
+              cnt = patch_elf64_dynstr(p)
+              dout = subprocess.check_output(["readelf", "-d", p], text=True)
+              vout = subprocess.check_output(["readelf", "-V", p], text=True)
+              lout = subprocess.check_output(["readelf", "-lW", p], text=True)
+
+              needed = re.findall(r"\(NEEDED\).*?\[([^\]]+)\]", dout)
+              soname = re.findall(r"\(SONAME\).*?\[([^\]]+)\]", dout)
+              verneed = re.findall(r"File:\s+(\S+)", vout)
+              align = next((l.split()[-1] for l in lout.splitlines() if l.lstrip().startswith("LOAD")), "unknown")
+
+              if OLD.decode() in needed or OLD.decode() in soname or OLD.decode() in verneed:
+                  raise RuntimeError(f"{fn}: van con tham chieu libopenal.so!")
+              bad_ver = [v for v in verneed if v not in needed]
+              if bad_ver:
+                  raise RuntimeError(f"{fn}: verneed bi lech {bad_ver} (NEEDED={needed})")
+
+              summary_lines.append(f"=== {fn} (patched={cnt}, align={align}) ===")
+              summary_lines.append(f"  SONAME : {soname}")
+              summary_lines.append(f"  NEEDED : {needed}")
+              summary_lines.append(f"  VERNEED: {verneed} -> OK")
+          summary_lines.append("```")
+
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as sf:
+              sf.write("\n".join(summary_lines) + "\n")
+          PY
 
       - name: Upload patched RGSS prebuilt artifact
         uses: actions/upload-artifact@v4
