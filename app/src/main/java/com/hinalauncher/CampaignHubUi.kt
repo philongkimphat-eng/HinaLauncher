@@ -1,6 +1,5 @@
 package com.hinalauncher
 
-import android.app.AlertDialog
 import android.content.Context
 import android.content.Intent
 import android.content.res.AssetFileDescriptor
@@ -41,7 +40,6 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
-import com.hatkid.mkxpz.MainActivity as RgssMainActivity
 import java.io.File
 import java.io.FileOutputStream
 import java.util.Locale
@@ -70,7 +68,6 @@ class CampaignHubUi(
         private const val ICON_FOLDER = "loppy_icons"
         private const val BG_KEY = "campaign_bg"
         private const val VN_LIBRARY_ACTIVITY_CLASS = "com.hinalauncher.vn.VnLibraryActivity"
-        private const val INDIE2D_FOLDER = "indie2d"
         private const val TAN_ANGLE = 0.088f // ~5.0 do nghieng song song sat anh mau
         private const val MAX_BG_DIM = 1920
         private const val MAX_CARD_DIM = 512
@@ -1240,46 +1237,14 @@ class CampaignHubUi(
     // ────────── INDIE 2D (MKXP-Z) ──────────
     private fun openIndie2d() {
         if (isClosing) return
-        val baseDir = context.getExternalFilesDir(null) ?: context.filesDir
-        val gamesDir = File(baseDir, INDIE2D_FOLDER).apply { mkdirs() }
-        val games = gamesDir.listFiles { file ->
-            file.isDirectory && !file.name.equals("RTP", ignoreCase = true)
-        }
-            ?.sortedBy { it.name.lowercase(Locale.US) }
-            .orEmpty()
-
-        when (games.size) {
-            0 -> Toast.makeText(
-                context,
-                "Chưa có game. Chép thư mục game vào: ${gamesDir.absolutePath}",
-                Toast.LENGTH_LONG
-            ).show()
-            1 -> launchIndie2d(games[0], gamesDir)
-            else -> AlertDialog.Builder(context)
-                .setTitle("Indie 2D")
-                .setItems(games.map { it.name }.toTypedArray()) { _, which ->
-                    launchIndie2d(games[which], gamesDir)
-                }
-                .show()
-        }
-    }
-
-    private fun launchIndie2d(gameDir: File, gamesDir: File) {
         runCatching {
-            val rtpDir = File(gamesDir, "RTP")
-            val intent = Intent(context, RgssMainActivity::class.java).apply {
-                putExtra(RgssMainActivity.EXTRA_GAME_PATH, gameDir.absolutePath)
-                putExtra(RgssMainActivity.EXTRA_GAME_TITLE, gameDir.name)
-                putExtra(RgssMainActivity.EXTRA_GAME_ID, gameDir.name)
-                if (rtpDir.isDirectory) {
-                    putExtra(RgssMainActivity.EXTRA_RTP_DIR, rtpDir.absolutePath)
-                }
-            }
-            context.startActivity(intent)
+            context.startActivity(
+                Intent(context, com.hinalauncher.indie2d.IndieLibraryActivity::class.java)
+            )
         }.onFailure {
             Toast.makeText(
                 context,
-                "Không mở được Indie 2D (${it.javaClass.simpleName})",
+                "Không mở được sảnh Indie 2D (${it.javaClass.simpleName})",
                 Toast.LENGTH_LONG
             ).show()
         }
