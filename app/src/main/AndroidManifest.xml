@@ -95,6 +95,13 @@
             android:screenOrientation="landscape"
             android:configChanges="orientation|screenSize|keyboardHidden|keyboard"
             android:process=":opsu" />
+
+        <activity
+            android:name=".rgss.RgssActivity"
+            android:process=":rgss"
+            android:exported="false"
+            android:screenOrientation="sensorLandscape"
+            android:configChanges="keyboard|keyboardHidden|orientation|screenSize|screenLayout|smallestScreenSize|uiMode|density" />
     </application>
 
     <queries>
