@@ -479,17 +479,17 @@ class ScreenTranslatorOverlay(
     }
 
     private fun setBusyUi(busy: Boolean) {
-        val apply = {
+        val apply = Runnable {
             if (!released) {
                 actionBtn.text = if (busy) "..." else "Dịch"
                 actionBtn.alpha = if (busy) 0.65f else 1f
             }
         }
-        if (Looper.myLooper() == Looper.getMainLooper()) apply() else mainHandler.post(apply)
+        if (Looper.myLooper() == Looper.getMainLooper()) apply.run() else mainHandler.post(apply)
     }
 
     private fun scheduleTimeout(gen: Long, timeoutMs: Long = CAPTURE_TIMEOUT_MS) {
-        val run = {
+        val run = Runnable {
             timeoutRunnable?.let { mainHandler.removeCallbacks(it) }
             val r = Runnable {
                 if (!released && captureGen.get() == gen && inFlight.compareAndSet(true, false)) {
@@ -502,7 +502,7 @@ class ScreenTranslatorOverlay(
             timeoutRunnable = r
             mainHandler.postDelayed(r, timeoutMs)
         }
-        if (Looper.myLooper() == Looper.getMainLooper()) run() else mainHandler.post(run)
+        if (Looper.myLooper() == Looper.getMainLooper()) run.run() else mainHandler.post(run)
     }
 
     private fun finishCapture(gen: Long) {
