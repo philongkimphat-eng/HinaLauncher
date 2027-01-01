@@ -32,6 +32,7 @@ import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
 import com.hinalauncher.HinaFloatingMenu
+import com.hinalauncher.ScreenTranslatorOverlay
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
@@ -88,6 +89,12 @@ class IndieHudController(
 
     private val safeGameKey = gameKey.ifBlank { "default" }
         .replace(Regex("[^A-Za-z0-9_.-]"), "_")
+    private val translatorOverlay = ScreenTranslatorOverlay(
+        activity = activity,
+        root = root,
+        gameKey = safeGameKey,
+        onApplyImmersive = { host.onApplyImmersive() }
+    )
     private val buttonsPrefKey = "buttons_$safeGameKey"
     private val dpadXKey = "${KEY_DPAD_X}_$safeGameKey"
     private val dpadYKey = "${KEY_DPAD_Y}_$safeGameKey"
@@ -263,6 +270,7 @@ class IndieHudController(
     }
 
     fun pauseAutomation() {
+        translatorOverlay.pause()
         setSprintHeld(false)
         releaseAllKeys()
     }
@@ -271,6 +279,7 @@ class IndieHudController(
         pauseAutomation()
         handler.removeCallbacksAndMessages(null)
         restoreVolumeIfMuted()
+        translatorOverlay.release()
         floatingMenu.release()
     }
 
@@ -518,6 +527,21 @@ class IndieHudController(
             })
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = px(8) }
+        })
+
+        // Ô dịch màn hình
+        shell.addView(dialogPill(
+            if (translatorOverlay.isVisible) "Tắt ô dịch màn hình" else "Bật ô dịch màn hình (Offline)",
+            if (translatorOverlay.isVisible) "#059669" else "#0EA5E9",
+            "#FFFFFF",
+            "#BAE6FD"
+        ) {
+            translatorOverlay.toggle()
+            dialog.dismiss()
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, px(34)
             ).apply { bottomMargin = px(8) }
         })
 
