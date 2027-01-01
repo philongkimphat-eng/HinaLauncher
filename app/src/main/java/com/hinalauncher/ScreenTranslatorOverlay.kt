@@ -2,7 +2,11 @@ package com.hinalauncher
 
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.app.ActivityManager
 import android.app.AlertDialog
+import android.app.ApplicationExitInfo
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -26,7 +30,9 @@ import android.view.ViewGroup
 import android.webkit.WebView
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
+import android.widget.Toast
 import com.google.mlkit.common.model.DownloadConditions
 import com.google.mlkit.nl.translate.TranslateLanguage
 import com.google.mlkit.nl.translate.Translation
@@ -37,7 +43,15 @@ import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.TextRecognizer
 import com.google.mlkit.vision.text.japanese.JapaneseTextRecognizerOptions
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
+import java.io.File
+import java.io.FileOutputStream
+import java.io.PrintWriter
+import java.io.StringWriter
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -72,9 +86,39 @@ class ScreenTranslatorOverlay(
     companion object {
         private const val PREF_NAME = "hina_screen_translator"
         private const val AUTO_POLL_MS = 350L
-        private const val MIN_WIDTH_DP = 196
-        private const val MIN_HEIGHT_DP = 88
-        private const val STRIP_HEIGHT_DP = 26
+        private const val CAPTURE_TIMEOUT_MS = 8_000L
+        private const val MODEL_DOWNLOAD_TIMEOUT_MS = 120_000L
+        private const val MIN_WIDTH_DP = 216
+        private const val MIN_HEIGHT_DP = 96
+        private const val STRIP_HEIGHT_DP = 34
+        private const val CRASH_LOG_FILE = "hina_crash.log"
+        private const val TRACE_LOG_FILE = "translator_trace.log"
+        private const val MAX_TRACE_BYTES = 16_384L
+
+        @Volatile
+        private var crashHandlerInstalled = false
+
+        private fun installCrashHandlerIfNeeded(ctx: Context) {
+            if (crashHandlerInstalled) return
+            synchronized(ScreenTranslatorOverlay::class.java) {
+                if (crashHandlerInstalled) return
+                val crashFile = File(ctx.applicationContext.filesDir, CRASH_LOG_FILE)
+                val prev = Thread.getDefaultUncaughtExceptionHandler()
+                Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
+                    runCatching {
+                        val ts = SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.US).format(Date())
+                        val sw = StringWriter()
+                        throwable.printStackTrace(PrintWriter(sw))
+                        crashFile.writeText(
+                            "[$ts] Thread=${thread.name}\n${throwable.javaClass.name}: ${throwable.message}\n$sw\n",
+                            Charsets.UTF_8
+                        )
+                    }
+                    prev?.uncaughtException(thread, throwable)
+                }
+                crashHandlerInstalled = true
+            }
+        }
     }
 
     private val prefs = activity.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
@@ -86,9 +130,14 @@ class ScreenTranslatorOverlay(
     private val mainHandler = Handler(Looper.getMainLooper())
     private val bgThread = HandlerThread("HinaTranslator").apply { start() }
     private val bgHandler = Handler(bgThread.looper)
+    private val traceFile = File(activity.applicationContext.filesDir, TRACE_LOG_FILE)
+    private val crashFile = File(activity.applicationContext.filesDir, CRASH_LOG_FILE)
+    private val logLock = Any()
 
     @Volatile private var released = false
     private val inFlight = AtomicBoolean(false)
+    private val captureGen = AtomicLong(0L)
+    private var timeoutRunnable: Runnable? = null
 
     // UI
     private val container: LinearLayout
@@ -125,7 +174,8 @@ class ScreenTranslatorOverlay(
     private var lastOcrText: String = ""
     private var cachedTarget: TargetView? = null
 
-    // ML Kit clients (lazy + closed on release)
+    // ML Kit clients (lazy + locked + closed safely on bgHandler)
+    private val mlKitLock = Any()
     private var latinRecognizer: TextRecognizer? = null
     private var jpRecognizer: TextRecognizer? = null
     private val translators = mutableMapOf<SourceLang, Translator>()
@@ -142,18 +192,20 @@ class ScreenTranslatorOverlay(
     }
 
     init {
+        installCrashHandlerIfNeeded(activity)
+        logStep("init key=$safeKey lang=${sourceLang.shortLabel} mode=${mode.name} sdk=${Build.VERSION.SDK_INT}")
+
         container = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
             visibility = View.GONE
             elevation = px(8).toFloat()
         }
 
-        // Thanh công cụ mảnh phía trên khung chụp
         toolbarStrip = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            background = roundBg("#EB0F172A", 8f, "#7DD3FC", 1f)
-            setPadding(px(4), px(2), px(4), px(2))
+            background = roundBg("#EB0F172A", 9f, "#7DD3FC", 1f)
+            setPadding(px(5), px(3), px(5), px(3))
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, px(STRIP_HEIGHT_DP)
             ).apply { bottomMargin = px(2) }
@@ -168,27 +220,28 @@ class ScreenTranslatorOverlay(
         modeBtn = makeChip(mode.label, "#0369A1", "#FFFFFF") {
             toggleMode()
         }
-        actionBtn = makeChip("Dịch", "#0EA5E9", "#FFFFFF") {
+        actionBtn = makeChip("Dịch", "#0EA5E9", "#FFFFFF", horizPadDp = 12) {
             triggerCapture(force = true)
+        }.apply {
+            minWidth = px(52)
         }
         clearBtn = makeChip("⌫", "#334155", "#E2E8F0") {
             clearResult()
         }
-        val closeBtn = makeChip("✕", "#7F1D1D", "#FECACA") {
+        val closeBtn = makeChip("✕", "#7F1D1D", "#FECACA", horizPadDp = 9) {
             hide()
         }
 
-        toolbarStrip.addView(sourceBadgeBtn, chipLp(endMarginDp = 3))
-        toolbarStrip.addView(langBtn, chipLp(endMarginDp = 3))
-        toolbarStrip.addView(modeBtn, chipLp(endMarginDp = 3))
+        toolbarStrip.addView(sourceBadgeBtn, chipLp(endMarginDp = 4))
+        toolbarStrip.addView(langBtn, chipLp(endMarginDp = 4))
+        toolbarStrip.addView(modeBtn, chipLp(endMarginDp = 4))
         // Vùng đệm kéo thả ở giữa
         toolbarStrip.addView(View(activity), LinearLayout.LayoutParams(0, 1, 1f))
-        toolbarStrip.addView(actionBtn, chipLp(endMarginDp = 3))
-        toolbarStrip.addView(clearBtn, chipLp(endMarginDp = 3))
+        toolbarStrip.addView(actionBtn, chipLp(endMarginDp = 5))
+        toolbarStrip.addView(clearBtn, chipLp(endMarginDp = 5))
         toolbarStrip.addView(closeBtn, chipLp(endMarginDp = 0))
         container.addView(toolbarStrip)
 
-        // Khung chữ nhật mờ (chính là vùng sẽ chụp & hiển thị bản dịch)
         captureBox = FrameLayout(activity).apply {
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f
@@ -205,7 +258,6 @@ class ScreenTranslatorOverlay(
             setLineSpacing(px(2).toFloat(), 1.05f)
             gravity = Gravity.TOP or Gravity.START
             setOnClickListener {
-                // Ở chế độ Bấm: chạm vào ô sẽ chụp & dịch ngay
                 triggerCapture(force = true)
             }
         }
@@ -219,18 +271,18 @@ class ScreenTranslatorOverlay(
 
         resizeGrip = TextView(activity).apply {
             text = "◢"
-            textSize = 13f
+            textSize = 14f
             gravity = Gravity.BOTTOM or Gravity.END
             setTextColor(Color.parseColor("#CC7DD3FC"))
             setPadding(px(4), px(4), px(3), px(1))
         }
         captureBox.addView(
             resizeGrip,
-            FrameLayout.LayoutParams(px(26), px(26), Gravity.BOTTOM or Gravity.END)
+            FrameLayout.LayoutParams(px(28), px(28), Gravity.BOTTOM or Gravity.END)
         )
         container.addView(captureBox)
 
-        root.addView(container, FrameLayout.LayoutParams(px(300), px(110)))
+        root.addView(container, FrameLayout.LayoutParams(px(300), px(116)))
 
         attachDragListener(toolbarStrip)
         attachResizeListener(resizeGrip)
@@ -249,6 +301,7 @@ class ScreenTranslatorOverlay(
 
     fun show() {
         if (released) return
+        logStep("show key=$safeKey")
         isVisible = true
         container.visibility = View.VISIBLE
         container.bringToFront()
@@ -261,9 +314,13 @@ class ScreenTranslatorOverlay(
     }
 
     fun hide() {
+        logStep("hide")
         isVisible = false
         container.visibility = View.GONE
         mainHandler.removeCallbacks(autoPollRunnable)
+        timeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+        timeoutRunnable = null
+        setBusyUi(false)
     }
 
     fun pause() {
@@ -277,20 +334,39 @@ class ScreenTranslatorOverlay(
     fun release() {
         if (released) return
         released = true
+        logStep("release")
+        captureGen.incrementAndGet()
+        inFlight.set(false)
         mainHandler.removeCallbacksAndMessages(null)
+        timeoutRunnable = null
         bgHandler.removeCallbacksAndMessages(null)
-        bgThread.quitSafely()
+
         if (Looper.myLooper() == Looper.getMainLooper()) {
             runCatching { root.removeView(container) }
         } else {
             root.post { runCatching { root.removeView(container) } }
         }
-        runCatching { latinRecognizer?.close() }
-        runCatching { jpRecognizer?.close() }
-        translators.values.forEach { runCatching { it.close() } }
-        translators.clear()
-        latinRecognizer = null
-        jpRecognizer = null
+
+        val closeTask = Runnable { closeMlKitClients() }
+        val posted = runCatching { bgHandler.post(closeTask) }.getOrDefault(false)
+        if (posted) {
+            runCatching { bgThread.quitSafely() }
+        } else {
+            closeMlKitClients()
+            runCatching { bgThread.quitSafely() }
+        }
+    }
+
+    private fun closeMlKitClients() {
+        synchronized(mlKitLock) {
+            runCatching { latinRecognizer?.close() }
+            runCatching { jpRecognizer?.close() }
+            translators.values.forEach { runCatching { it.close() } }
+            translators.clear()
+            readyModels.clear()
+            latinRecognizer = null
+            jpRecognizer = null
+        }
     }
 
     private fun onViewportChanged(w: Int, h: Int) {
@@ -341,6 +417,7 @@ class ScreenTranslatorOverlay(
         langBtn.text = sourceLang.shortLabel
         lastSignature = null
         lastOcrText = ""
+        logStep("lang=${sourceLang.shortLabel}")
         if (mode == Mode.AUTO && isVisible) triggerCapture(force = true)
     }
 
@@ -350,6 +427,7 @@ class ScreenTranslatorOverlay(
         modeBtn.text = mode.label
         lastSignature = null
         lastOcrText = ""
+        logStep("mode=${mode.name}")
         updateVisualState()
         restartAutoLoopIfNeeded()
     }
@@ -380,7 +458,6 @@ class ScreenTranslatorOverlay(
         langBtn.text = sourceLang.shortLabel
         clearBtn.visibility = if (hasTranslationText) View.VISIBLE else View.GONE
 
-        // Chế độ Bấm khi chưa dịch -> nền mờ nhẹ để đọc rõ chữ đang chạy bên dưới
         val boxFill = when {
             hasTranslationText -> "#D10B1220"
             isAuto -> "#8C0B1220"
@@ -401,273 +478,532 @@ class ScreenTranslatorOverlay(
         }
     }
 
+    private fun setBusyUi(busy: Boolean) {
+        val apply = {
+            if (!released) {
+                actionBtn.text = if (busy) "..." else "Dịch"
+                actionBtn.alpha = if (busy) 0.65f else 1f
+            }
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) apply() else mainHandler.post(apply)
+    }
+
+    private fun scheduleTimeout(gen: Long, timeoutMs: Long = CAPTURE_TIMEOUT_MS) {
+        val run = {
+            timeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+            val r = Runnable {
+                if (!released && captureGen.get() == gen && inFlight.compareAndSet(true, false)) {
+                    captureGen.incrementAndGet()
+                    logStep("TIMEOUT gen=$gen")
+                    setBusyUi(false)
+                    showStatus("Quá giờ chờ (chạm SV → Copy log).")
+                }
+            }
+            timeoutRunnable = r
+            mainHandler.postDelayed(r, timeoutMs)
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) run() else mainHandler.post(run)
+    }
+
+    private fun finishCapture(gen: Long) {
+        if (captureGen.get() != gen) return
+        inFlight.set(false)
+        mainHandler.post {
+            if (captureGen.get() != gen) return@post
+            timeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+            timeoutRunnable = null
+            setBusyUi(false)
+        }
+    }
+
     // ─────────────────── CHỤP VÙNG CHỮ (TỰ NHẬN LOẠI VIEW) ───────────────────
     private fun triggerCapture(force: Boolean) {
         if (released || !isVisible) return
         if (!inFlight.compareAndSet(false, true)) return
 
-        val target = resolveTargetView()
-        if (target == null) {
-            sourceBadgeBtn.text = "??"
-            if (force) showStatus("Không tìm thấy vùng hiển thị game.")
-            inFlight.set(false)
-            return
-        }
-        sourceBadgeBtn.text = target.kind.badge
+        val gen = captureGen.incrementAndGet()
+        setBusyUi(true)
+        scheduleTimeout(gen)
 
-        if (captureBox.width < 12 || captureBox.height < 12) {
-            inFlight.set(false)
-            return
-        }
+        try {
+            if (force) {
+                logStep("tap_dich gen=$gen lang=${sourceLang.shortLabel}")
+                showStatus("Đang chụp vùng chữ...")
+            }
 
-        val boxLoc = IntArray(2)
-        val tLoc = IntArray(2)
-        captureBox.getLocationInWindow(boxLoc)
-        target.view.getLocationInWindow(tLoc)
+            val target = resolveTargetView()
+            if (target == null) {
+                sourceBadgeBtn.text = "??"
+                logStep("no_target")
+                if (force) showStatus("Không tìm thấy vùng hiển thị game.")
+                finishCapture(gen)
+                return
+            }
+            sourceBadgeBtn.text = target.kind.badge
 
-        val interL = max(boxLoc[0], tLoc[0])
-        val interT = max(boxLoc[1], tLoc[1])
-        val interR = min(boxLoc[0] + captureBox.width, tLoc[0] + target.view.width)
-        val interB = min(boxLoc[1] + captureBox.height, tLoc[1] + target.view.height)
-        if (interR - interL < 12 || interB - interT < 12) {
-            if (force) showStatus("Hãy kéo ô đè lên vùng màn hình game.")
-            inFlight.set(false)
-            return
-        }
+            if (captureBox.width < 12 || captureBox.height < 12) {
+                finishCapture(gen)
+                return
+            }
 
-        val localL = interL - tLoc[0]
-        val localT = interT - tLoc[1]
-        val localR = interR - tLoc[0]
-        val localB = interB - tLoc[1]
+            val boxLoc = IntArray(2)
+            val tLoc = IntArray(2)
+            captureBox.getLocationInWindow(boxLoc)
+            target.view.getLocationInWindow(tLoc)
 
-        when (target.kind) {
-            CaptureKind.SURFACE_VIEW -> captureFromSurfaceView(
-                target.view as SurfaceView, localL, localT, localR, localB, force
-            )
-            CaptureKind.TEXTURE_VIEW -> captureFromTextureView(
-                target.view as TextureView, localL, localT, localR, localB, force
-            )
-            CaptureKind.WEB_VIEW, CaptureKind.VIEW -> captureFromCanvasDraw(
-                target.view, localL, localT, localR, localB, force
-            )
+            val interL = max(boxLoc[0], tLoc[0])
+            val interT = max(boxLoc[1], tLoc[1])
+            val interR = min(boxLoc[0] + captureBox.width, tLoc[0] + target.view.width)
+            val interB = min(boxLoc[1] + captureBox.height, tLoc[1] + target.view.height)
+            if (interR - interL < 12 || interB - interT < 12) {
+                if (force) showStatus("Hãy kéo ô đè lên vùng màn hình game.")
+                finishCapture(gen)
+                return
+            }
+
+            val localL = interL - tLoc[0]
+            val localT = interT - tLoc[1]
+            val localR = interR - tLoc[0]
+            val localB = interB - tLoc[1]
+
+            when (target.kind) {
+                CaptureKind.SURFACE_VIEW -> captureFromSurfaceView(
+                    target.view as SurfaceView, localL, localT, localR, localB, force, gen
+                )
+                CaptureKind.TEXTURE_VIEW -> captureFromTextureView(
+                    target.view as TextureView, localL, localT, localR, localB, force, gen
+                )
+                CaptureKind.WEB_VIEW, CaptureKind.VIEW -> captureFromCanvasDraw(
+                    target.view, localL, localT, localR, localB, force, gen
+                )
+            }
+        } catch (t: Throwable) {
+            logError("triggerCapture", t)
+            showStatus("Lỗi khởi tạo chụp: ${shortErr(t)}")
+            finishCapture(gen)
         }
     }
 
     private fun captureFromSurfaceView(
         sv: SurfaceView,
         localL: Int, localT: Int, localR: Int, localB: Int,
-        force: Boolean
+        force: Boolean,
+        gen: Long
     ) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N || !sv.holder.surface.isValid) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N || !sv.isAttachedToWindow || !sv.holder.surface.isValid) {
+            logStep("surface_invalid sdk=${Build.VERSION.SDK_INT} valid=${sv.holder.surface?.isValid}")
             if (force) showStatus("Surface chưa sẵn sàng để chụp.")
-            inFlight.set(false)
+            finishCapture(gen)
             return
         }
+
         val sf = sv.holder.surfaceFrame
         val bufW = if (sf.width() > 0) sf.width() else sv.width
         val bufH = if (sf.height() > 0) sf.height() else sv.height
-        val viewW = sv.width.coerceAtLeast(1)
-        val viewH = sv.height.coerceAtLeast(1)
-        val scaleX = bufW.toFloat() / viewW
-        val scaleY = bufH.toFloat() / viewH
+        if (bufW < 2 || bufH < 2 || sv.width < 2 || sv.height < 2) {
+            logStep("surface_size_bad buf=${bufW}x${bufH} view=${sv.width}x${sv.height}")
+            if (force) showStatus("Kích thước Surface chưa hợp lệ.")
+            finishCapture(gen)
+            return
+        }
 
-        val sL = (localL * scaleX).roundToInt().coerceIn(0, bufW - 1)
-        val sT = (localT * scaleY).roundToInt().coerceIn(0, bufH - 1)
+        val scaleX = bufW.toFloat() / sv.width
+        val scaleY = bufH.toFloat() / sv.height
+        val sL = (localL * scaleX).roundToInt().coerceIn(0, bufW - 2)
+        val sT = (localT * scaleY).roundToInt().coerceIn(0, bufH - 2)
         val sR = (localR * scaleX).roundToInt().coerceIn(sL + 1, bufW)
         val sB = (localB * scaleY).roundToInt().coerceIn(sT + 1, bufH)
 
         val rawW = (sR - sL).coerceAtLeast(1)
         val rawH = (sB - sT).coerceAtLeast(1)
-        val down = if (rawW > 1280) 1280f / rawW else 1f
-        val dstW = (rawW * down).roundToInt().coerceAtLeast(1)
-        val dstH = (rawH * down).roundToInt().coerceAtLeast(1)
 
-        val dstBmp = Bitmap.createBitmap(dstW, dstH, Bitmap.Config.ARGB_8888)
-        val srcRect = Rect(sL, sT, sR, sB)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val down = if (rawW > 1280) 1280f / rawW else 1f
+            val dstW = (rawW * down).roundToInt().coerceAtLeast(1)
+            val dstH = (rawH * down).roundToInt().coerceAtLeast(1)
+            val dstBmp = try {
+                Bitmap.createBitmap(dstW, dstH, Bitmap.Config.ARGB_8888)
+            } catch (t: Throwable) {
+                logError("create_dst_bmp", t)
+                showStatus("Lỗi bộ nhớ ảnh: ${shortErr(t)}")
+                finishCapture(gen)
+                return
+            }
 
-        val started = runCatching {
-            PixelCopy.request(sv, srcRect, dstBmp, { res ->
-                if (res == PixelCopy.SUCCESS && !released) {
-                    processCapturedBitmap(dstBmp, force)
-                } else {
-                    if (!dstBmp.isRecycled) dstBmp.recycle()
-                    if (force) mainHandler.post { showStatus("PixelCopy lỗi (mã $res).") }
-                    inFlight.set(false)
-                }
-            }, bgHandler)
-        }.isSuccess
-        if (!started) {
-            if (!dstBmp.isRecycled) dstBmp.recycle()
-            inFlight.set(false)
+            val srcRect = Rect(sL, sT, sR, sB)
+            if (force) logStep("pixelcopy_req rect=$sL,$sT,$sR,$sB buf=${bufW}x${bufH} dst=${dstW}x${dstH}")
+
+            try {
+                PixelCopy.request(sv, srcRect, dstBmp, { res ->
+                    try {
+                        if (released || captureGen.get() != gen) {
+                            if (!dstBmp.isRecycled) dstBmp.recycle()
+                            return@request
+                        }
+                        if (force) logStep("pixelcopy_res=$res")
+                        if (res == PixelCopy.SUCCESS) {
+                            val posted = runCatching {
+                                bgHandler.post { processCapturedBitmap(dstBmp, force, gen) }
+                            }.getOrDefault(false)
+                            if (!posted) {
+                                if (!dstBmp.isRecycled) dstBmp.recycle()
+                                showStatus("Luồng dịch đã dừng.")
+                                finishCapture(gen)
+                            }
+                        } else {
+                            if (!dstBmp.isRecycled) dstBmp.recycle()
+                            if (force) showStatus("PixelCopy lỗi (mã $res).")
+                            finishCapture(gen)
+                        }
+                    } catch (t: Throwable) {
+                        if (!dstBmp.isRecycled) dstBmp.recycle()
+                        logError("pixelcopy_cb", t)
+                        showStatus("Lỗi sau chụp: ${shortErr(t)}")
+                        finishCapture(gen)
+                    }
+                }, mainHandler)
+            } catch (t: Throwable) {
+                if (!dstBmp.isRecycled) dstBmp.recycle()
+                logError("pixelcopy_req", t)
+                showStatus("Lỗi gọi PixelCopy: ${shortErr(t)}")
+                finishCapture(gen)
+            }
+        } else {
+            // API 24–25 fallback: copy toàn Surface rồi cắt
+            val fullBmp = try {
+                Bitmap.createBitmap(bufW, bufH, Bitmap.Config.ARGB_8888)
+            } catch (t: Throwable) {
+                logError("create_full_bmp", t)
+                showStatus("Lỗi bộ nhớ ảnh: ${shortErr(t)}")
+                finishCapture(gen)
+                return
+            }
+            try {
+                PixelCopy.request(sv, fullBmp, { res ->
+                    try {
+                        if (released || captureGen.get() != gen || res != PixelCopy.SUCCESS) {
+                            if (!fullBmp.isRecycled) fullBmp.recycle()
+                            if (res != PixelCopy.SUCCESS && force) showStatus("PixelCopy lỗi (mã $res).")
+                            finishCapture(gen)
+                            return@request
+                        }
+                        val crop = try {
+                            Bitmap.createBitmap(fullBmp, sL, sT, rawW, rawH)
+                        } catch (t: Throwable) {
+                            logError("crop_full_bmp", t)
+                            null
+                        }
+                        if (crop !== fullBmp && !fullBmp.isRecycled) fullBmp.recycle()
+                        if (crop == null) {
+                            showStatus("Không cắt được vùng ảnh.")
+                            finishCapture(gen)
+                            return@request
+                        }
+                        val posted = runCatching {
+                            bgHandler.post { processCapturedBitmap(crop, force, gen) }
+                        }.getOrDefault(false)
+                        if (!posted) {
+                            if (!crop.isRecycled) crop.recycle()
+                            finishCapture(gen)
+                        }
+                    } catch (t: Throwable) {
+                        if (!fullBmp.isRecycled) fullBmp.recycle()
+                        logError("pixelcopy_n_cb", t)
+                        showStatus("Lỗi sau chụp: ${shortErr(t)}")
+                        finishCapture(gen)
+                    }
+                }, mainHandler)
+            } catch (t: Throwable) {
+                if (!fullBmp.isRecycled) fullBmp.recycle()
+                logError("pixelcopy_n_req", t)
+                showStatus("Lỗi gọi PixelCopy: ${shortErr(t)}")
+                finishCapture(gen)
+            }
         }
     }
 
     private fun captureFromTextureView(
         tv: TextureView,
         localL: Int, localT: Int, localR: Int, localB: Int,
-        force: Boolean
+        force: Boolean,
+        gen: Long
     ) {
         if (!tv.isAvailable) {
-            inFlight.set(false)
+            finishCapture(gen)
             return
         }
-        val full = runCatching { tv.getBitmap(tv.width, tv.height) }.getOrNull()
+        val full = try {
+            tv.getBitmap(tv.width, tv.height)
+        } catch (t: Throwable) {
+            logError("texture_getBitmap", t)
+            null
+        }
         if (full == null) {
-            inFlight.set(false)
+            if (force) showStatus("Không chụp được TextureView.")
+            finishCapture(gen)
             return
         }
-        bgHandler.post {
-            val l = localL.coerceIn(0, full.width - 1)
-            val t = localT.coerceIn(0, full.height - 1)
-            val w = (localR - localL).coerceIn(1, full.width - l)
-            val h = (localB - localT).coerceIn(1, full.height - t)
-            val crop = runCatching { Bitmap.createBitmap(full, l, t, w, h) }.getOrNull()
-            if (crop !== full && !full.isRecycled) full.recycle()
-            if (crop != null && !released) {
-                processCapturedBitmap(crop, force)
-            } else {
-                inFlight.set(false)
+        val posted = runCatching {
+            bgHandler.post {
+                try {
+                    val l = localL.coerceIn(0, full.width - 1)
+                    val t = localT.coerceIn(0, full.height - 1)
+                    val w = (localR - localL).coerceIn(1, full.width - l)
+                    val h = (localB - localT).coerceIn(1, full.height - t)
+                    val crop = Bitmap.createBitmap(full, l, t, w, h)
+                    if (crop !== full && !full.isRecycled) full.recycle()
+                    if (!released && captureGen.get() == gen) {
+                        processCapturedBitmap(crop, force, gen)
+                    } else {
+                        if (!crop.isRecycled) crop.recycle()
+                        finishCapture(gen)
+                    }
+                } catch (t: Throwable) {
+                    if (!full.isRecycled) full.recycle()
+                    logError("texture_crop", t)
+                    showStatus("Lỗi cắt ảnh: ${shortErr(t)}")
+                    finishCapture(gen)
+                }
             }
+        }.getOrDefault(false)
+        if (!posted) {
+            if (!full.isRecycled) full.recycle()
+            finishCapture(gen)
         }
     }
 
     private fun captureFromCanvasDraw(
         view: View,
         localL: Int, localT: Int, localR: Int, localB: Int,
-        force: Boolean
+        force: Boolean,
+        gen: Long
     ) {
         val w = (localR - localL).coerceAtLeast(1)
         val h = (localB - localT).coerceAtLeast(1)
-        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-        val drawOk = runCatching {
+        val bmp = try {
+            Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        } catch (t: Throwable) {
+            logError("canvas_bmp", t)
+            showStatus("Lỗi bộ nhớ ảnh: ${shortErr(t)}")
+            finishCapture(gen)
+            return
+        }
+        try {
             val canvas = Canvas(bmp)
             canvas.translate(-localL.toFloat(), -localT.toFloat())
             view.draw(canvas)
-        }.isSuccess
-        if (!drawOk) {
+        } catch (t: Throwable) {
             if (!bmp.isRecycled) bmp.recycle()
+            logError("canvas_draw", t)
             if (force) showStatus("Không vẽ lại được view nguồn.")
-            inFlight.set(false)
+            finishCapture(gen)
             return
         }
-        bgHandler.post { processCapturedBitmap(bmp, force) }
+        val posted = runCatching {
+            bgHandler.post { processCapturedBitmap(bmp, force, gen) }
+        }.getOrDefault(false)
+        if (!posted) {
+            if (!bmp.isRecycled) bmp.recycle()
+            finishCapture(gen)
+        }
     }
 
     // ─────────────────── KIỂM TRA THAY ĐỔI + OCR + DỊCH OFFLINE ───────────────────
-    private fun processCapturedBitmap(rawBmp: Bitmap, force: Boolean) {
-        if (released) {
-            if (!rawBmp.isRecycled) rawBmp.recycle()
-            inFlight.set(false)
-            return
-        }
-
-        val sig = computeSignature(rawBmp)
-        if (!force && !hasFrameChanged(lastSignature, sig)) {
-            if (!rawBmp.isRecycled) rawBmp.recycle()
-            inFlight.set(false)
-            return
-        }
-        lastSignature = sig
-
-        // Phóng nhẹ ảnh chữ nhỏ để OCR đọc game pixel (RPG Maker) rõ hơn
-        val ocrBmp = if (rawBmp.width < 560 || rawBmp.height < 110) {
-            val scale = min(2.5f, max(560f / rawBmp.width.coerceAtLeast(1), 110f / rawBmp.height.coerceAtLeast(1)))
-            val nw = (rawBmp.width * scale).roundToInt().coerceAtMost(1280)
-            val nh = (rawBmp.height * scale).roundToInt().coerceAtMost(720)
-            Bitmap.createScaledBitmap(rawBmp, nw, nh, true).also {
-                if (it !== rawBmp && !rawBmp.isRecycled) rawBmp.recycle()
+    private fun processCapturedBitmap(rawBmp: Bitmap, force: Boolean, gen: Long) {
+        try {
+            if (released || captureGen.get() != gen) {
+                if (!rawBmp.isRecycled) rawBmp.recycle()
+                finishCapture(gen)
+                return
             }
-        } else {
-            rawBmp
-        }
 
-        if (force) {
-            mainHandler.post { showStatus("Đang nhận diện...") }
-        }
+            val sig = computeSignature(rawBmp)
+            if (!force && !hasFrameChanged(lastSignature, sig)) {
+                if (!rawBmp.isRecycled) rawBmp.recycle()
+                finishCapture(gen)
+                return
+            }
+            lastSignature = sig
 
-        val recognizer = getRecognizer(sourceLang)
-        recognizer.process(InputImage.fromBitmap(ocrBmp, 0))
-            .addOnSuccessListener { visionText ->
-                if (released) {
-                    inFlight.set(false)
-                    return@addOnSuccessListener
+            val ocrBmp = if (rawBmp.width < 560 || rawBmp.height < 110) {
+                val scale = min(
+                    2.5f,
+                    max(560f / rawBmp.width.coerceAtLeast(1), 110f / rawBmp.height.coerceAtLeast(1))
+                )
+                val nw = (rawBmp.width * scale).roundToInt().coerceAtMost(1280)
+                val nh = (rawBmp.height * scale).roundToInt().coerceAtMost(720)
+                Bitmap.createScaledBitmap(rawBmp, nw, nh, true).also {
+                    if (it !== rawBmp && !rawBmp.isRecycled) rawBmp.recycle()
                 }
-                val cleaned = normalizeOcrText(visionText.text, sourceLang)
-                if (cleaned.length < 2) {
-                    if (force) showStatus("Không đọc thấy chữ rõ trong ô.")
-                    inFlight.set(false)
-                    return@addOnSuccessListener
-                }
-                if (!force && cleaned == lastOcrText) {
-                    inFlight.set(false)
-                    return@addOnSuccessListener
-                }
-                lastOcrText = cleaned
-                translateOffline(cleaned, sourceLang)
+            } else {
+                rawBmp
             }
-            .addOnFailureListener { e ->
-                if (force) showStatus("Lỗi OCR: ${e.localizedMessage ?: "không rõ"}")
-                inFlight.set(false)
-            }
-            .addOnCompleteListener {
-                if (!ocrBmp.isRecycled) ocrBmp.recycle()
-            }
-    }
 
-    private fun translateOffline(text: String, lang: SourceLang) {
-        val translator = getTranslator(lang)
-        val doTranslate = {
-            translator.translate(text)
-                .addOnSuccessListener { viText ->
-                    if (!released) {
-                        hasTranslationText = true
-                        resultTv.text = viText
-                        resultTv.scrollTo(0, 0)
-                        updateVisualState()
+            if (force) {
+                showStatus("Đang nhận diện (${sourceLang.shortLabel})...")
+                logStep("ocr_init lang=${sourceLang.shortLabel} bmp=${ocrBmp.width}x${ocrBmp.height}")
+            }
+
+            val recognizer = getRecognizer(sourceLang)
+            if (recognizer == null) {
+                showStatus("Không khởi tạo được OCR (xem SV → Copy log).")
+                finishCapture(gen)
+                return
+            }
+
+            if (force) logStep("ocr_process_start")
+            val inputImage = InputImage.fromBitmap(ocrBmp, 0)
+            recognizer.process(inputImage)
+                .addOnSuccessListener { visionText ->
+                    try {
+                        if (released || captureGen.get() != gen) {
+                            finishCapture(gen)
+                            return@addOnSuccessListener
+                        }
+                        val cleaned = normalizeOcrText(visionText.text, sourceLang)
+                        if (force) logStep("ocr_ok len=${cleaned.length}")
+                        if (cleaned.length < 2) {
+                            if (force) showStatus("Không đọc thấy chữ rõ trong ô.")
+                            finishCapture(gen)
+                            return@addOnSuccessListener
+                        }
+                        if (!force && cleaned == lastOcrText) {
+                            finishCapture(gen)
+                            return@addOnSuccessListener
+                        }
+                        lastOcrText = cleaned
+                        translateOffline(cleaned, sourceLang, gen)
+                    } catch (t: Throwable) {
+                        logError("ocr_success_cb", t)
+                        showStatus("Lỗi xử lý OCR: ${shortErr(t)}")
+                        finishCapture(gen)
                     }
-                    inFlight.set(false)
                 }
                 .addOnFailureListener { e ->
-                    showStatus("Lỗi dịch: ${e.localizedMessage ?: "không rõ"}")
-                    inFlight.set(false)
+                    logError("ocr_fail", e)
+                    if (force) showStatus("Lỗi OCR: ${shortErr(e)}")
+                    finishCapture(gen)
                 }
-        }
-
-        if (lang in readyModels) {
-            doTranslate()
-        } else {
-            showStatus("Đang tải gói offline ${lang.fullLabel} (~30MB, chỉ lần đầu)...")
-            val conditions = DownloadConditions.Builder().build()
-            translator.downloadModelIfNeeded(conditions)
-                .addOnSuccessListener {
-                    readyModels.add(lang)
-                    if (!released) doTranslate() else inFlight.set(false)
+                .addOnCanceledListener {
+                    finishCapture(gen)
                 }
-                .addOnFailureListener { e ->
-                    showStatus("Cần mạng 1 lần đầu để tải gói dịch offline (${e.localizedMessage ?: "lỗi tải"}).")
-                    inFlight.set(false)
-                }
+        } catch (t: Throwable) {
+            logError("processCapturedBitmap", t)
+            showStatus("Lỗi OCR: ${shortErr(t)}")
+            finishCapture(gen)
         }
     }
 
-    private fun getRecognizer(lang: SourceLang): TextRecognizer {
-        return when (lang) {
-            SourceLang.JP -> jpRecognizer ?: TextRecognition.getClient(
-                JapaneseTextRecognizerOptions.Builder().build()
-            ).also { jpRecognizer = it }
-            SourceLang.EN -> latinRecognizer ?: TextRecognition.getClient(
-                TextRecognizerOptions.DEFAULT_OPTIONS
-            ).also { latinRecognizer = it }
+    private fun translateOffline(text: String, lang: SourceLang, gen: Long) {
+        try {
+            logStep("tr_init lang=${lang.shortLabel}")
+            val translator = getTranslator(lang)
+            if (translator == null) {
+                showStatus("Không khởi tạo được bộ dịch (xem SV → Copy log).")
+                finishCapture(gen)
+                return
+            }
+
+            val doTranslate = {
+                try {
+                    if (released || captureGen.get() != gen) {
+                        finishCapture(gen)
+                    } else {
+                        logStep("tr_start")
+                        translator.translate(text)
+                            .addOnSuccessListener { viText ->
+                                if (!released && captureGen.get() == gen) {
+                                    logStep("tr_ok len=${viText.length}")
+                                    hasTranslationText = true
+                                    resultTv.text = viText
+                                    resultTv.scrollTo(0, 0)
+                                    updateVisualState()
+                                }
+                                finishCapture(gen)
+                            }
+                            .addOnFailureListener { e ->
+                                logError("tr_fail", e)
+                                showStatus("Lỗi dịch: ${shortErr(e)}")
+                                finishCapture(gen)
+                            }
+                            .addOnCanceledListener {
+                                finishCapture(gen)
+                            }
+                    }
+                } catch (t: Throwable) {
+                    logError("tr_call", t)
+                    showStatus("Lỗi dịch: ${shortErr(t)}")
+                    finishCapture(gen)
+                }
+            }
+
+            if (lang in readyModels) {
+                doTranslate()
+            } else {
+                scheduleTimeout(gen, MODEL_DOWNLOAD_TIMEOUT_MS)
+                showStatus("Đang tải gói offline ${lang.fullLabel} (~30MB, chỉ lần đầu)...")
+                logStep("tr_download_start lang=${lang.shortLabel}")
+                val conditions = DownloadConditions.Builder().build()
+                translator.downloadModelIfNeeded(conditions)
+                    .addOnSuccessListener {
+                        synchronized(mlKitLock) { readyModels.add(lang) }
+                        logStep("tr_download_ok lang=${lang.shortLabel}")
+                        if (!released && captureGen.get() == gen) {
+                            doTranslate()
+                        } else {
+                            finishCapture(gen)
+                        }
+                    }
+                    .addOnFailureListener { e ->
+                        logError("tr_download_fail", e)
+                        showStatus("Cần mạng 1 lần đầu để tải gói dịch (${shortErr(e)}).")
+                        finishCapture(gen)
+                    }
+                    .addOnCanceledListener {
+                        finishCapture(gen)
+                    }
+            }
+        } catch (t: Throwable) {
+            logError("translateOffline", t)
+            showStatus("Lỗi dịch: ${shortErr(t)}")
+            finishCapture(gen)
         }
     }
 
-    private fun getTranslator(lang: SourceLang): Translator {
-        return translators[lang] ?: Translation.getClient(
-            TranslatorOptions.Builder()
-                .setSourceLanguage(lang.mlKitCode)
-                .setTargetLanguage(TranslateLanguage.VIETNAMESE)
-                .build()
-        ).also { translators[lang] = it }
+    private fun getRecognizer(lang: SourceLang): TextRecognizer? {
+        return try {
+            synchronized(mlKitLock) {
+                if (released) return null
+                when (lang) {
+                    SourceLang.JP -> jpRecognizer ?: TextRecognition.getClient(
+                        JapaneseTextRecognizerOptions.Builder().build()
+                    ).also { jpRecognizer = it }
+                    SourceLang.EN -> latinRecognizer ?: TextRecognition.getClient(
+                        TextRecognizerOptions.DEFAULT_OPTIONS
+                    ).also { latinRecognizer = it }
+                }
+            }
+        } catch (t: Throwable) {
+            logError("getRecognizer_${lang.shortLabel}", t)
+            null
+        }
+    }
+
+    private fun getTranslator(lang: SourceLang): Translator? {
+        return try {
+            synchronized(mlKitLock) {
+                if (released) return null
+                translators[lang] ?: Translation.getClient(
+                    TranslatorOptions.Builder()
+                        .setSourceLanguage(lang.mlKitCode)
+                        .setTargetLanguage(TranslateLanguage.VIETNAMESE)
+                        .build()
+                ).also { translators[lang] = it }
+            }
+        } catch (t: Throwable) {
+            logError("getTranslator_${lang.shortLabel}", t)
+            null
+        }
     }
 
     private fun normalizeOcrText(raw: String, lang: SourceLang): String {
@@ -693,8 +1029,8 @@ class ScreenTranslatorOverlay(
         val cols = 32
         val rows = 12
         val sig = IntArray(cols * rows)
-        val bw = bmp.width
-        val bh = bmp.height
+        val bw = bmp.width.coerceAtLeast(1)
+        val bh = bmp.height.coerceAtLeast(1)
         var idx = 0
         for (r in 0 until rows) {
             val y = ((r + 0.5f) * bh / rows).toInt().coerceIn(0, bh - 1)
@@ -716,7 +1052,123 @@ class ScreenTranslatorOverlay(
         return diffCount >= 5
     }
 
-    // ─────────────────── DÒ TÌM VIEW & INSPECTOR KIỂM TRA WEBVIEW ───────────────────
+    // ─────────────────── LOG KHÔNG CẦN CÁP & INSPECTOR ───────────────────
+    private fun logStep(msg: String) {
+        synchronized(logLock) {
+            runCatching {
+                if (traceFile.exists() && traceFile.length() > MAX_TRACE_BYTES) {
+                    val kept = traceFile.readText(Charsets.UTF_8).takeLast(6000)
+                    traceFile.writeText(kept, Charsets.UTF_8)
+                }
+                val ts = SimpleDateFormat("HH:mm:ss.SSS", Locale.US).format(Date())
+                FileOutputStream(traceFile, true).use { fos ->
+                    fos.write("[$ts] $msg\n".toByteArray(Charsets.UTF_8))
+                    fos.flush()
+                }
+            }
+        }
+    }
+
+    private fun logError(stage: String, t: Throwable) {
+        synchronized(logLock) {
+            runCatching {
+                val ts = SimpleDateFormat("HH:mm:ss.SSS", Locale.US).format(Date())
+                val sw = StringWriter()
+                t.printStackTrace(PrintWriter(sw))
+                val shortStack = sw.toString().lines().take(12).joinToString("\n")
+                FileOutputStream(traceFile, true).use { fos ->
+                    fos.write("[$ts] ERR[$stage] ${t.javaClass.name}: ${t.message}\n$shortStack\n".toByteArray(Charsets.UTF_8))
+                    fos.flush()
+                }
+            }
+        }
+    }
+
+    private fun shortErr(t: Throwable): String {
+        val m = t.localizedMessage ?: t.message
+        return if (m.isNullOrBlank()) t.javaClass.simpleName else "${t.javaClass.simpleName}: ${m.take(90)}"
+    }
+
+    private fun buildDiagnosticsReport(full: Boolean): String {
+        val fmt = SimpleDateFormat("MM-dd HH:mm:ss", Locale.US)
+        val found = mutableListOf<TargetView>()
+        collectSpecialViews(activity.window.decorView, found)
+        val current = resolveTargetView()
+
+        return buildString {
+            appendLine("=== HINA TRANSLATOR DIAGNOSTICS ===")
+            appendLine("Activity: ${activity.javaClass.simpleName} | Key: $safeKey")
+            appendLine("Device: ${Build.MANUFACTURER} ${Build.MODEL} | Android ${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT})")
+            appendLine("Lang: ${sourceLang.shortLabel} | Mode: ${mode.name}")
+            appendLine("Nguồn chụp: ${current?.let { "${it.kind.badge} (${it.view.javaClass.simpleName})" } ?: "Không thấy"}")
+            appendLine()
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                appendLine("── Lần thoát process gần đây ──")
+                val exits = runCatching {
+                    val am = activity.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+                    am.getHistoricalProcessExitReasons(activity.packageName, 0, 3)
+                }.getOrNull()
+                if (exits.isNullOrEmpty()) {
+                    appendLine("(Không có bản ghi)")
+                } else {
+                    exits.forEach { info ->
+                        val reasonStr = when (info.reason) {
+                            ApplicationExitInfo.REASON_CRASH -> "CRASH (Java/Kotlin)"
+                            ApplicationExitInfo.REASON_CRASH_NATIVE -> "CRASH_NATIVE (SIGSEGV/SO)"
+                            ApplicationExitInfo.REASON_ANR -> "ANR"
+                            ApplicationExitInfo.REASON_LOW_MEMORY -> "LOW_MEMORY"
+                            ApplicationExitInfo.REASON_USER_REQUESTED -> "USER_CLOSED"
+                            ApplicationExitInfo.REASON_EXIT_SELF -> "EXIT_SELF"
+                            ApplicationExitInfo.REASON_SIGNALED -> "SIGNALED"
+                            else -> "CODE_${info.reason}"
+                        }
+                        appendLine("• ${fmt.format(Date(info.timestamp))} | $reasonStr | status=${info.status}")
+                        if (!info.description.isNullOrBlank()) {
+                            appendLine("  desc: ${info.description}")
+                        }
+                    }
+                }
+                appendLine()
+            }
+
+            appendLine("── Crash Java/Kotlin (hina_crash.log) ──")
+            val crashText = runCatching {
+                if (crashFile.exists()) crashFile.readText(Charsets.UTF_8) else ""
+            }.getOrDefault("")
+            if (crashText.isBlank()) {
+                appendLine("(Trống)")
+            } else {
+                appendLine(if (full) crashText.take(6000) else crashText.take(1800))
+            }
+            appendLine()
+
+            appendLine("── Dấu vết bước chạy (translator_trace.log) ──")
+            val traceText = runCatching {
+                if (traceFile.exists()) traceFile.readText(Charsets.UTF_8) else ""
+            }.getOrDefault("")
+            if (traceText.isBlank()) {
+                appendLine("(Trống)")
+            } else {
+                val lines = traceText.lines().filter { it.isNotBlank() }
+                appendLine(lines.takeLast(if (full) 50 else 25).joinToString("\n"))
+            }
+            appendLine()
+
+            appendLine("── Danh sách View (${found.size}) ──")
+            found.forEachIndexed { i, tv ->
+                val vis = when (tv.view.visibility) {
+                    View.VISIBLE -> "VISIBLE"
+                    View.INVISIBLE -> "INVISIBLE"
+                    else -> "GONE"
+                }
+                val mark = if (tv.view === current?.view) " ★" else ""
+                appendLine("${i + 1}. [${tv.kind.badge}] ${tv.view.javaClass.name}$mark (${tv.view.width}x${tv.view.height}, $vis)")
+            }
+        }
+    }
+
+    // ─────────────────── DÒ TÌM VIEW & INSPECTOR ───────────────────
     private fun refreshSourceBadge() {
         val t = resolveTargetView()
         sourceBadgeBtn.text = t?.kind?.badge ?: "??"
@@ -760,33 +1212,36 @@ class ScreenTranslatorOverlay(
     }
 
     private fun showViewInspectorDialog() {
-        val found = mutableListOf<TargetView>()
-        collectSpecialViews(activity.window.decorView, found)
-        val current = resolveTargetView()
-        val msg = buildString {
-            appendLine("Activity: ${activity.javaClass.simpleName}")
-            appendLine("Nguồn đang chụp: ${current?.let { "${it.kind.badge} (${it.view.javaClass.simpleName})" } ?: "Không thấy"}")
-            appendLine()
-            if (found.isEmpty()) {
-                append("Không thấy WebView, SurfaceView hay TextureView nào trong cây View (đang dùng fallback View.draw).")
-            } else {
-                appendLine("Danh sách phát hiện (${found.size}):")
-                found.forEachIndexed { i, tv ->
-                    val vis = when (tv.view.visibility) {
-                        View.VISIBLE -> "VISIBLE"
-                        View.INVISIBLE -> "INVISIBLE"
-                        else -> "GONE"
-                    }
-                    val mark = if (tv.view === current?.view) " ★" else ""
-                    appendLine("${i + 1}. [${tv.kind.badge}] ${tv.view.javaClass.name}$mark")
-                    appendLine("   ${tv.view.width}×${tv.view.height}px • $vis")
-                }
-            }
+        val previewMsg = buildDiagnosticsReport(full = false)
+        val tv = TextView(activity).apply {
+            text = previewMsg
+            textSize = 11f
+            typeface = Typeface.MONOSPACE
+            setTextColor(Color.parseColor("#0F172A"))
+            setTextIsSelectable(true)
+            setPadding(px(14), px(10), px(14), px(10))
         }
+        val scroll = ScrollView(activity).apply { addView(tv) }
+
         AlertDialog.Builder(activity)
-            .setTitle("Kiểm tra lớp hiển thị")
-            .setMessage(msg)
-            .setPositiveButton("Đóng") { _, _ -> onApplyImmersive() }
+            .setTitle("Kiểm tra & Log chẩn đoán")
+            .setView(scroll)
+            .setPositiveButton("Copy log") { _, _ ->
+                val fullReport = buildDiagnosticsReport(full = true)
+                val cm = activity.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                cm.setPrimaryClip(ClipData.newPlainText("hina_translator_log", fullReport))
+                Toast.makeText(activity, "Đã copy log chẩn đoán!", Toast.LENGTH_SHORT).show()
+                onApplyImmersive()
+            }
+            .setNeutralButton("Xóa log") { _, _ ->
+                synchronized(logLock) {
+                    runCatching { crashFile.delete() }
+                    runCatching { traceFile.delete() }
+                }
+                Toast.makeText(activity, "Đã xóa log.", Toast.LENGTH_SHORT).show()
+                onApplyImmersive()
+            }
+            .setNegativeButton("Đóng") { _, _ -> onApplyImmersive() }
             .setOnDismissListener { onApplyImmersive() }
             .show()
     }
@@ -872,32 +1327,37 @@ class ScreenTranslatorOverlay(
     private fun showStatus(msg: String) {
         mainHandler.post {
             if (released) return@post
-            if (!hasTranslationText) {
+            val isImportant = msg.startsWith("Cần mạng") ||
+                msg.startsWith("Lỗi") ||
+                msg.startsWith("Quá giờ") ||
+                msg.startsWith("PixelCopy") ||
+                msg.startsWith("Không khởi tạo")
+            if (!hasTranslationText || isImportant) {
                 resultTv.text = msg
-            } else {
-                // Đang giữ bản dịch cũ thì chỉ đổi khi lỗi nghiêm trọng hoặc force
-                if (msg.startsWith("Cần mạng") || msg.startsWith("Lỗi")) {
-                    resultTv.text = msg
-                }
             }
         }
     }
 
-    private fun makeChip(label: String, fill: String, fg: String, onClick: () -> Unit) =
-        TextView(activity).apply {
-            text = label
-            textSize = 9.8f
-            gravity = Gravity.CENTER
-            isSingleLine = true
-            setTypeface(null, Typeface.BOLD)
-            setTextColor(Color.parseColor(fg))
-            background = roundBg(fill, 6f, "#66FFFFFF", 0.7f)
-            setPadding(px(7), px(2), px(7), px(2))
-            setOnClickListener { onClick() }
-        }
+    private fun makeChip(
+        label: String,
+        fill: String,
+        fg: String,
+        horizPadDp: Int = 8,
+        onClick: () -> Unit
+    ) = TextView(activity).apply {
+        text = label
+        textSize = 10.5f
+        gravity = Gravity.CENTER
+        isSingleLine = true
+        setTypeface(null, Typeface.BOLD)
+        setTextColor(Color.parseColor(fg))
+        background = roundBg(fill, 6f, "#66FFFFFF", 0.8f)
+        setPadding(px(horizPadDp), px(2), px(horizPadDp), px(2))
+        setOnClickListener { onClick() }
+    }
 
     private fun chipLp(endMarginDp: Int) = LinearLayout.LayoutParams(
-        ViewGroup.LayoutParams.WRAP_CONTENT, px(21)
+        ViewGroup.LayoutParams.WRAP_CONTENT, px(27)
     ).apply { marginEnd = px(endMarginDp) }
 
     private fun roundBg(fillHex: String, radiusDp: Float, strokeHex: String, strokeDp: Float) =
