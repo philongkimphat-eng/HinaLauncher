@@ -26,6 +26,7 @@ import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
 import com.hinalauncher.HinaFloatingMenu
+import com.hinalauncher.ScreenTranslatorOverlay
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
@@ -80,6 +81,12 @@ class VnHudController(
 
     private val safeGameKey = gameKey.ifBlank { "default" }
         .replace(Regex("[^A-Za-z0-9_.-]"), "_")
+    private val translatorOverlay = ScreenTranslatorOverlay(
+        activity = activity,
+        root = root,
+        gameKey = safeGameKey,
+        onApplyImmersive = { onApplyImmersive() }
+    )
     private val buttonsPrefKey = "buttons_$safeGameKey"
 
     private val buttonsLayer = FrameLayout(activity)
@@ -282,6 +289,7 @@ class VnHudController(
     }
 
     fun pauseAutomation() {
+        translatorOverlay.pause()
         setAutoRunning(false)
         setSkipRunning(false)
         releaseAllHeldButtons()
@@ -291,6 +299,7 @@ class VnHudController(
         pauseAutomation()
         handler.removeCallbacksAndMessages(null)
         restoreVolumeIfMuted()
+        translatorOverlay.release()
         floatingMenu.release()
     }
 
@@ -447,6 +456,21 @@ class VnHudController(
             })
         }
         shell.addView(skipModeRow)
+
+        // Ô dịch màn hình
+        shell.addView(dialogPill(
+            if (translatorOverlay.isVisible) "Tắt ô dịch màn hình" else "Bật ô dịch màn hình (Offline)",
+            if (translatorOverlay.isVisible) "#059669" else "#0EA5E9",
+            "#FFFFFF",
+            "#BAE6FD"
+        ) {
+            translatorOverlay.toggle()
+            dialog.dismiss()
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, px(34)
+            ).apply { bottomMargin = px(8) }
+        })
 
         // --- TIEN ICH ---
         shell.addView(sectionLabel("Tiện ích đọc"))
