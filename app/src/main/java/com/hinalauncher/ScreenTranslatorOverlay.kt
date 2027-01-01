@@ -34,6 +34,7 @@ import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import com.google.mlkit.common.model.DownloadConditions
+import com.google.mlkit.common.sdkinternal.MlKitContext
 import com.google.mlkit.nl.translate.TranslateLanguage
 import com.google.mlkit.nl.translate.Translation
 import com.google.mlkit.nl.translate.Translator
@@ -970,10 +971,31 @@ class ScreenTranslatorOverlay(
         }
     }
 
+    @SuppressLint("RestrictedApi")
+    private fun ensureMlKitInitialized(): Boolean {
+        return try {
+            val ctx = activity.applicationContext
+            val ready = runCatching {
+                MlKitContext.getInstance()
+                true
+            }.getOrDefault(false)
+            if (!ready) {
+                logStep("mlkit_manual_init pkg=${ctx.packageName}")
+                MlKitContext.initializeIfNeeded(ctx)
+                logStep("mlkit_manual_init_ok")
+            }
+            true
+        } catch (t: Throwable) {
+            logError("mlkit_init", t)
+            false
+        }
+    }
+
     private fun getRecognizer(lang: SourceLang): TextRecognizer? {
         return try {
             synchronized(mlKitLock) {
                 if (released) return null
+                if (!ensureMlKitInitialized()) return null
                 when (lang) {
                     SourceLang.JP -> jpRecognizer ?: TextRecognition.getClient(
                         JapaneseTextRecognizerOptions.Builder().build()
@@ -993,6 +1015,7 @@ class ScreenTranslatorOverlay(
         return try {
             synchronized(mlKitLock) {
                 if (released) return null
+                if (!ensureMlKitInitialized()) return null
                 translators[lang] ?: Translation.getClient(
                     TranslatorOptions.Builder()
                         .setSourceLanguage(lang.mlKitCode)
