@@ -172,6 +172,8 @@ class RetroActivity : AppCompatActivity(), SurfaceHolder.Callback, RetroBridge.L
     private lateinit var bgmToggleBtn: FrameLayout
     private lateinit var bgmToggleIcon: VectorIconView
     private var browserOverlay: HinaBrowserOverlay? = null
+    private var translatorOverlay: ScreenTranslatorOverlay? = null
+    private var translatorRomKey: String? = null
 
     // Showcase elements
     private lateinit var showcaseContentWrap: FrameLayout
@@ -936,6 +938,9 @@ class RetroActivity : AppCompatActivity(), SurfaceHolder.Callback, RetroBridge.L
         padView.setPadVisible(false)
         padView.alpha = 0f
         menuPill.visibility = View.GONE
+        translatorOverlay?.release()
+        translatorOverlay = null
+        translatorRomKey = null
 
         pickerOverlay.animate().cancel()
         pickerOverlay.visibility = View.VISIBLE
@@ -2019,6 +2024,30 @@ class RetroActivity : AppCompatActivity(), SurfaceHolder.Callback, RetroBridge.L
     }
 
     // ─────────────────── KHOI CHAY GAME & AN/HIEN TAY CAM ───────────────────
+    private fun romTranslatorKey(rom: File): String {
+        return "ps1_" + rom.nameWithoutExtension
+            .replace(Regex("\\s*\\((?:Disc|Disk|CD|Rev)\\s*[^)]*\\)", RegexOption.IGNORE_CASE), "")
+            .trim()
+    }
+
+    private fun ensureTranslatorForRom(rom: File): ScreenTranslatorOverlay {
+        val key = romTranslatorKey(rom)
+        val existing = translatorOverlay
+        if (existing != null && translatorRomKey == key) {
+            return existing
+        }
+        existing?.release()
+        val created = ScreenTranslatorOverlay(
+            activity = this,
+            root = root,
+            gameKey = key,
+            onApplyImmersive = { applyImmersive() }
+        )
+        translatorOverlay = created
+        translatorRomKey = key
+        return created
+    }
+
     private fun startRom(rom: File, animateTransition: Boolean) {
         val coreFile = File(applicationInfo.nativeLibraryDir, CORE_SO_NAME)
         if (!coreFile.exists()) {
@@ -2038,6 +2067,7 @@ class RetroActivity : AppCompatActivity(), SurfaceHolder.Callback, RetroBridge.L
             pickerOverlay.alpha = 1f
             pickerOverlay.scaleX = 1f
             pickerOverlay.scaleY = 1f
+            ensureTranslatorForRom(rom)
 
             if (!surfaceReady) {
                 pendingRom = rom
@@ -2156,6 +2186,7 @@ class RetroActivity : AppCompatActivity(), SurfaceHolder.Callback, RetroBridge.L
         })
 
         lateinit var dialog: AlertDialog
+        val trOn = translatorOverlay?.isVisible == true
         val actions = listOf(
             "Tiếp tục chơi" to ("#0EA5E9" to "#FFFFFF"),
             "Lưu nhanh (Save State)" to ("#E0F2FE" to "#0369A1"),
@@ -2163,6 +2194,9 @@ class RetroActivity : AppCompatActivity(), SurfaceHolder.Callback, RetroBridge.L
             "Lưu Memory Card (.srm)" to ("#F8FAFC" to "#16325C"),
             "Khởi động lại game (Reset)" to ("#FEF3C7" to "#92400E"),
             (if (padVisible) "Ẩn tay cầm ảo" else "Hiện tay cầm ảo") to ("#F8FAFC" to "#16325C"),
+            (if (trOn) "Tắt ô dịch màn hình" else "Bật ô dịch màn hình (Offline)") to (
+                if (trOn) "#059669" to "#FFFFFF" else "#0284C7" to "#FFFFFF"
+            ),
             "Đổi game PS1 khác" to ("#2B3E5C" to "#FDE047"),
             "Thoát về sảnh chính" to ("#FEE2E2" to "#B91C1C")
         )
@@ -2195,6 +2229,14 @@ class RetroActivity : AppCompatActivity(), SurfaceHolder.Callback, RetroBridge.L
                         resumeGame()
                     }
                     6 -> {
+                        resumeGame()
+                        val ov = translatorOverlay ?: activeRom?.let { ensureTranslatorForRom(it) }
+                        ov?.toggle()
+                        if (ov?.isVisible == true) {
+                            menuPill.bringToFront() // giữ nút || MENU luôn bấm được ở cạnh trên
+                        }
+                    }
+                    7 -> {
                         Thread {
                             stopCoreAndJoin()
                             runOnUiThread {
@@ -2202,7 +2244,7 @@ class RetroActivity : AppCompatActivity(), SurfaceHolder.Callback, RetroBridge.L
                             }
                         }.start()
                     }
-                    7 -> {
+                    8 -> {
                         stopCoreAndJoin()
                         finish()
                     }
@@ -2362,6 +2404,7 @@ class RetroActivity : AppCompatActivity(), SurfaceHolder.Callback, RetroBridge.L
         stopPickerAmbient()
         bgmPlayer?.pauseImmediate()
         browserOverlay?.onHostPause()
+        translatorOverlay?.pause()
         if (emuThread?.isAlive == true) {
             RetroBridge.nativeSetPaused(true)
         }
@@ -2380,6 +2423,7 @@ class RetroActivity : AppCompatActivity(), SurfaceHolder.Callback, RetroBridge.L
             bgmPlayer?.startOrResume()
         } else if (!isPaused && isGameplayActive && emuThread?.isAlive == true) {
             RetroBridge.nativeSetPaused(false)
+            translatorOverlay?.resume()
         }
     }
 
@@ -2405,6 +2449,9 @@ class RetroActivity : AppCompatActivity(), SurfaceHolder.Callback, RetroBridge.L
         activeEditorDialog?.dismiss()
         browserOverlay?.release()
         browserOverlay = null
+        translatorOverlay?.release()
+        translatorOverlay = null
+        translatorRomKey = null
         if (::showcasePosterImage.isInitialized) showcasePosterImage.setImageBitmap(null)
         coverBitmapCache.clear()
         fallbackAvatarCache.clear()
