@@ -280,6 +280,11 @@ class ScreenTranslatorOverlay(
         mainHandler.removeCallbacksAndMessages(null)
         bgHandler.removeCallbacksAndMessages(null)
         bgThread.quitSafely()
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            runCatching { root.removeView(container) }
+        } else {
+            root.post { runCatching { root.removeView(container) } }
+        }
         runCatching { latinRecognizer?.close() }
         runCatching { jpRecognizer?.close() }
         translators.values.forEach { runCatching { it.close() } }
