@@ -61,4 +61,7 @@ dependencies {
     implementation("org.tukaani:xz:1.9")
     implementation("org.apache.commons:commons-compress:1.26.2")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    implementation("com.google.mlkit:text-recognition:16.0.1")
+    implementation("com.google.mlkit:text-recognition-japanese:16.0.1")
+    implementation("com.google.mlkit:translate:17.0.3")
 }
